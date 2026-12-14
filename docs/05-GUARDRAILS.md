@@ -49,9 +49,10 @@ Bu dosya, projenin 6 ay sonra tekrar spagettiye dönüşmesini mekanik olarak en
 
 ## 5. Her Faz/Dilim Sonu Zorunlu Kapı Kontrolü
 
-Bir faz "bitti" sayılmadan önce şu 5 kontrol **bizzat çalıştırılıp** çıktısı raporlanmalıdır:
+Bir faz "bitti" sayılmadan önce şu 6 kontrol **bizzat çalıştırılıp** çıktısı raporlanmalıdır:
 1. `cargo fmt --check` → 0 fark.
 2. `cargo clippy --workspace --all-targets -- -D warnings` → 0 uyarı.
 3. `cargo test --workspace` → tüm testler geçer, atlanan/gevşetilen assertion yok.
 4. UI eklendiyse: `npm.cmd run check` ve `npm.cmd run build` → 0 hata.
-5. Satır sayısı denetimi: hiçbir `.rs`, `.ts`, `.svelte` dosyası `400` satırı aşmamış olmalı.
+5. Release binary (`Vela.exe`): önce `npm.cmd --prefix ui run build`, ardından `cargo build --release -p vela-app --features tauri/custom-protocol` (bayraksız `cargo build --release` dev modunda `localhost:5173` açar, YASAK).
+6. Satır sayısı denetimi: hiçbir `.rs`, `.ts`, `.svelte` dosyası `400` satırı aşmamış olmalı.

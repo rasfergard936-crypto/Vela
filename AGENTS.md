@@ -4,11 +4,12 @@ Bu dosya, bu depoda çalışan her AI kodlama oturumu için bağlayıcı kuralla
 
 ## 1. Zorunlu Okuma Sırası (Kodlamadan Önce)
 Her oturum veya faz başında aşağıdaki dosyaları sırayla oku:
-1. `docs/02-SPEC.md` (Amaç, ölçülebilir kriterler, kapsam dışı sınırlar)
-2. `docs/03-ARCHITECTURE-AND-ADRS.md` (Mimari kararlar ve crate sınırları)
-3. `docs/04-DATA-AND-STATE.md` (SQLite şeması, durum makinesi, sınır tipleri)
-4. `docs/05-GUARDRAILS.md` (Yasaklar ve güvenlik kuralları)
-5. `docs/06-EXECUTION-PLAN.md` (Aktif fazın Bitti Tanımı)
+1. `docs/01-LESSONS-AND-EDGE-CASES.md` (Gerçek dünya uç durumları ve ölçüm dersleri)
+2. `docs/02-SPEC.md` (Amaç, ölçülebilir kriterler, kapsam dışı sınırlar)
+3. `docs/03-ARCHITECTURE-AND-ADRS.md` (Mimari kararlar ve crate sınırları)
+4. `docs/04-DATA-AND-STATE.md` (SQLite şeması, durum makinesi, sınır tipleri)
+5. `docs/05-GUARDRAILS.md` (Yasaklar ve güvenlik kuralları)
+6. `docs/06-EXECUTION-PLAN.md` (Aktif fazın Bitti Tanımı)
 
 ## 2. Kırılmaz Kurallar
 1. **Tek Faz / Tek Dilim:** Yalnızca `docs/06-EXECUTION-PLAN.md` içindeki onaylı aktif fazı uygula. Sonraki faza kullanıcı onayı olmadan geçme.
@@ -36,5 +37,6 @@ Bitirdim demeden önce aşağıdakilerin tamamı hatasız geçmelidir:
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace`
 - UI varsa: `npm.cmd run check` (veya `svelte-check`) + `npm.cmd run build`
+- Release binary derlemesi (asla `custom-protocol` olmadan derleme!): önce `npm.cmd --prefix ui run build`, ardından `cargo build --release -p vela-app --features tauri/custom-protocol`
 - Satır sayısı denetimi: hiçbir `.rs`, `.ts`, `.svelte` dosyası `400` satırı geçmemeli.
 - Doğrulama çıktılarını raporla ve **DUR**.
