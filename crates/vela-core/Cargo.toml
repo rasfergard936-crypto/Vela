@@ -1,0 +1,13 @@
+[package]
+name = "vela-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+m3u8-rs = "6"
+thiserror = "2"
+url = "2"

@@ -1,0 +1,36 @@
+use thiserror::Error;
+use vela_core::error::CoreError;
+
+#[derive(Debug, Error)]
+pub enum EngineError {
+    #[error(transparent)]
+    Core(#[from] CoreError),
+
+    #[error("HTTP transport error: {0}")]
+    Http(#[from] reqwest::Error),
+
+    #[error("unexpected HTTP status {status} for {url}")]
+    HttpStatus { status: u16, url: String },
+
+    #[error("rate limit retries exhausted for {url}")]
+    RateLimitExhausted { url: String },
+
+    #[error("content length mismatch for {url}: expected {expected} bytes, got {actual}")]
+    ContentLengthMismatch {
+        url: String,
+        expected: u64,
+        actual: u64,
+    },
+
+    #[error("AES-128 decryption failed: {0}")]
+    Decryption(String),
+
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("stream aborted: {0}")]
+    StreamAborted(String),
+
+    #[error("download cancelled")]
+    Cancelled,
+}

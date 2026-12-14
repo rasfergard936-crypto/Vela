@@ -1,0 +1,61 @@
+use vela_core::progress::MonotonicProgressTracker;
+
+#[test]
+fn weighted_video_and_audio_progress_maps_to_0_96_range() {
+    let mut tracker = MonotonicProgressTracker::new(100, 100);
+    assert_eq!(tracker.current_percent(), 0.0);
+
+    // 100% video + 0% audio => 0.85 * 96.0 = 81.6% (never 99.5%!)
+    let snap = tracker.update_download(100, 0, 1_000_000.0);
+    assert!((snap.percent - 81.6).abs() < 0.001);
+
+    // 100% video + 100% audio => 96.0%
+    let snap = tracker.update_download(100, 100, 1_000_000.0);
+    assert!((snap.percent - 96.0).abs() < 0.001);
+}
+
+#[test]
+fn single_stream_progress_maps_linearly_to_96_percent() {
+    let mut video_only = MonotonicProgressTracker::new(50, 0);
+    let snap = video_only.update_download(25, 0, 500.0);
+    assert!((snap.percent - 48.0).abs() < 0.001);
+
+    let mut audio_only = MonotonicProgressTracker::new(0, 40);
+    let snap = audio_only.update_download(20, 0, 500.0);
+    assert!((snap.percent - 0.0).abs() < 0.001);
+    let snap = audio_only.update_download(0, 20, 500.0);
+    assert!((snap.percent - 48.0).abs() < 0.001);
+}
+
+#[test]
+fn monotonic_lock_prevents_backward_jumps_until_retry_reset() {
+    let mut tracker = MonotonicProgressTracker::new(100, 100);
+    let p1 = tracker.update_download(60, 20, 1000.0).percent;
+    let p2 = tracker.update_download(40, 10, 1000.0).percent;
+    assert_eq!(p2, p1);
+
+    let p3 = tracker.update_muxing(0.5).percent;
+    assert!((p3 - 97.5).abs() < 0.001);
+    let p4 = tracker.update_download(10, 10, 1000.0).percent;
+    assert_eq!(p4, p3);
+
+    let p5 = tracker.update_verifying(0.5).percent;
+    assert!((p5 - 99.5).abs() < 0.001);
+
+    let p6 = tracker.mark_completed().percent;
+    assert_eq!(p6, 100.0);
+
+    tracker.reset_for_retry();
+    assert_eq!(tracker.current_percent(), 0.0);
+}
+
+#[test]
+fn ema_speed_smoothing_uses_035_instant_and_065_previous() {
+    let mut tracker = MonotonicProgressTracker::new(10, 0);
+    let s1 = tracker.update_download(1, 0, 1000.0);
+    assert!((s1.smoothed_bytes_per_sec - 1000.0).abs() < 0.001);
+
+    let s2 = tracker.update_download(2, 0, 2000.0);
+    // 0.35 * 2000 + 0.65 * 1000 = 700 + 650 = 1350
+    assert!((s2.smoothed_bytes_per_sec - 1350.0).abs() < 0.001);
+}

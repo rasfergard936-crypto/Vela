@@ -1,0 +1,129 @@
+use vela_core::error::CoreError;
+use vela_core::url::{Origin, SafeHttpUrl, ScopedHeaders};
+
+#[test]
+fn accepts_valid_http_and_https_urls_and_extracts_origin() {
+    let https_url =
+        SafeHttpUrl::parse("https://cdn.example.com/live/master.m3u8?token=abc").unwrap();
+    assert_eq!(https_url.scheme(), "https");
+    assert_eq!(https_url.host(), "cdn.example.com");
+    assert_eq!(https_url.port(), 443);
+    assert_eq!(
+        https_url.origin(),
+        Origin {
+            scheme: "https".to_string(),
+            host: "cdn.example.com".to_string(),
+            port: 443,
+        }
+    );
+
+    let http_url = SafeHttpUrl::parse("http://127.0.0.1:8443/seg.ts").unwrap();
+    assert_eq!(http_url.scheme(), "http");
+    assert_eq!(http_url.host(), "127.0.0.1");
+    assert_eq!(http_url.port(), 8443);
+
+    let default_http = SafeHttpUrl::parse("http://example.com/a.mp4").unwrap();
+    assert_eq!(default_http.port(), 80);
+}
+
+#[test]
+fn rejects_dangerous_schemes_control_chars_and_local_paths() {
+    let rejected = [
+        "file:///C:/Windows/System32/cmd.exe",
+        "concat:a.ts|b.ts",
+        "pipe:0",
+        "fd:1",
+        "ftp://example.com/video.mp4",
+        "data:text/plain;base64,SGVsbG8=",
+        "javascript:alert(1)",
+        "blob:https://example.com/uuid",
+        r"C:\Users\test\seg.ts",
+        r"\\fileserver\share\seg.ts",
+        "https://example.com/bad\r\nHeader: evil",
+        "https://example.com/bad\0null",
+        "https://:8080/missing-host",
+        "https://",
+        "not a url",
+    ];
+
+    for raw in rejected {
+        let err = SafeHttpUrl::parse(raw).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                CoreError::UnsafeScheme(_)
+                    | CoreError::ForbiddenControlChar
+                    | CoreError::MissingHost
+                    | CoreError::InvalidUrl(_)
+            ),
+            "unexpected error for {raw:?}: {err:?}"
+        );
+    }
+}
+
+#[test]
+fn resolves_relative_references_and_rejects_dangerous_targets() {
+    let base = SafeHttpUrl::parse("https://cdn.example.com/streams/hd/playlist.m3u8").unwrap();
+
+    let rel = base.resolve("seg_001.ts").unwrap();
+    assert_eq!(
+        rel.as_str(),
+        "https://cdn.example.com/streams/hd/seg_001.ts"
+    );
+
+    let parent = base.resolve("../keys/aes.key").unwrap();
+    assert_eq!(
+        parent.as_str(),
+        "https://cdn.example.com/streams/keys/aes.key"
+    );
+
+    let abs_path = base.resolve("/root/seg.ts").unwrap();
+    assert_eq!(abs_path.as_str(), "https://cdn.example.com/root/seg.ts");
+
+    let proto_rel = base.resolve("//media.other.com/a.ts").unwrap();
+    assert_eq!(proto_rel.as_str(), "https://media.other.com/a.ts");
+
+    let dangerous = [
+        "file:///etc/passwd",
+        "concat:seg1.ts|seg2.ts",
+        "pipe:0",
+        r"C:\evil.ts",
+        r"\\unc\share\a.ts",
+        "seg\r\n.ts",
+    ];
+    for raw in dangerous {
+        assert!(
+            base.resolve(raw).is_err(),
+            "expected resolve({raw:?}) to fail"
+        );
+    }
+}
+
+#[test]
+fn scoped_headers_isolate_auth_and_cookies_by_exact_origin() {
+    let primary = SafeHttpUrl::parse("https://api.example.com/manifest.m3u8").unwrap();
+    let same_origin_seg = SafeHttpUrl::parse("https://api.example.com:443/seg/1.ts").unwrap();
+    let other_host = SafeHttpUrl::parse("https://cdn.other.com/seg/1.ts").unwrap();
+    let other_port = SafeHttpUrl::parse("https://api.example.com:8443/seg/1.ts").unwrap();
+    let downgrade_http = SafeHttpUrl::parse("http://api.example.com/seg/1.ts").unwrap();
+
+    let scoped = ScopedHeaders::new(primary.origin())
+        .with_sensitive("Authorization", "Bearer secret-token")
+        .with_sensitive("Cookie", "sid=12345")
+        .with_public("User-Agent", "Vela/0.1");
+
+    let same_headers = scoped.headers_for(&same_origin_seg);
+    assert_eq!(same_headers.len(), 3);
+    assert!(same_headers
+        .iter()
+        .any(|(k, v)| k == "Authorization" && v == "Bearer secret-token"));
+    assert!(same_headers
+        .iter()
+        .any(|(k, v)| k == "Cookie" && v == "sid=12345"));
+
+    for foreign in [&other_host, &other_port, &downgrade_http] {
+        let headers = scoped.headers_for(foreign);
+        assert_eq!(headers.len(), 1, "leaked sensitive headers to {foreign}");
+        assert_eq!(headers[0].0, "User-Agent");
+    }
+}

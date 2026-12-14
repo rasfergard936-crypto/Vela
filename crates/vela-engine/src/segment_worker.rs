@@ -1,0 +1,195 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use reqwest::Client;
+use tokio::sync::Mutex;
+use tokio::time::sleep;
+use vela_core::manifest::{ByteRange, SegmentKey};
+use vela_core::url::{SafeHttpUrl, ScopedHeaders};
+
+use crate::crypto::decrypt_aes128_cbc;
+use crate::error::EngineError;
+use crate::http_client::{get_with_scoped_redirects, parse_retry_after};
+
+#[derive(Debug, Clone, Default)]
+pub struct KeyCache {
+    keys: Arc<Mutex<HashMap<String, [u8; 16]>>>,
+}
+
+impl KeyCache {
+    pub async fn get_or_fetch(
+        &self,
+        client: &Client,
+        key_url: &SafeHttpUrl,
+        scoped_headers: Option<&ScopedHeaders>,
+    ) -> Result<[u8; 16], EngineError> {
+        let cache_key = key_url.as_str().to_string();
+        if let Some(existing) = self.keys.lock().await.get(&cache_key).copied() {
+            return Ok(existing);
+        }
+
+        let resp = get_with_scoped_redirects(client, key_url, scoped_headers, None).await?;
+        let status = resp.status();
+        if !status.is_success() {
+            return Err(EngineError::HttpStatus {
+                status: status.as_u16(),
+                url: cache_key,
+            });
+        }
+        let body = resp.bytes().await?;
+        let key_bytes: [u8; 16] = body.as_ref().try_into().map_err(|_| {
+            EngineError::Decryption(format!(
+                "expected 16-byte AES-128 key, got {} bytes",
+                body.len()
+            ))
+        })?;
+
+        self.keys.lock().await.insert(cache_key, key_bytes);
+        Ok(key_bytes)
+    }
+}
+
+#[derive(Debug)]
+pub enum SegmentOutcome {
+    Completed { bytes: u64, http2: bool },
+    RateLimited { retry_after: Option<Duration> },
+    TransientError { message: String, is_transport: bool },
+    FatalError(EngineError),
+}
+
+pub struct SegmentRequest<'a> {
+    pub client: &'a Client,
+    pub url: &'a SafeHttpUrl,
+    pub byte_range: Option<ByteRange>,
+    pub key: Option<&'a SegmentKey>,
+    pub key_cache: &'a KeyCache,
+    pub scoped_headers: Option<&'a ScopedHeaders>,
+    pub output_path: &'a Path,
+    pub max_retry_after_secs: u64,
+}
+
+pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
+    let range = req.byte_range.map(|br| (br.offset, br.length));
+    let resp = match get_with_scoped_redirects(req.client, req.url, req.scoped_headers, range).await
+    {
+        Ok(r) => r,
+        Err(EngineError::Http(e)) => {
+            return SegmentOutcome::TransientError {
+                message: e.to_string(),
+                is_transport: true,
+            };
+        }
+        Err(other) => return SegmentOutcome::FatalError(other),
+    };
+
+    let status = resp.status();
+    if status.as_u16() == 429 || status.as_u16() == 503 {
+        let retry_after = parse_retry_after(resp.headers(), req.max_retry_after_secs);
+        return SegmentOutcome::RateLimited { retry_after };
+    }
+    if status.is_server_error() {
+        return SegmentOutcome::TransientError {
+            message: format!("HTTP {}", status.as_u16()),
+            is_transport: false,
+        };
+    }
+    if !status.is_success() {
+        return SegmentOutcome::FatalError(EngineError::HttpStatus {
+            status: status.as_u16(),
+            url: req.url.to_string(),
+        });
+    }
+
+    let http2 = resp.version() == reqwest::Version::HTTP_2;
+    let expected_len = resp.content_length();
+    let body = match resp.bytes().await {
+        Ok(b) => b,
+        Err(e) => {
+            return SegmentOutcome::TransientError {
+                message: format!("stream read interrupted: {e}"),
+                is_transport: true,
+            };
+        }
+    };
+
+    if let Some(expected) = expected_len {
+        if body.len() as u64 != expected {
+            return SegmentOutcome::TransientError {
+                message: format!(
+                    "truncated body: expected {expected} bytes, got {}",
+                    body.len()
+                ),
+                is_transport: true,
+            };
+        }
+    }
+
+    let payload = if let Some(seg_key) = req.key {
+        let raw_key = match req
+            .key_cache
+            .get_or_fetch(req.client, &seg_key.uri, req.scoped_headers)
+            .await
+        {
+            Ok(k) => k,
+            Err(e) => {
+                return SegmentOutcome::TransientError {
+                    message: format!("AES key fetch failed: {e}"),
+                    is_transport: true,
+                };
+            }
+        };
+        match decrypt_aes128_cbc(&raw_key, &seg_key.iv, &body) {
+            Ok(plain) => plain,
+            Err(e) => return SegmentOutcome::FatalError(e),
+        }
+    } else {
+        body.to_vec()
+    };
+
+    let bytes_written = payload.len() as u64;
+    if let Err(e) = write_atomic(req.output_path, &payload).await {
+        return SegmentOutcome::FatalError(EngineError::Io(e));
+    }
+
+    SegmentOutcome::Completed {
+        bytes: bytes_written,
+        http2,
+    }
+}
+
+async fn write_atomic(target: &Path, data: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = target.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+
+    let part_path = part_path_for(target);
+    tokio::fs::write(&part_path, data).await?;
+
+    // Windows AV/Explorer brief file lock retry (docs/01 §3.3)
+    for attempt in 0..6u32 {
+        match tokio::fs::rename(&part_path, target).await {
+            Ok(()) => return Ok(()),
+            Err(err) if attempt < 5 && is_retryable_rename_err(&err) => {
+                sleep(Duration::from_millis(10 * u64::from(attempt + 1))).await;
+            }
+            Err(err) => return Err(err),
+        }
+    }
+
+    Ok(())
+}
+
+fn part_path_for(target: &Path) -> PathBuf {
+    let mut os = target.as_os_str().to_os_string();
+    os.push(".part");
+    PathBuf::from(os)
+}
+
+fn is_retryable_rename_err(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
+    )
+}
