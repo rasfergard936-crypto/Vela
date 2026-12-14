@@ -1,0 +1,103 @@
+# 02 — Ürün Sözleşmesi (Tek Doğruluk Kaynağı / SPEC)
+
+## 1. Tek Cümlelik Öz
+**Vela**, tarayıcıda veya doğrudan linkle erişilen DRM'siz video/ses akışlarını, kendini kanıtlamış araçların gücü (`yt-dlp`, `ffmpeg`) ve kararlı bir HTTP/2 segment aktarım çekirdeğiyle; hız düşmeden, ses takılmadan ve yarım kalmadan bilgisayara indiren native Windows masaüstü uygulamasıdır.
+
+---
+
+## 2. V1 Çekirdek Kapsamı ve Ölçülebilir Kabul Kriterleri
+
+> **Öncelik:** Özellik sayısı değil, **çekirdek aktarım ve birleştirme kalitesidir.**
+
+### Kriter 1 — Akıllı Çözümleme ve Akış Yönlendirme
+- Kullanıcı bir URL yapıştırdığında (`http://` veya `https://`):
+  - Doğrudan `.m3u8` / `.mpd` / `.mp4` / `.webm` akışıysa çekirdek motor doğrudan ayrıştırır.
+  - Platform sayfasıysa (YouTube, Vimeo, X, Instagram, TikTok vb.) harici `yt-dlp.exe --dump-single-json` ile meta veri, kaliteler, ses dilleri ve akış URL'leri çıkarılır.
+- DRM tespit edildiğinde indirme kuyruğa alınmaz, kullanıcıya net neden gösterilir.
+
+### Kriter 2 — Hız Düşmeyen, Ses Takılmayan Aktarım Çekirdeği
+- Video ve ses akışları **eşzamanlı ve bağımsız pacing** ile indirilir (uzun videoda ses token'ı bayatlamaz).
+- **Ölçülebilir Başarı Testi (Faz 0 ve Faz 2 Kapısı):**
+  - Yerel test sunucusunda aynı host üzerinde `12 req/s` sert hız sınırı altında `100 × 1.5 MB` VBR video segmenti + `100 × 80 KB` ses segmenti + rastgele bağlantı kopmaları ve `Retry-After` yanıtları ile test edildiğinde:
+    1. **0 kalıcı takılma (stall)**: Hem video hem ses akışı testere dişi donma yaşamadan tamamlanır.
+    2. **0 sessiz segment atlama**: Tüm 200 segment doğrulanmış bayt uzunluğuyla eksiksiz indirilir.
+    3. **Monotonik ilerleme**: Raporlanan yüzde `0.0% → 100.0%` arasında **asla geri zıplamaz**.
+
+### Kriter 3 — Çökme ve Duraklatma Dayanıklılığı (Segment Checkpoint)
+- Her segment diske yazıldıktan ve `Content-Length` (biliniyorsa) doğrulandıktan sonra SQLite'ta `done` işaretlenir.
+- Duraklatıp devam ettirildiğinde veya uygulama kapatılıp yeniden açıldığında **tamamlanmış segmentlerin %0'ı tekrar indirilir**; yalnızca eksik kalan segmentlerden devam edilir.
+- Head-of-Line blocking yoktur: Bir segment 429/timeout yerse yalnızca o segment geri çekilme kuyruğuna alınır, diğer segmentler inmeye devam eder.
+
+### Kriter 4 — Tek Geçişli Birleştirme ve Hızlı Doğrulama
+- Tüm akışlar indiğinde `ffmpeg.exe` ile **tek geçişte** final dosyaya birleştirilir (`-c copy` veya `ses` profilinde ses dönüşümü).
+- Final doğrulama (`ffprobe.exe`) tüm video paketlerini taramak yerine akış varlığı ve konteyner süresini kontrol eder (**< 1 saniye**).
+- Segment düzeyinde eksik yoksa kullanıcıya "Tamamlandı" olarak sunulur ve geçici segment klasörü temizlenir.
+
+### Kriter 5 — Format Profilleri
+- `MP4 (Evrensel)`: H.264 (`avc1`) + AAC (`mp4a`) öncelikli seçim — tüm cihazlarda/oynatıcılarda sorunsuz açılır.
+- `MKV (Kayıpsız / Orijinal)`: En yüksek ham kalite (`AV1`/`VP9`/`HEVC` + `Opus`/çoklu ses) — sıfır kalite kaybı.
+- `Ses`: En iyi ses (`M4A` kopyalama veya `MP3` dönüşümü).
+
+### Kriter 6 — Otomatik Araç Yönetimi
+- İlk çalıştırmada `%LOCALAPPDATA%\Vela\bin\` altında `yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe` yoksa kullanıcıya ilerleme gösterilerek resmi kaynaklardan katı TLS + **SHA-256** doğrulamasıyla kurulur.
+- `yt-dlp.exe` güncellemesi arayüzden tek tıkla (`yt-dlp.exe -U`) yapılır.
+
+---
+
+## 3. Kesin NON-GOALS (V1 Çekirdek Sürümde OLMAYACAKLAR)
+
+İkinci Sistem Etkisi'ni (*Second-System Effect*) önlemek için aşağıdakiler Faz 0–3 kapsamı **dışındadır**:
+- ❌ **Chrome eklentisi & Native Messaging** → Çekirdek ve masaüstü UI tam kanıtlandıktan sonra **Faz 4**'te eklenecek.
+- ❌ **Canlı yayın kaydı & harici altyazı gömme** → **Faz 5 (V1.1)**'te eklenecek *(ancak Muxer arayüzü day-1'den altyazı parametresini destekleyecek şekilde temiz tasarlanır)*.
+- ❌ **Toplu playlist kuyruğu, zamanlanmış indirmeler, bulut senkronizasyonu, video kırpma/dönüştürme editörü.**
+- ❌ **DRM kırma / atlatma (Widevine/FairPlay/PlayReady).**
+- ❌ **Rust içinde özel site extractor'ı (YouTube/Instagram parser) yazmak.**
+- ❌ **Uygulama içine Python runtime gömmek veya yerel HTTP sunucusu açmak.**
+
+---
+
+## 4. Görsel Tasarım ve UX Sözleşmesi (Svelte 5 + TypeScript)
+
+### 4.1. Tasarım Dili: "Obsidian Studio"
+Gereksiz parıltıdan uzak, sakin, yüksek kontrastlı bir medya stüdyosu estetiği (Linear / IINA / Raycast çizgisinde).
+
+**Varsayılan Koyu Tema — *Obsidian Studio***
+| Token | Hex / Değer | Kullanım |
+|---|---|---|
+| `--bg-canvas` | `#0B0D12` | Ana pencere zemini (Tauri native pencere arka planı ile **birebir aynı** → 0 açılış parlaması) |
+| `--bg-sidebar` | `#11141C` | Sol kenar çubuğu ve üst arama alanı |
+| `--bg-card` | `#171B26` | Medya ve indirme kartları |
+| `--bg-card-hover` | `#1D2231` | Kart üzerine gelme durumu |
+| `--border-subtle` | `rgba(255, 255, 255, 0.07)` | İnce yüzey ayrımları |
+| `--text-primary` | `#F1F5F9` | Başlıklar ve ana değerler |
+| `--text-secondary` | `#94A3B8` | İkincil açıklamalar |
+| `--text-muted` | `#64748B` | Teknik olmayan yan bilgiler |
+| `--accent` | `#5B7CFA` (hover `#4C6EF5`) | Ana eylem butonları ("İndir", aktif sekme) |
+| `--progress-gradient` | `linear-gradient(90deg, #4F7CFF, #22D3EE)` | Yalnızca aktif indirme çubuğu |
+| `--state-success` | `#22C55E` | Tamamlandı, araçlar hazır |
+| `--state-warning` | `#F59E0B` | Duraklatıldı, hız kısıtı / nefes alma |
+| `--state-danger` | `#F43F5E` | Hata, DRM korumalı, Canlı rozeti |
+| `--state-process` | `#A855F7` | Birleştiriliyor / Doğrulanıyor |
+
+**Açık Tema — *Paper Studio***
+- `--bg-canvas`: `#F8FAFC` · `--bg-sidebar`: `#F1F5F9` · `--bg-card`: `#FFFFFF` · `--border-subtle`: `#E2E8F0` · `--text-primary`: `#0F172A` · `--accent`: `#4361EE`.
+
+### 4.2. Tipografi ve Sayısal Kararlılık
+- Başlıklar: `"Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif`
+- Gövde: `"Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif`
+- Teknik / Monospace: `"Cascadia Mono", Consolas, monospace`
+- **Zorunlu kural:** Tüm hız (`14.2 MB/s`), yüzde (`%68.4`), boyut (`312 / 840 MB`) ve kalan süre (`01:14`) alanlarında `font-variant-numeric: tabular-nums;` uygulanır.
+
+### 4.3. Ekran Yerleşimi ve Kullanıcı Akışı
+1. **Sol Kenar Çubuğu (200px):**
+   - `Hazır / Çözümlenenler` · `İndirmeler` (canlı rozet) · `Arşiv` (arama + filtre)
+   - Alt bölüm: Canlı toplam hız göstergesi, araç durumu (`yt-dlp / FFmpeg`), Ayarlar butonu.
+2. **Üst Omnibar:**
+   - URL yapıştır → otomatik çözümleme önizlemesi veya `Enter` ile hemen ekleme.
+3. **Medya Kartı:**
+   - Solda **16:9 küçük resim** (`96×54px`, köşede süre rozeti).
+   - Başlığa tıklayınca satır içi (inline) dosya adı düzenleme.
+   - Ana yüzeyde sadece sade bilgiler: `Kalite · Format · Boyut · Hız · Kalan Süre`.
+   - Teknik ayrıntılar (segment sayısı `142/320`, 429 sayacı, akış türü) karta tıklayınca açılan **Detay Çekmecesi**nde tutulur.
+4. **Sadeleştirilmiş Ayarlar:**
+   - `0..16` parça sayısı seçicisi yerine 3 anlaşılır **Hız Profili**: `Akıllı (Önerilen)` · `Hızlı` · `Nazik (Sıkı Siteler)` + isteğe bağlı **Genel Hız Limiti** (`Sınırsız / 2 / 5 / 10 MB/s`).
