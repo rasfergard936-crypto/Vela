@@ -1,0 +1,52 @@
+export interface ToolStatusDto {
+  bin_dir: string;
+  yt_dlp_ready: boolean;
+  ffmpeg_ready: boolean;
+  ffprobe_ready: boolean;
+  all_ready: boolean;
+}
+
+export interface ToolInstallProgressDto {
+  step: string;
+  percent: number;
+  done: boolean;
+}
+
+export interface ResolvedMediaDto {
+  token: string;
+  source_url: string;
+  title: string;
+  sanitized_title: string;
+  duration_secs: number | null;
+  thumbnail_url: string | null;
+  summary: string;
+  container: string;
+  default_output_dir: string;
+}
+
+export interface JobProgressEvent {
+  job_id: string;
+  title: string;
+  state: string;
+  percent: number;
+  speed_bps: number;
+  video_done: number;
+  video_total: number;
+  audio_done: number;
+  audio_total: number;
+  downloaded_bytes: number;
+  output_path: string | null;
+  error_message: string | null;
+}
+
+export interface JobSummaryDto {
+  id: string;
+  title: string;
+  source_url: string;
+  state: string;
+  progress_pct: number;
+  downloaded_bytes: number;
+  output_path: string | null;
+  error_message: string | null;
+  duration_sec: number | null;
+}

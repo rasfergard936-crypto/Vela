@@ -52,6 +52,16 @@ impl Default for DownloadProgress {
 }
 
 #[derive(Debug, Clone)]
+pub struct HlsInspection {
+    pub is_master: bool,
+    pub resolution: Option<(u32, u32)>,
+    pub has_separate_audio: bool,
+    pub video_url: SafeHttpUrl,
+    pub audio_url: Option<SafeHttpUrl>,
+    pub segment_count_hint: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
 pub struct DownloadReport {
     pub video_files: Vec<PathBuf>,
     pub audio_files: Vec<PathBuf>,
@@ -92,6 +102,86 @@ impl HlsEngine {
 
     pub fn regulator(&self) -> &Arc<HostRegulator> {
         &self.regulator
+    }
+
+    pub async fn inspect_hls_url(&self, url: &SafeHttpUrl) -> Result<HlsInspection, EngineError> {
+        let bytes = self.fetch_manifest_bytes(url).await?;
+        match parse_hls_manifest(url, &bytes)? {
+            ValidatedManifest::Master(master) => {
+                let best = master
+                    .variants
+                    .iter()
+                    .max_by_key(|v| {
+                        let is_h264 = v
+                            .codecs
+                            .as_deref()
+                            .is_some_and(|c| c.to_ascii_lowercase().contains("avc1"));
+                        (is_h264, v.resolution.map_or(0, |(_, h)| h), v.bandwidth)
+                    })
+                    .ok_or_else(|| {
+                        EngineError::StreamAborted("no variants in master".to_string())
+                    })?;
+                Ok(HlsInspection {
+                    is_master: true,
+                    resolution: best.resolution,
+                    has_separate_audio: best.paired_audio.is_some(),
+                    video_url: best.url.clone(),
+                    audio_url: best.paired_audio.as_ref().map(|a| a.url.clone()),
+                    segment_count_hint: None,
+                })
+            }
+            ValidatedManifest::Media(media) => Ok(HlsInspection {
+                is_master: false,
+                resolution: None,
+                has_separate_audio: false,
+                video_url: url.clone(),
+                audio_url: None,
+                segment_count_hint: Some(media.segments.len()),
+            }),
+        }
+    }
+
+    pub async fn download_hls_urls(
+        &self,
+        video_url: &SafeHttpUrl,
+        audio_url: Option<&SafeHttpUrl>,
+        output_dir: &Path,
+        progress_tx: &watch::Sender<DownloadProgress>,
+        cancel: watch::Receiver<bool>,
+    ) -> Result<DownloadReport, EngineError> {
+        let v_bytes = self.fetch_manifest_bytes(video_url).await?;
+        match parse_hls_manifest(video_url, &v_bytes)? {
+            ValidatedManifest::Master(_) if audio_url.is_none() => {
+                self.resolve_and_download_master(video_url, output_dir, progress_tx, cancel)
+                    .await
+            }
+            ValidatedManifest::Master(_) => Err(EngineError::StreamAborted(
+                "unexpected master playlist when separate audio URL was provided".to_string(),
+            )),
+            ValidatedManifest::Media(video_media) => {
+                let mut specs = vec![StreamSpec {
+                    kind: StreamKind::Video,
+                    manifest: video_media,
+                    output_dir: output_dir.join("video"),
+                }];
+                if let Some(a_url) = audio_url {
+                    let a_bytes = self.fetch_manifest_bytes(a_url).await?;
+                    let ValidatedManifest::Media(audio_media) =
+                        parse_hls_manifest(a_url, &a_bytes)?
+                    else {
+                        return Err(EngineError::StreamAborted(
+                            "audio URL did not return a media playlist".to_string(),
+                        ));
+                    };
+                    specs.push(StreamSpec {
+                        kind: StreamKind::Audio,
+                        manifest: audio_media,
+                        output_dir: output_dir.join("audio"),
+                    });
+                }
+                self.download_streams(specs, progress_tx, cancel).await
+            }
+        }
     }
 
     pub async fn resolve_and_download_master(

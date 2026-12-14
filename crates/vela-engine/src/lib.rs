@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod crypto;
+pub mod direct_stream;
 pub mod error;
 pub mod hls_downloader;
 pub mod http_client;

@@ -72,6 +72,50 @@ impl JobState {
             Self::Resolving | Self::Downloading | Self::RateLimited { .. }
         )
     }
+
+    pub fn from_persisted(
+        label: &str,
+        output_path: Option<PathBuf>,
+        total_bytes: u64,
+        error_code: Option<&str>,
+        error_message: Option<String>,
+    ) -> Result<Self, CoreError> {
+        match label {
+            "queued" => Ok(Self::Queued),
+            "resolving" => Ok(Self::Resolving),
+            "downloading" => Ok(Self::Downloading),
+            "rate_limited" => Ok(Self::RateLimited {
+                resume_at_ms: 0,
+                retry_count: 1,
+            }),
+            "paused" => Ok(Self::Paused),
+            "muxing" => Ok(Self::Muxing),
+            "verifying" => Ok(Self::Verifying),
+            "completed" => {
+                let path = output_path.ok_or_else(|| {
+                    CoreError::InvalidStateData("completed job missing output_path".to_string())
+                })?;
+                Ok(Self::Completed {
+                    output_path: path,
+                    total_bytes,
+                })
+            }
+            "failed" => {
+                let code = error_code
+                    .unwrap_or("io_failed")
+                    .parse::<ErrorCode>()
+                    .unwrap_or(ErrorCode::IoFailed);
+                Ok(Self::Failed {
+                    code,
+                    user_message: error_message.unwrap_or_else(|| "Bilinmeyen hata".to_string()),
+                })
+            }
+            "cancelled" => Ok(Self::Cancelled),
+            other => Err(CoreError::InvalidStateData(format!(
+                "unknown job state: {other}"
+            ))),
+        }
+    }
 }
 
 impl JobEvent {

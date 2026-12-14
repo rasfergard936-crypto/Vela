@@ -1,0 +1,81 @@
+use std::path::Path;
+
+use vela_core::error::CoreError;
+use vela_core::path::{validate_download_dir_rules, SanitizedFilename};
+
+#[test]
+fn sanitizes_windows_forbidden_chars_controls_and_trailing_dots() {
+    let raw = "  My: <Video>? \"Test\" / \\ | * \x00\x07 ...  ";
+    let clean = SanitizedFilename::from_raw(raw);
+    let s = clean.as_str();
+    assert!(!s.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']));
+    assert!(!s.chars().any(|c| c.is_control()));
+    assert!(!s.ends_with('.'));
+    assert!(!s.ends_with(' '));
+    assert!(s.starts_with("My"));
+}
+
+#[test]
+fn escapes_windows_reserved_device_names() {
+    for name in [
+        "CON", "con", "PrN", "AUX", "NUL", "COM1", "com9", "LPT1", "lpt9", "con.txt",
+    ] {
+        let clean = SanitizedFilename::from_raw(name);
+        assert!(
+            clean.as_str().starts_with('_'),
+            "expected reserved name `{name}` to be escaped, got `{}`",
+            clean.as_str()
+        );
+    }
+}
+
+#[test]
+fn clamps_long_unicode_filenames_and_handles_empty_fallback() {
+    let empty = SanitizedFilename::from_raw("   ...///:::   ");
+    assert_eq!(empty.as_str(), "vela_video");
+
+    let long = "şğüöçıİ".repeat(30);
+    let clean = SanitizedFilename::from_raw(&long);
+    assert!(clean.as_str().chars().count() <= 120);
+}
+
+#[test]
+fn rejects_forbidden_download_directories() {
+    let app_vela = Path::new(r"C:\Users\Halil\AppData\Local\Vela");
+    let windows_dir = Path::new(r"C:\Windows");
+    let prog_files = Path::new(r"C:\Program Files");
+    let forbidden = [app_vela, windows_dir, prog_files];
+
+    assert!(matches!(
+        validate_download_dir_rules(Path::new(""), &forbidden),
+        Err(CoreError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        validate_download_dir_rules(Path::new(r"relative\dir"), &forbidden),
+        Err(CoreError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        validate_download_dir_rules(Path::new(r"\\server\share\vid"), &forbidden),
+        Err(CoreError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        validate_download_dir_rules(Path::new(r"C:\"), &forbidden),
+        Err(CoreError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        validate_download_dir_rules(
+            Path::new(r"c:\users\halil\appdata\local\vela\bin"),
+            &forbidden
+        ),
+        Err(CoreError::InvalidPath(_))
+    ));
+    assert!(matches!(
+        validate_download_dir_rules(Path::new(r"C:\Windows\System32"), &forbidden),
+        Err(CoreError::InvalidPath(_))
+    ));
+
+    assert!(
+        validate_download_dir_rules(Path::new(r"C:\Users\Halil\Downloads\Vela"), &forbidden)
+            .is_ok()
+    );
+}

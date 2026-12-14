@@ -9,5 +9,6 @@ workspace = true
 
 [dependencies]
 m3u8-rs = "6"
+serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 url = "2"

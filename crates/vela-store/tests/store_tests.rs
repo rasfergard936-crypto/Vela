@@ -1,0 +1,187 @@
+use std::path::PathBuf;
+
+use vela_core::error::ErrorCode;
+use vela_core::state::{transition, JobEvent, JobState};
+use vela_core::types::{EngineKind, FormatProfile, SegmentState};
+use vela_core::StreamKind;
+use vela_store::models::{JobStreamRecord, NewJobRecord, SegmentRecord};
+use vela_store::Store;
+
+fn temp_db_path(label: &str) -> (PathBuf, PathBuf) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("vela_store_{label}_{nanos}"));
+    let db = dir.join("vela.db");
+    (dir, db)
+}
+
+#[test]
+fn file_backed_store_enables_wal_foreign_keys_and_idempotent_v1_schema() {
+    let (dir, db) = temp_db_path("wal");
+    {
+        let store = Store::open(&db).expect("open store");
+        assert_eq!(
+            store.journal_mode().expect("journal").to_ascii_lowercase(),
+            "wal"
+        );
+        assert!(store.foreign_keys_enabled().expect("fk"));
+        assert_eq!(store.schema_version().expect("version"), 1);
+    }
+    {
+        let reopened = Store::open(&db).expect("reopen store");
+        assert_eq!(reopened.schema_version().expect("version"), 1);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn job_lifecycle_streams_segments_cascade_and_constraints() {
+    let store = Store::open_in_memory().expect("in-memory store");
+
+    let new_job = NewJobRecord {
+        id: "job-1".to_string(),
+        source_url: "https://example.com/watch?v=1".to_string(),
+        title: "Test Video".to_string(),
+        thumbnail_url: Some("https://example.com/thumb.jpg".to_string()),
+        output_dir: r"C:\Users\Halil\Downloads\Vela".to_string(),
+        format_profile: FormatProfile::Mp4Universal,
+        quality_target: "1080".to_string(),
+        engine_kind: EngineKind::NativeHls,
+        duration_sec: Some(42.5),
+    };
+    store.insert_job(&new_job).expect("insert job");
+
+    let mut state = transition(JobState::Queued, JobEvent::BeginDownload).expect("to downloading");
+    store
+        .update_job_state("job-1", &state, 1024, 512, 48.0)
+        .expect("update downloading");
+
+    store
+        .insert_stream(&JobStreamRecord {
+            id: "stream-v".to_string(),
+            job_id: "job-1".to_string(),
+            kind: StreamKind::Video,
+            stream_url: "https://cdn.example.com/v.m3u8".to_string(),
+            headers_json: "{}".to_string(),
+            total_segments: 2,
+            done_segments: 0,
+            bytes_done: 0,
+            temp_dir: r"C:\Temp\job-1\video".to_string(),
+        })
+        .expect("insert stream");
+
+    store
+        .insert_segments_batch(&[
+            SegmentRecord {
+                stream_id: "stream-v".to_string(),
+                seq_index: 0,
+                url: "https://cdn.example.com/0.ts".to_string(),
+                byte_range: None,
+                key_uri: None,
+                iv_hex: None,
+                expected_bytes: Some(500),
+                actual_bytes: 0,
+                file_name: "seg_000000.ts".to_string(),
+                state: SegmentState::Pending,
+                retries: 0,
+            },
+            SegmentRecord {
+                stream_id: "stream-v".to_string(),
+                seq_index: 1,
+                url: "https://cdn.example.com/1.ts".to_string(),
+                byte_range: None,
+                key_uri: None,
+                iv_hex: None,
+                expected_bytes: Some(524),
+                actual_bytes: 0,
+                file_name: "seg_000001.ts".to_string(),
+                state: SegmentState::Pending,
+                retries: 0,
+            },
+        ])
+        .expect("batch segments");
+
+    store
+        .mark_segment_done("stream-v", 0, 500)
+        .expect("mark seg 0 done");
+    let pending = store.list_pending_segments("stream-v").expect("pending");
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].seq_index, 1);
+
+    let streams = store.list_streams_for_job("job-1").expect("streams");
+    assert_eq!(streams[0].done_segments, 1);
+    assert_eq!(streams[0].bytes_done, 500);
+
+    state = transition(state, JobEvent::AllStreamsFetched).expect("muxing");
+    state = transition(state, JobEvent::MuxCompleted).expect("verifying");
+    let out_path = PathBuf::from(r"C:\Users\Halil\Downloads\Vela\Test Video.mp4");
+    state = transition(
+        state,
+        JobEvent::VerifyCompleted {
+            output_path: out_path.clone(),
+            total_bytes: 1024,
+        },
+    )
+    .expect("completed");
+    store
+        .update_job_state("job-1", &state, 1024, 1024, 100.0)
+        .expect("save completed");
+
+    let fetched = store.get_job("job-1").expect("get job");
+    assert_eq!(fetched.state, state);
+    assert_eq!(
+        fetched.output_path.as_deref(),
+        Some(out_path.to_string_lossy().as_ref())
+    );
+
+    // Check constraint enforcement
+    assert!(store
+        .update_job_state("job-1", &state, 1024, 1024, 150.0)
+        .is_err());
+
+    // Failed state persistence check
+    let mut job2 = new_job;
+    job2.id = "job-2".to_string();
+    store.insert_job(&job2).expect("insert job2");
+    let failed = JobState::Failed {
+        code: ErrorCode::DrmProtected,
+        user_message: "DRM korumalı".to_string(),
+    };
+    store
+        .update_job_state("job-2", &failed, 0, 0, 0.0)
+        .expect("save failed");
+    let jobs = store.list_jobs(10).expect("list jobs");
+    assert_eq!(jobs.len(), 2);
+
+    // Cascade delete check
+    store.delete_job("job-1").expect("delete job-1");
+    assert!(store
+        .list_streams_for_job("job-1")
+        .expect("empty")
+        .is_empty());
+    assert!(store
+        .list_pending_segments("stream-v")
+        .expect("empty")
+        .is_empty());
+}
+
+#[test]
+fn settings_and_host_limits_round_trip() {
+    let store = Store::open_in_memory().expect("in-memory");
+    store
+        .set_setting("download_dir", &serde_json::json!(r"C:\Downloads\Vela"))
+        .expect("set setting");
+    let val = store.get_setting("download_dir").expect("get setting");
+    assert_eq!(val, Some(serde_json::json!(r"C:\Downloads\Vela")));
+
+    store
+        .upsert_host_limit("cdn.example.com", StreamKind::Audio, 8.0, 3)
+        .expect("upsert host limit");
+    let lim = store
+        .get_host_limit("cdn.example.com", StreamKind::Audio)
+        .expect("get limit")
+        .expect("some limit");
+    assert!((lim.rps_limit - 8.0).abs() < 0.001);
+    assert_eq!(lim.max_concurrent, 3);
+}

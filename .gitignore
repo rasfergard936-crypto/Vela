@@ -1,4 +1,9 @@
 /target
+/ui/node_modules
+/ui/dist
 **/*.rs.bk
+*.db
+*.db-wal
+*.db-shm
 Thumbs.db
 .DS_Store

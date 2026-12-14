@@ -1,0 +1,152 @@
+use std::fmt;
+use std::path::Path;
+
+use crate::error::CoreError;
+
+const MAX_FILENAME_CHARS: usize = 120;
+const FALLBACK_FILENAME: &str = "vela_video";
+const RESERVED_DEVICE_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SanitizedFilename(String);
+
+impl SanitizedFilename {
+    pub fn from_raw(raw: &str) -> Self {
+        let cleaned = strip_forbidden_chars(raw);
+        let collapsed = collapse_spaces(&cleaned);
+        let trimmed = collapsed.trim_matches([' ', '.']);
+
+        let clamped: String = trimmed.chars().take(MAX_FILENAME_CHARS).collect();
+        let clamped = clamped.trim_matches([' ', '.']).to_string();
+
+        if clamped.is_empty() {
+            return Self(FALLBACK_FILENAME.to_string());
+        }
+
+        let final_name = if is_windows_reserved_name(&clamped) {
+            format!("_{clamped}")
+        } else {
+            clamped
+        };
+
+        Self(final_name)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for SanitizedFilename {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+pub fn validate_download_dir_rules(
+    path: &Path,
+    forbidden_prefixes: &[&Path],
+) -> Result<(), CoreError> {
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(CoreError::InvalidPath(
+            "download directory path cannot be empty".to_string(),
+        ));
+    }
+
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return Err(CoreError::InvalidPath(
+            "UNC network paths are not allowed".to_string(),
+        ));
+    }
+
+    let norm = normalize_windows_path(trimmed);
+    if !is_windows_drive_path(&norm) {
+        return Err(CoreError::InvalidPath(
+            "download directory must be an absolute local drive path".to_string(),
+        ));
+    }
+
+    if is_drive_root(&norm) {
+        return Err(CoreError::InvalidPath(
+            "drive root directory cannot be used as download folder".to_string(),
+        ));
+    }
+
+    for prefix in forbidden_prefixes {
+        let prefix_raw = prefix.to_string_lossy();
+        let norm_prefix = normalize_windows_path(prefix_raw.trim());
+        if norm_prefix.is_empty() {
+            continue;
+        }
+        if norm == norm_prefix || norm.starts_with(&format!("{norm_prefix}/")) {
+            return Err(CoreError::InvalidPath(format!(
+                "forbidden system or application directory: {}",
+                path.display()
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+fn strip_forbidden_chars(raw: &str) -> String {
+    raw.chars()
+        .filter(|c| !c.is_control())
+        .map(|c| {
+            if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+fn collapse_spaces(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut prev_space = false;
+    for ch in input.chars() {
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+    }
+    out
+}
+
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim();
+    RESERVED_DEVICE_NAMES
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
+}
+
+fn normalize_windows_path(raw: &str) -> String {
+    let replaced = raw.replace('\\', "/").to_ascii_lowercase();
+    let trimmed = replaced.trim_end_matches('/');
+    if trimmed.len() == 2 && trimmed.ends_with(':') {
+        format!("{trimmed}/")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn is_windows_drive_path(norm: &str) -> bool {
+    let bytes = norm.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/'
+}
+
+fn is_drive_root(norm: &str) -> bool {
+    let bytes = norm.as_bytes();
+    bytes.len() == 3 && is_windows_drive_path(norm)
+}

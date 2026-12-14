@@ -3,6 +3,9 @@ resolver = "2"
 members = [
     "crates/vela-core",
     "crates/vela-engine",
+    "crates/vela-store",
+    "crates/vela-tools",
+    "crates/vela-app",
 ]
 
 [workspace.package]
