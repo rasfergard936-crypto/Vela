@@ -57,6 +57,25 @@ Mevcut makinede yapılan gerçek ortam kontrolü:
 
 ---
 
+## FAZ 1.5 — Sözleşme Hizalama & Gözlemlenebilirlik
+
+**Amaç:** Faz 2 protokollerini (HTTP Range, DASH, Fallback, Crash-Resume) yazmaya başlamadan önce, Faz 1 gerçek kullanıcı testinde tespit edilen 5 temel sözleşme/mimari eksiği yama atmadan kökünden hizalamak. Yeni özellik eklenmez.
+
+- **Kapsam (Yalnızca 5 Temel Düzeltme):**
+  1. **DAG Hizalama (Orkestrasyon Taşıma):** `crates/vela-app/src/pipeline.rs` ve `download_stage.rs` içindeki başsız görev orkestrasyonunu `docs/03-ARCHITECTURE-AND-ADRS.md` DAG kuralına uygun şekilde `crates/vela-engine` altına taşı (`vela-app` yalnızca ince Tauri komut + olay köprüsü kalır).
+  2. **Gerçek İlerleme & Hız Sözleşmesi:** `DownloadProgress` yapısına `downloaded_bytes: u64` ve `total_bytes_est: Option<u64>` alanlarını ekle; `downloaded_bytes: 0` sabitini tamamen kaldır. Hız hesabını indirme başından beri toplam ortalama yerine gerçek **kayan pencere (son ~3 sn)** hızına geçir (`MonotonicProgressTracker` ile uyumlu).
+  3. **`yt-dlp` JS Runtime & Gözlemlenebilirlik:** `vela-tools` içinde mevcut JS runtime'ını (`deno`, `node`, `bun`, `quickjs`) otomatik tespit edip `--js-runtimes` ile geçir; `--no-warnings` körlüğünü kaldır ve uyarıları yapısal loga yaz.
+  4. **Kalıcı Dönüşümlü Log Dosyası:** `%LOCALAPPDATA%\Vela\logs\vela.log` dosyasına `tracing` ile yapısal loglama kur (hata/uyarı/durum geçişleri izlenebilir olsun).
+  5. **Tek Kayıt = Tek Kart UI Temizliği:** `ui/src/App.svelte` içinde tamamlanan iş hem üstteki `activeJob` kartında hem alttaki `Son İndirmeler` listesinde iki kez görünmesin (tek kart + tek `Klasörde Göster`); tek dosyalı `native_direct` akışlarda yanıltıcı `Video: 0/1 · Ses: 0/1` yerine indirilen/toplam bayt (örn. `54.2 / 125.6 MB`) gösterilsin.
+- **Faz 1.5 Bitti Tanımı (DoD):**
+  1. Her 5 madde için önce test, sonra kod uygulanır (`DownloadProgress` bayt akışı, kayan pencere hızı, JS runtime argüman tespiti, headless `vela-engine` orkestratör testi, UI derleme).
+  2. `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `npm.cmd run check`, `npm.cmd run build` ve `Vela.exe` release derlemesi hatasız geçer.
+  3. Tüm kaynak dosyalar `<= 400` satır sınırında kalır.
+  4. Gerçek `Vela.exe` testinde indirme sırasında canlı `MB / MB` görünür, tek `Klasörde Göster` çıkar ve `%LOCALAPPDATA%\Vela\logs\vela.log` kaydı oluşur.
+- **DUR KAPISI 1.5:** Kullanıcı onayı olmadan Faz 2'ye geçilmez.
+
+---
+
 ## FAZ 2 — Çekirdek Sağlamlaştırma (Tüm Akışlar, Kurtarma ve Format Profilleri)
 
 **Amaç:** Çekirdeği gerçek dünyadaki her zorlu siteye ve çökme senaryosuna karşı zırhlamak.
