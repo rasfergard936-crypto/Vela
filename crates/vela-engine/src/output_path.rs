@@ -1,0 +1,47 @@
+use std::path::{Path, PathBuf};
+
+use vela_core::error::CoreError;
+use vela_core::path::{validate_download_dir_rules, SanitizedFilename};
+
+pub fn validate_safe_output_dir(dir: &Path) -> Result<(), CoreError> {
+    let mut owned = Vec::new();
+    for var in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(val) = std::env::var_os(var) {
+            owned.push(PathBuf::from(val));
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        owned.push(PathBuf::from(local).join("Vela"));
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        owned.push(
+            PathBuf::from(appdata)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs")
+                .join("Startup"),
+        );
+    }
+    let refs: Vec<&Path> = owned.iter().map(PathBuf::as_path).collect();
+    validate_download_dir_rules(dir, &refs)
+}
+
+pub fn allocate_unique_output_path(
+    dir: &Path,
+    sanitized: &SanitizedFilename,
+    extension: &str,
+) -> PathBuf {
+    let base = sanitized.as_str();
+    let candidate = dir.join(format!("{base}.{extension}"));
+    if !candidate.exists() {
+        return candidate;
+    }
+    for n in 2..10_000u32 {
+        let next = dir.join(format!("{base} ({n}).{extension}"));
+        if !next.exists() {
+            return next;
+        }
+    }
+    dir.join(format!("{base}_{}.{}", uuid::Uuid::new_v4(), extension))
+}

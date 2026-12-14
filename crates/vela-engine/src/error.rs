@@ -6,6 +6,9 @@ pub enum EngineError {
     #[error(transparent)]
     Core(#[from] CoreError),
 
+    #[error(transparent)]
+    Tool(#[from] vela_tools::error::ToolError),
+
     #[error("HTTP transport error: {0}")]
     Http(#[from] reqwest::Error),
 

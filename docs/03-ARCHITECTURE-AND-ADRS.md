@@ -8,18 +8,21 @@ Bu belge, kritik her mimari karar için en az iki alternatifin kıyaslanmasını
 
 ```text
                     ┌──────────────────────┐
-                    │      vela-app        │  Tauri v2 + Svelte 5 + Tray + Commands
+                    │      vela-app        │  İnce Tauri v2 kabuğu + Command/Event köprüsü + Loglama
                     └──────────┬───────────┘
                                │
-          ┌────────────────────┼────────────────────┐
-          ▼                    ▼                    ▼
- ┌─────────────────┐  ┌─────────────────┐  ┌─────────────────┐
- │   vela-engine   │  │   vela-tools    │  │   vela-store    │
- │ HTTP/2 HLS/DASH │  │ yt-dlp / ffmpeg │  │  SQLite (WAL)   │
- │ Rate Limiter    │  │ Job Object/SHA  │  │  Checkpoint DB  │
- └────────┬────────┘  └────────┬────────┘  └────────┬────────┘
-          │                    │                    │
-          └────────────────────┼────────────────────┘
+                               ▼
+                    ┌──────────────────────┐
+                    │     vela-engine      │  Başsız Görev Orkestrasyonu + HTTP/2 HLS/DASH + RPS
+                    └────┬───────────┬─────┘
+                         │           │
+                         ▼           ▼
+                ┌─────────────┐ ┌─────────────┐
+                │ vela-tools  │ │ vela-store  │
+                │ yt-dlp/mux  │ │ SQLite WAL  │
+                └──────┬──────┘ └──────┬──────┘
+                       │               │
+                       └───────┬───────┘
                                ▼
                     ┌──────────────────────┐
                     │      vela-core       │  Saf Domain, State Machine,
@@ -31,7 +34,8 @@ Bu belge, kritik her mimari karar için en az iki alternatifin kıyaslanmasını
 ### Kesin Yasaklı Bağımlılıklar
 - `vela-core` → **hiçbir** iç crate'e, `tokio`'ya, `reqwest`'e, `std::fs`'ye, `rusqlite`'a veya Tauri'ye bağımlı olamaz (`#![forbid(unsafe_code)]`).
 - `vela-store` ve `vela-tools` → birbirini ve `vela-engine`'i import edemez.
-- `vela-engine` → `tauri`'yi bilemez; arayüze ilerlemeyi yalnızca `tokio::sync::watch` / `mpsc` olay kanalıyla bildirir.
+- `vela-engine` → başsız orkestrasyon için `vela-core`, `vela-store` ve `vela-tools`'u kullanır; `tauri`'yi veya `vela-app`'i **asla** bilemez, arayüze ilerlemeyi yalnızca `tokio::sync::mpsc` / `watch` olay kanalıyla bildirir.
+- `vela-app` → yalnızca ince Tauri komut + olay köprüsü ve uygulama kabuğudur (indirme/mux/verify orkestrasyonu içermez).
 - `ui/` (Svelte) → dosya sistemine veya harici süreçlere doğrudan dokunamaz; yalnızca Tauri Command + Event köprüsüyle `vela-app`'le konuşur.
 
 ---

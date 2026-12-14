@@ -11,8 +11,28 @@ export function formatBytes(bytes: number): string {
   return `${val.toFixed(decimals)} ${units[idx]}`;
 }
 
+export function formatBytesProgress(downloaded: number, totalEst: number | null): string {
+  if (totalEst === null || !Number.isFinite(totalEst) || totalEst <= 0) {
+    return formatBytes(downloaded);
+  }
+  const units = ['B', 'KB', 'MB', 'GB'];
+  const refVal = Math.max(downloaded, totalEst);
+  let idx = 0;
+  let divisor = 1;
+  while (refVal / divisor >= 1024 && idx < units.length - 1) {
+    divisor *= 1024;
+    idx += 1;
+  }
+  const decimals = idx >= 2 ? 1 : 0;
+  const cleanDl = Math.max(0, Number.isFinite(downloaded) ? downloaded : 0);
+  return `${(cleanDl / divisor).toFixed(decimals)} / ${(totalEst / divisor).toFixed(decimals)} ${units[idx]}`;
+}
+
 export function formatSpeed(bps: number): string {
   if (!Number.isFinite(bps) || bps <= 0) return '0.0 MB/s';
+  if (bps < 1024 * 1024) {
+    return `${Math.max(1, Math.round(bps / 1024))} KB/s`;
+  }
   return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
 }
 

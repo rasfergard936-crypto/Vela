@@ -3,12 +3,15 @@ use std::process::Command;
 use std::time::Duration;
 
 use vela_core::types::{EngineKind, OutputContainer};
+use vela_core::url::SafeHttpUrl;
 use vela_tools::error::ToolError;
 use vela_tools::muxer::{mux_single_pass, MuxInput, MuxRequest};
 use vela_tools::paths::ToolPaths;
 use vela_tools::verifier::{verify_media_fast, VerifyExpectation};
 use vela_tools::win_job::ProcessJob;
-use vela_tools::ytdlp::parse_ytdlp_json;
+use vela_tools::ytdlp::{
+    build_resolve_args, detect_js_runtimes_in_dirs, parse_ytdlp_json, JsRuntimeKind,
+};
 
 struct TempDirGuard(PathBuf);
 
@@ -187,4 +190,77 @@ async fn single_pass_mux_and_fast_ffprobe_verify_under_one_second() {
     )
     .await
     .is_err());
+}
+
+#[test]
+fn detects_js_runtimes_in_priority_order_and_deduplicates() {
+    let temp = TempDirGuard::new("js_rt").expect("temp dir");
+    let empty_dir = temp.path().join("empty");
+    let dir_a = temp.path().join("dir_a");
+    let dir_b = temp.path().join("dir_b");
+    std::fs::create_dir_all(&empty_dir).expect("empty");
+    std::fs::create_dir_all(&dir_a).expect("dir_a");
+    std::fs::create_dir_all(&dir_b).expect("dir_b");
+
+    assert!(detect_js_runtimes_in_dirs(&[empty_dir]).is_empty());
+
+    let node_a = dir_a.join(if cfg!(windows) { "node.exe" } else { "node" });
+    let node_b = dir_b.join(if cfg!(windows) { "node.exe" } else { "node" });
+    std::fs::write(&node_a, b"").expect("node_a");
+    std::fs::write(&node_b, b"").expect("node_b");
+
+    let only_node = detect_js_runtimes_in_dirs(&[dir_a.clone(), dir_b.clone()]);
+    assert_eq!(only_node.len(), 1);
+    assert_eq!(only_node[0].kind, JsRuntimeKind::Node);
+    assert_eq!(only_node[0].path, node_a);
+
+    let deno_b = dir_b.join(if cfg!(windows) { "deno.exe" } else { "deno" });
+    let bun_a = dir_a.join(if cfg!(windows) { "bun.exe" } else { "bun" });
+    let qjs_b = dir_b.join(if cfg!(windows) { "qjs.exe" } else { "qjs" });
+    std::fs::write(&deno_b, b"").expect("deno_b");
+    std::fs::write(&bun_a, b"").expect("bun_a");
+    std::fs::write(&qjs_b, b"").expect("qjs_b");
+
+    let all = detect_js_runtimes_in_dirs(&[dir_a, dir_b]);
+    let kinds: Vec<JsRuntimeKind> = all.iter().map(|r| r.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            JsRuntimeKind::Deno,
+            JsRuntimeKind::Node,
+            JsRuntimeKind::Bun,
+            JsRuntimeKind::QuickJs
+        ]
+    );
+}
+
+#[test]
+fn build_resolve_args_passes_js_runtimes_and_omits_no_warnings() {
+    let temp = TempDirGuard::new("ytdlp_args").expect("temp dir");
+    let node_dir = temp.path().join("nodejs");
+    std::fs::create_dir_all(&node_dir).expect("nodejs dir");
+    let node_exe = node_dir.join(if cfg!(windows) { "node.exe" } else { "node" });
+    std::fs::write(&node_exe, b"").expect("node_exe");
+
+    let runtimes = detect_js_runtimes_in_dirs(&[node_dir]);
+    let url = SafeHttpUrl::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").expect("url");
+
+    let args = build_resolve_args(&url, &runtimes);
+    assert!(!args.iter().any(|a| a == "--no-warnings"));
+    assert!(args.iter().any(|a| a == "--dump-single-json"));
+    assert!(args.iter().any(|a| a == "--no-playlist"));
+    assert!(args.iter().any(|a| a == "--skip-download"));
+
+    let rt_pos = args
+        .iter()
+        .position(|a| a == "--js-runtimes")
+        .expect("--js-runtimes flag");
+    let sep_pos = args.iter().position(|a| a == "--").expect("-- separator");
+    assert!(rt_pos + 1 < sep_pos);
+    assert_eq!(args[rt_pos + 1], format!("node:{}", node_exe.display()));
+    assert_eq!(args[sep_pos + 1], url.as_str());
+
+    let no_rt_args = build_resolve_args(&url, &[]);
+    assert!(!no_rt_args.iter().any(|a| a == "--js-runtimes"));
+    assert!(!no_rt_args.iter().any(|a| a == "--no-warnings"));
 }

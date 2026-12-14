@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -9,6 +10,129 @@ use crate::error::ToolError;
 use crate::win_job::{ProcessJob, CREATE_NO_WINDOW};
 
 const RESOLVE_TIMEOUT_SECS: u64 = 45;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsRuntimeKind {
+    Deno,
+    Node,
+    Bun,
+    QuickJs,
+}
+
+impl JsRuntimeKind {
+    pub fn yt_dlp_name(self) -> &'static str {
+        match self {
+            Self::Deno => "deno",
+            Self::Node => "node",
+            Self::Bun => "bun",
+            Self::QuickJs => "quickjs",
+        }
+    }
+
+    fn executable_names(self) -> &'static [&'static str] {
+        #[cfg(windows)]
+        {
+            match self {
+                Self::Deno => &["deno.exe"],
+                Self::Node => &["node.exe"],
+                Self::Bun => &["bun.exe"],
+                Self::QuickJs => &["qjs.exe", "quickjs.exe"],
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            match self {
+                Self::Deno => &["deno"],
+                Self::Node => &["node"],
+                Self::Bun => &["bun"],
+                Self::QuickJs => &["qjs", "quickjs"],
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedJsRuntime {
+    pub kind: JsRuntimeKind,
+    pub path: PathBuf,
+}
+
+impl DetectedJsRuntime {
+    pub fn to_ytdlp_arg(&self) -> String {
+        format!("{}:{}", self.kind.yt_dlp_name(), self.path.display())
+    }
+}
+
+pub fn detect_js_runtimes_in_dirs(search_dirs: &[PathBuf]) -> Vec<DetectedJsRuntime> {
+    let order = [
+        JsRuntimeKind::Deno,
+        JsRuntimeKind::Node,
+        JsRuntimeKind::Bun,
+        JsRuntimeKind::QuickJs,
+    ];
+    let mut found = Vec::new();
+    for kind in order {
+        if let Some(path) = find_first_runtime(kind, search_dirs) {
+            found.push(DetectedJsRuntime { kind, path });
+        }
+    }
+    found
+}
+
+fn find_first_runtime(kind: JsRuntimeKind, search_dirs: &[PathBuf]) -> Option<PathBuf> {
+    for dir in search_dirs {
+        for exe in kind.executable_names() {
+            let candidate = dir.join(exe);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+pub fn detect_js_runtimes() -> Vec<DetectedJsRuntime> {
+    let mut dirs = Vec::new();
+    if let Some(path_var) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path_var));
+    }
+    append_standard_runtime_dirs(&mut dirs);
+    detect_js_runtimes_in_dirs(&dirs)
+}
+
+fn append_standard_runtime_dirs(dirs: &mut Vec<PathBuf>) {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let base = PathBuf::from(local);
+        dirs.push(base.join("Vela").join("bin"));
+        dirs.push(base.join("Programs").join("nodejs"));
+        dirs.push(base.join("Programs").join("quickjs"));
+    }
+    if let Some(profile) = std::env::var_os("USERPROFILE") {
+        let base = PathBuf::from(profile);
+        dirs.push(base.join(".deno").join("bin"));
+        dirs.push(base.join(".bun").join("bin"));
+    }
+    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Some(pf) = std::env::var_os(var) {
+            dirs.push(PathBuf::from(pf).join("nodejs"));
+        }
+    }
+}
+
+pub fn build_resolve_args(url: &SafeHttpUrl, runtimes: &[DetectedJsRuntime]) -> Vec<String> {
+    let mut args = vec![
+        "--dump-single-json".to_string(),
+        "--no-playlist".to_string(),
+        "--skip-download".to_string(),
+    ];
+    for rt in runtimes {
+        args.push("--js-runtimes".to_string());
+        args.push(rt.to_ytdlp_arg());
+    }
+    args.push("--".to_string());
+    args.push(url.as_str().to_string());
+    args
+}
 
 pub fn parse_ytdlp_json(raw_json: &[u8]) -> Result<ResolvedMedia, ToolError> {
     let info: RawMediaInfo = serde_json::from_slice(raw_json)?;
@@ -30,18 +154,23 @@ pub async fn resolve_url(
         )));
     }
 
+    let runtimes = detect_js_runtimes();
+    if runtimes.is_empty() {
+        tracing::warn!(url = %url, "no JS runtime (deno/node/bun/quickjs) detected for yt-dlp");
+    } else {
+        let summary: Vec<String> = runtimes
+            .iter()
+            .map(DetectedJsRuntime::to_ytdlp_arg)
+            .collect();
+        tracing::info!(url = %url, runtimes = ?summary, "passing JS runtimes to yt-dlp");
+    }
+
+    let args = build_resolve_args(url, &runtimes);
     let mut cmd = Command::new(yt_dlp_path);
-    cmd.args([
-        "--dump-single-json",
-        "--no-playlist",
-        "--no-warnings",
-        "--skip-download",
-        "--",
-        url.as_str(),
-    ])
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     #[cfg(windows)]
     {
@@ -63,8 +192,12 @@ pub async fn resolve_url(
         secs: RESOLVE_TIMEOUT_SECS,
     })??;
 
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    if !stderr.is_empty() {
+        log_ytdlp_stderr(url, &stderr);
+    }
+
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         let lower = stderr.to_ascii_lowercase();
         if lower.contains("drm")
             || lower.contains("widevine")
@@ -83,4 +216,21 @@ pub async fn resolve_url(
     }
 
     parse_ytdlp_json(&output.stdout)
+}
+
+fn log_ytdlp_stderr(url: &SafeHttpUrl, stderr: &str) {
+    for raw_line in stderr.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let lower = line.to_ascii_lowercase();
+        if lower.starts_with("error:") {
+            tracing::error!(url = %url, line = %line, "yt-dlp error");
+        } else if lower.starts_with("warning:") {
+            tracing::warn!(url = %url, line = %line, "yt-dlp warning");
+        } else {
+            tracing::debug!(url = %url, line = %line, "yt-dlp stderr");
+        }
+    }
 }

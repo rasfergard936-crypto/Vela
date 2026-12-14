@@ -2,24 +2,20 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter, State};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
-use vela_core::media_select::{ResolvedMedia, SelectedStreamPlan};
-use vela_core::path::SanitizedFilename;
-use vela_core::types::{EngineKind, FormatProfile, OutputContainer};
+use vela_core::types::FormatProfile;
 use vela_core::url::SafeHttpUrl;
-use vela_engine::hls_downloader::HlsEngine;
 use vela_engine::http_client::HttpClientConfig;
-use vela_engine::regulator::RegulatorConfig;
+use vela_engine::output_path::validate_safe_output_dir;
+use vela_engine::pipeline::{execute_job_pipeline, JobProgressEvent, PipelineContext};
+use vela_engine::resolver::resolve_media_url;
 use vela_store::models::NewJobRecord;
 use vela_tools::installer::{ensure_tools_installed as run_installer, ToolInstallProgress};
 use vela_tools::paths::open_in_explorer;
-use vela_tools::ytdlp::resolve_url as ytdlp_resolve;
 
-use crate::pipeline::{execute_job_pipeline, PipelineContext};
 use crate::state::{
-    validate_safe_output_dir, AppState, JobProgressEvent, JobSummaryDto, ResolvedEntry,
-    ResolvedMediaDto, ToolInstallProgressDto, ToolStatusDto,
+    AppState, JobSummaryDto, ResolvedEntry, ResolvedMediaDto, ToolInstallProgressDto, ToolStatusDto,
 };
 
 #[tauri::command]
@@ -32,6 +28,7 @@ pub async fn ensure_tools_installed(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<ToolStatusDto, String> {
+    tracing::info!("ensuring external tools are installed");
     let (tx, mut rx) = watch::channel(ToolInstallProgress::default());
     let app_clone = app.clone();
     let forwarder = tokio::spawn(async move {
@@ -48,9 +45,10 @@ pub async fn ensure_tools_installed(
         }
     });
 
-    let status = run_installer(&state.tools, Some(&tx))
-        .await
-        .map_err(|e| e.to_string())?;
+    let status = run_installer(&state.tools, Some(&tx)).await.map_err(|e| {
+        tracing::error!(error = %e, "tool installation failed");
+        e.to_string()
+    })?;
     drop(tx);
     let _ = forwarder.await;
     Ok(status.into())
@@ -62,7 +60,17 @@ pub async fn resolve_url(
     url: String,
 ) -> Result<ResolvedMediaDto, String> {
     let safe_url = SafeHttpUrl::parse(&url).map_err(|e| format!("Geçersiz URL: {e}"))?;
-    let media = resolve_media_for_url(&state, &safe_url).await?;
+    let media = resolve_media_url(
+        &safe_url,
+        &state.tools,
+        &state.process_job,
+        HttpClientConfig::default(),
+    )
+    .await
+    .map_err(|e| {
+        tracing::warn!(url = %safe_url, error = %e, "URL resolution failed");
+        e.to_string()
+    })?;
 
     let token = Uuid::new_v4().to_string();
     let dto = ResolvedMediaDto {
@@ -74,6 +82,7 @@ pub async fn resolve_url(
         thumbnail_url: media.thumbnail_url.as_ref().map(|u| u.as_str().to_string()),
         summary: media.summary.clone(),
         container: media.container.extension().to_string(),
+        engine_kind: media.engine_kind,
         default_output_dir: state.default_output_dir.to_string_lossy().into_owned(),
     };
 
@@ -125,6 +134,13 @@ pub async fn start_download(
         })
         .map_err(|e| e.to_string())?;
 
+    tracing::info!(
+        job_id = %job_id,
+        engine = %entry.media.engine_kind.as_str(),
+        title = %entry.media.title,
+        "starting download job"
+    );
+
     let (cancel_tx, cancel_rx) = watch::channel(false);
     state
         .active_cancellations
@@ -145,11 +161,17 @@ pub async fn start_download(
     let cancellations = Arc::clone(&state.active_cancellations);
     let jid_done = job_id.clone();
 
+    let (event_tx, mut event_rx) = mpsc::channel::<JobProgressEvent>(256);
+    let app_clone = app.clone();
+    let forwarder = tokio::spawn(async move {
+        while let Some(ev) = event_rx.recv().await {
+            let _ = app_clone.emit("vela://job-progress", ev);
+        }
+    });
+
     tokio::spawn(async move {
-        execute_job_pipeline(ctx, move |ev: JobProgressEvent| {
-            let _ = app.emit("vela://job-progress", ev);
-        })
-        .await;
+        execute_job_pipeline(ctx, event_tx).await;
+        let _ = forwarder.await;
         cancellations.lock().await.remove(&jid_done);
     });
 
@@ -158,6 +180,7 @@ pub async fn start_download(
 
 #[tauri::command]
 pub async fn cancel_download(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
+    tracing::info!(job_id = %job_id, "cancel requested");
     if let Some(tx) = state.active_cancellations.lock().await.get(&job_id) {
         let _ = tx.send(true);
     }
@@ -174,96 +197,4 @@ pub async fn show_in_folder(path: String) -> Result<(), String> {
 pub async fn list_recent_jobs(state: State<'_, AppState>) -> Result<Vec<JobSummaryDto>, String> {
     let records = state.store.list_jobs(20).map_err(|e| e.to_string())?;
     Ok(records.into_iter().map(JobSummaryDto::from).collect())
-}
-
-async fn resolve_media_for_url(
-    state: &AppState,
-    url: &SafeHttpUrl,
-) -> Result<ResolvedMedia, String> {
-    let lower_path = url
-        .as_str()
-        .split('?')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if lower_path.ends_with(".m3u8") {
-        let engine = HlsEngine::new(HttpClientConfig::default(), RegulatorConfig::default())
-            .map_err(|e| e.to_string())?;
-        let insp = engine
-            .inspect_hls_url(url)
-            .await
-            .map_err(|e| e.to_string())?;
-        let raw_name = filename_from_url(url, "HLS Akışı");
-        let res_tag = insp
-            .resolution
-            .map_or_else(|| "En İyi".to_string(), |(_, h)| format!("{h}p"));
-        let plan = if insp.is_master {
-            SelectedStreamPlan::HlsMaster {
-                url: url.clone(),
-                headers: Vec::new(),
-            }
-        } else {
-            SelectedStreamPlan::HlsSeparate {
-                video_url: insp.video_url,
-                audio_url: insp.audio_url,
-                video_headers: Vec::new(),
-                audio_headers: Vec::new(),
-            }
-        };
-        return Ok(ResolvedMedia {
-            title: raw_name.clone(),
-            sanitized_title: SanitizedFilename::from_raw(&raw_name),
-            duration_secs: None,
-            thumbnail_url: None,
-            summary: format!("{res_tag} · MP4 · Doğrudan HLS"),
-            engine_kind: EngineKind::NativeHls,
-            container: OutputContainer::Mp4,
-            plan,
-        });
-    }
-
-    if lower_path.ends_with(".mp4") || lower_path.ends_with(".mkv") || lower_path.ends_with(".webm")
-    {
-        let container = if lower_path.ends_with(".mp4") {
-            OutputContainer::Mp4
-        } else {
-            OutputContainer::Mkv
-        };
-        let raw_name = filename_from_url(url, "Doğrudan Video");
-        return Ok(ResolvedMedia {
-            title: raw_name.clone(),
-            sanitized_title: SanitizedFilename::from_raw(&raw_name),
-            duration_secs: None,
-            thumbnail_url: None,
-            summary: format!(
-                "Doğrudan · {} · HTTPS",
-                container.extension().to_uppercase()
-            ),
-            engine_kind: EngineKind::NativeDirect,
-            container,
-            plan: SelectedStreamPlan::DirectSeparate {
-                video_url: url.clone(),
-                audio_url: None,
-                video_headers: Vec::new(),
-                audio_headers: Vec::new(),
-                expected_video_bytes: None,
-                expected_audio_bytes: None,
-            },
-        });
-    }
-
-    ytdlp_resolve(&state.tools.yt_dlp, &state.process_job, url)
-        .await
-        .map_err(|e| e.to_string())
-}
-
-fn filename_from_url(url: &SafeHttpUrl, fallback: &str) -> String {
-    let path_part = url.as_str().split('?').next().unwrap_or("");
-    let last = path_part.rsplit('/').next().unwrap_or("").trim();
-    let stem = last.rsplit_once('.').map_or(last, |(s, _)| s).trim();
-    if stem.is_empty() {
-        fallback.to_string()
-    } else {
-        stem.to_string()
-    }
 }

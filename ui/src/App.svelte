@@ -12,7 +12,14 @@
     showInFolder,
     startDownload
   } from './lib/ipc';
-  import { formatBytes, formatDuration, formatSpeed, isActiveState, stateLabel } from './lib/format';
+  import {
+    formatBytes,
+    formatBytesProgress,
+    formatDuration,
+    formatSpeed,
+    isActiveState,
+    stateLabel
+  } from './lib/format';
   import type {
     JobProgressEvent,
     JobSummaryDto,
@@ -30,6 +37,10 @@
   let resolved = $state<ResolvedMediaDto | null>(null);
   let activeJob = $state<JobProgressEvent | null>(null);
   let recentJobs = $state<JobSummaryDto[]>([]);
+
+  const visibleRecentJobs = $derived(
+    activeJob ? recentJobs.filter((j) => j.id !== activeJob?.job_id) : recentJobs
+  );
 
   let unlistenJob: UnlistenFn | null = null;
   let unlistenTool: UnlistenFn | null = null;
@@ -102,6 +113,7 @@
       activeJob = {
         job_id: jobId,
         title: picked.title,
+        engine_kind: picked.engine_kind,
         state: 'queued',
         percent: 0,
         speed_bps: 0,
@@ -110,10 +122,12 @@
         audio_done: 0,
         audio_total: 0,
         downloaded_bytes: 0,
+        total_bytes_est: null,
         output_path: null,
         error_message: null
       };
       resolved = null;
+      void refreshJobs();
     } catch (err) {
       errorMsg = String(err);
     }
@@ -143,7 +157,7 @@
     <div class="brand">
       <span class="dot"></span>
       <h1>Vela</h1>
-      <span class="subtitle">Yürüyen İskelet · Faz 1</span>
+      <span class="subtitle">Faz 1.5</span>
     </div>
 
     <div class="tool-badge">
@@ -195,10 +209,9 @@
         </div>
         <div class="stats tabular">
           <span class="pct">%{activeJob.percent.toFixed(1)}</span>
-          {#if activeJob.state === 'downloading'}
+          {#if activeJob.state === 'downloading' || activeJob.state === 'rate_limited'}
             <span class="muted">{formatSpeed(activeJob.speed_bps)}</span>
           {/if}
-          <span class="muted">{formatBytes(activeJob.downloaded_bytes)}</span>
         </div>
       </div>
 
@@ -208,11 +221,16 @@
 
       <div class="row-bottom">
         <span class="muted tabular">
-          {#if activeJob.video_total > 0 || activeJob.audio_total > 0}
+          {#if activeJob.engine_kind === 'native_hls' && (activeJob.video_total > 0 || activeJob.audio_total > 0)}
             Video: {activeJob.video_done}/{activeJob.video_total}
             {#if activeJob.audio_total > 0}
               · Ses: {activeJob.audio_done}/{activeJob.audio_total}
             {/if}
+            · {formatBytesProgress(activeJob.downloaded_bytes, activeJob.total_bytes_est)}
+          {:else if activeJob.state === 'completed'}
+            {formatBytes(activeJob.downloaded_bytes)}
+          {:else}
+            {formatBytesProgress(activeJob.downloaded_bytes, activeJob.total_bytes_est)}
           {/if}
         </span>
         <div class="actions">
@@ -232,17 +250,20 @@
     </section>
   {/if}
 
-  {#if recentJobs.length > 0}
+  {#if visibleRecentJobs.length > 0}
     <section class="recent">
       <h4>Son İndirmeler</h4>
       <div class="list">
-        {#each recentJobs as job (job.id)}
+        {#each visibleRecentJobs as job (job.id)}
           <div class="recent-item">
             <div class="recent-info">
               <span class="recent-title">{job.title}</span>
               <span class="muted tabular">
                 {stateLabel(job.state)} · %{job.progress_pct.toFixed(0)} · {formatBytes(job.downloaded_bytes)}
               </span>
+              {#if job.state === 'failed' && job.error_message}
+                <span class="err-inline">{job.error_message}</span>
+              {/if}
             </div>
             {#if job.state === 'completed' && job.output_path}
               <button class="btn ghost small" onclick={() => handleShowFolder(job.output_path)}>

@@ -1,3 +1,5 @@
+export type EngineKind = 'native_hls' | 'native_dash' | 'native_direct' | 'ytdlp_fallback';
+
 export interface ToolStatusDto {
   bin_dir: string;
   yt_dlp_ready: boolean;
@@ -21,12 +23,14 @@ export interface ResolvedMediaDto {
   thumbnail_url: string | null;
   summary: string;
   container: string;
+  engine_kind: EngineKind;
   default_output_dir: string;
 }
 
 export interface JobProgressEvent {
   job_id: string;
   title: string;
+  engine_kind: EngineKind;
   state: string;
   percent: number;
   speed_bps: number;
@@ -35,6 +39,7 @@ export interface JobProgressEvent {
   audio_done: number;
   audio_total: number;
   downloaded_bytes: number;
+  total_bytes_est: number | null;
   output_path: string | null;
   error_message: string | null;
 }
@@ -43,9 +48,11 @@ export interface JobSummaryDto {
   id: string;
   title: string;
   source_url: string;
+  engine_kind: EngineKind;
   state: string;
   progress_pct: number;
   downloaded_bytes: number;
+  total_bytes_est: number;
   output_path: string | null;
   error_message: string | null;
   duration_sec: number | null;

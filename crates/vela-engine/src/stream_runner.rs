@@ -9,8 +9,6 @@ use tokio::sync::{watch, Mutex};
 use tokio::task::JoinSet;
 use tokio::time::sleep_until;
 use vela_core::manifest::MediaSegment;
-use vela_core::progress::MonotonicProgressTracker;
-use vela_core::state::{transition, JobEvent, JobState};
 use vela_core::url::ScopedHeaders;
 use vela_core::StreamKind;
 
@@ -18,6 +16,7 @@ use crate::error::EngineError;
 use crate::hls_downloader::{DownloadProgress, StreamSpec};
 use crate::regulator::HostRegulator;
 use crate::segment_worker::{fetch_single_segment, KeyCache, SegmentOutcome, SegmentRequest};
+use crate::stream_progress::{update_shared_progress, SharedProgress};
 
 const MAX_SEGMENT_RETRIES: u32 = 12;
 
@@ -38,16 +37,6 @@ impl PartialOrd for PendingSegment {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
-}
-
-pub(crate) struct SharedProgress {
-    pub tracker: MonotonicProgressTracker,
-    pub video_done: usize,
-    pub audio_done: usize,
-    pub rate_limit_hits: u64,
-    pub state: JobState,
-    pub started_at: Instant,
-    pub bytes_done: u64,
 }
 
 pub(crate) struct StreamResult {
@@ -218,6 +207,14 @@ async fn handle_segment_outcome(
                 .regulator
                 .on_rate_limit(host, st.kind, retry_after, item.attempt)
                 .await;
+            tracing::warn!(
+                host = %host,
+                kind = %st.kind.as_str(),
+                seq = item.seq_index,
+                attempt = item.attempt,
+                delay_ms = delay.as_millis() as u64,
+                "segment rate limited"
+            );
             item.attempt = item.attempt.saturating_add(1);
             if item.attempt > MAX_SEGMENT_RETRIES {
                 return Err(EngineError::RateLimitExhausted {
@@ -236,6 +233,15 @@ async fn handle_segment_outcome(
                 ctx.regulator.on_transport_error(host, st.kind).await;
             }
             st.transport_retries = st.transport_retries.saturating_add(1);
+            tracing::warn!(
+                host = %host,
+                kind = %st.kind.as_str(),
+                seq = item.seq_index,
+                attempt = item.attempt,
+                is_transport,
+                error = %message,
+                "retrying transient segment error"
+            );
             item.attempt = item.attempt.saturating_add(1);
             if item.attempt > MAX_SEGMENT_RETRIES {
                 return Err(EngineError::StreamAborted(format!(
@@ -321,60 +327,4 @@ async fn fetch_with_slot(
         max_retry_after_secs: ctx.max_retry_after_secs,
     })
     .await
-}
-
-async fn update_shared_progress(
-    ctx: &StreamRunnerCtx,
-    kind: StreamKind,
-    bytes: u64,
-    rate_limit_delay: Option<Duration>,
-) {
-    let mut guard = ctx.shared.lock().await;
-    if let Some(delay) = rate_limit_delay {
-        guard.rate_limit_hits = guard.rate_limit_hits.saturating_add(1);
-        let resume_at_ms = guard.started_at.elapsed().saturating_add(delay).as_millis() as i64;
-        if matches!(
-            guard.state,
-            JobState::Downloading | JobState::RateLimited { .. }
-        ) {
-            if let Ok(next) =
-                transition(guard.state.clone(), JobEvent::HitRateLimit { resume_at_ms })
-            {
-                guard.state = next;
-            }
-        }
-    } else {
-        if matches!(guard.state, JobState::RateLimited { .. }) {
-            if let Ok(next) = transition(guard.state.clone(), JobEvent::CooldownElapsed) {
-                guard.state = next;
-            }
-        }
-        guard.bytes_done = guard.bytes_done.saturating_add(bytes);
-        match kind {
-            StreamKind::Video => guard.video_done = guard.video_done.saturating_add(1),
-            StreamKind::Audio | StreamKind::Subtitle => {
-                guard.audio_done = guard.audio_done.saturating_add(1)
-            }
-        }
-    }
-
-    let elapsed_secs = guard.started_at.elapsed().as_secs_f64().max(0.001);
-    let instant_bps = (guard.bytes_done as f64) / elapsed_secs;
-    let vd = guard.video_done;
-    let ad = guard.audio_done;
-    let snap = guard.tracker.update_download(vd, ad, instant_bps);
-    let state_label = guard.state.label();
-    let rl_hits = guard.rate_limit_hits;
-    drop(guard);
-
-    let _ = ctx.progress_tx.send(DownloadProgress {
-        state_label,
-        percent: snap.percent,
-        smoothed_bytes_per_sec: snap.smoothed_bytes_per_sec,
-        video_done: snap.video_done,
-        video_total: snap.video_total,
-        audio_done: snap.audio_done,
-        audio_total: snap.audio_total,
-        rate_limit_hits: rl_hits,
-    });
 }

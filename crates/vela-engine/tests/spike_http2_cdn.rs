@@ -91,15 +91,27 @@ async fn spike_200_segments_vbr_video_and_audio_under_hard_12_rps_and_5pct_reset
         let mut last_pct = 0.0_f64;
         let mut backward_jumps = 0u64;
         let mut updates = 0u64;
+        let mut last_bytes = 0u64;
+        let mut byte_regressions = 0u64;
         while progress_rx.changed().await.is_ok() {
             let snap = progress_rx.borrow().clone();
             updates += 1;
             if snap.percent + f64::EPSILON < last_pct {
                 backward_jumps += 1;
             }
+            if snap.downloaded_bytes < last_bytes {
+                byte_regressions += 1;
+            }
+            last_bytes = snap.downloaded_bytes;
             last_pct = snap.percent;
         }
-        (updates, backward_jumps, last_pct)
+        (
+            updates,
+            backward_jumps,
+            last_pct,
+            last_bytes,
+            byte_regressions,
+        )
     });
 
     let report = tokio::time::timeout(
@@ -111,9 +123,12 @@ async fn spike_200_segments_vbr_video_and_audio_under_hard_12_rps_and_5pct_reset
     .expect("spike download failed");
 
     drop(progress_tx);
-    let (updates, backward_jumps, last_pct) = monitor.await.unwrap();
+    let (updates, backward_jumps, last_pct, last_bytes, byte_regressions) = monitor.await.unwrap();
 
     assert_eq!(backward_jumps, 0, "progress jumped backward!");
+    assert_eq!(byte_regressions, 0, "downloaded_bytes regressed!");
+    assert!(last_bytes > 0);
+    assert_eq!(last_bytes, report.total_bytes);
     assert!(updates >= 200);
     assert!((last_pct - 96.0).abs() < 0.01);
 

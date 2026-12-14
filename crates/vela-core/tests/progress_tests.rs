@@ -1,4 +1,6 @@
-use vela_core::progress::MonotonicProgressTracker;
+use std::time::Duration;
+
+use vela_core::progress::{MonotonicProgressTracker, SlidingWindowSpeed};
 
 #[test]
 fn weighted_video_and_audio_progress_maps_to_0_96_range() {
@@ -58,4 +60,65 @@ fn ema_speed_smoothing_uses_035_instant_and_065_previous() {
     let s2 = tracker.update_download(2, 0, 2000.0);
     // 0.35 * 2000 + 0.65 * 1000 = 700 + 650 = 1350
     assert!((s2.smoothed_bytes_per_sec - 1350.0).abs() < 0.001);
+}
+
+#[test]
+fn sliding_window_speed_measures_recent_3s_not_cumulative_average() {
+    let mut speed = SlidingWindowSpeed::new(Duration::from_secs(3));
+    for sec in 1..=5u64 {
+        let bps = speed.record(Duration::from_secs(sec), 10_000_000);
+        assert!(
+            (bps - 10_000_000.0).abs() < 50_000.0,
+            "at {sec}s expected ~10MB/s, got {bps}"
+        );
+    }
+
+    // Drop to 1 MB/s from 6s to 9s; by 9s all 1..=5s samples (cutoff = 6s) are evicted.
+    let mut last_bps: f64 = 0.0;
+    for sec in 6..=9u64 {
+        last_bps = speed.record(Duration::from_secs(sec), 1_000_000);
+    }
+    assert!(
+        (last_bps - 1_000_000.0).abs() < 50_000.0,
+        "expected ~1MB/s recent window speed (not cumulative ~6MB/s), got {last_bps}"
+    );
+}
+
+#[test]
+fn sliding_window_speed_drops_to_zero_when_stalled_past_window() {
+    let mut speed = SlidingWindowSpeed::new(Duration::from_secs(3));
+    let initial = speed.record(Duration::from_secs(1), 3_000_000);
+    assert!(initial > 0.0);
+
+    let stalled = speed.record(Duration::from_secs(5), 0);
+    assert_eq!(stalled, 0.0);
+}
+
+#[test]
+fn sliding_window_speed_ramps_accurately_during_initial_window() {
+    let mut speed = SlidingWindowSpeed::new(Duration::from_secs(3));
+    let bps = speed.record(Duration::from_millis(500), 500_000);
+    assert!(
+        (bps - 1_000_000.0).abs() < 10_000.0,
+        "at 500ms expected ~1MB/s, got {bps}"
+    );
+}
+
+#[test]
+fn monotonic_tracker_windowed_download_keeps_monotonic_percent_and_resets_window() {
+    let mut tracker = MonotonicProgressTracker::new(100, 100);
+    let s1 = tracker.update_download_windowed(60, 20, 3_000_000, Duration::from_secs(1));
+    assert!(s1.percent > 50.0);
+    assert!((s1.smoothed_bytes_per_sec - 3_000_000.0).abs() < 10_000.0);
+
+    tracker.record_bytes(1_000_000, Duration::from_secs(2));
+    // Backward segment count cannot reduce percent
+    let s2 = tracker.update_download_windowed(40, 10, 0, Duration::from_secs(2));
+    assert_eq!(s2.percent, s1.percent);
+    assert!((s2.smoothed_bytes_per_sec - 2_000_000.0).abs() < 10_000.0);
+
+    tracker.reset_for_retry();
+    assert_eq!(tracker.current_percent(), 0.0);
+    let s3 = tracker.update_download_windowed(0, 0, 0, Duration::from_secs(1));
+    assert_eq!(s3.smoothed_bytes_per_sec, 0.0);
 }

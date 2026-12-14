@@ -12,10 +12,14 @@ aes = "0.8"
 bytes = "1"
 cbc = { version = "0.1", features = ["alloc", "block-padding"] }
 reqwest = { version = "0.12", default-features = false, features = ["http2", "rustls-tls-webpki-roots", "stream"] }
+serde = { version = "1", features = ["derive"] }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net"] }
 tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
 vela-core = { path = "../vela-core" }
+vela-store = { path = "../vela-store" }
+vela-tools = { path = "../vela-tools" }
 
 [dev-dependencies]
 http = "1"

@@ -70,14 +70,40 @@ async fn downloads_concurrent_direct_video_and_audio_with_monotonic_progress() {
     let monitor = tokio::spawn(async move {
         let mut last = 0.0_f64;
         let mut backward = 0u64;
+        let mut max_downloaded_bytes = 0u64;
+        let mut last_total_bytes_est = None;
+        let mut saw_nonzero_bytes = false;
+        let mut saw_finite_speed = false;
+        let mut bytes_exceeded_est = false;
         while progress_rx.changed().await.is_ok() {
             let snap = progress_rx.borrow().clone();
             if snap.percent + f64::EPSILON < last {
                 backward += 1;
             }
+            if snap.downloaded_bytes > 0 {
+                saw_nonzero_bytes = true;
+            }
+            if snap.smoothed_bytes_per_sec.is_finite() {
+                saw_finite_speed = true;
+            }
+            if let Some(est) = snap.total_bytes_est {
+                if snap.downloaded_bytes > est {
+                    bytes_exceeded_est = true;
+                }
+            }
+            max_downloaded_bytes = max_downloaded_bytes.max(snap.downloaded_bytes);
+            last_total_bytes_est = snap.total_bytes_est;
             last = snap.percent;
         }
-        (backward, last)
+        (
+            backward,
+            last,
+            max_downloaded_bytes,
+            last_total_bytes_est,
+            saw_nonzero_bytes,
+            saw_finite_speed,
+            bytes_exceeded_est,
+        )
     });
 
     let report = download_direct_streams(
@@ -107,15 +133,87 @@ async fn downloads_concurrent_direct_video_and_audio_with_monotonic_progress() {
     .expect("download direct streams");
 
     drop(progress_tx);
-    let (backward, last) = monitor.await.expect("monitor");
+    let (
+        backward,
+        last,
+        max_downloaded_bytes,
+        last_total_bytes_est,
+        saw_nonzero_bytes,
+        saw_finite_speed,
+        bytes_exceeded_est,
+    ) = monitor.await.expect("monitor");
+    let expected_total = (video_bytes.len() + audio_bytes.len()) as u64;
     assert_eq!(backward, 0);
     assert!((last - 96.0).abs() < 0.01);
-    assert_eq!(
-        report.total_bytes,
-        (video_bytes.len() + audio_bytes.len()) as u64
-    );
+    assert!(saw_nonzero_bytes);
+    assert!(saw_finite_speed);
+    assert!(!bytes_exceeded_est);
+    assert_eq!(max_downloaded_bytes, expected_total);
+    assert_eq!(last_total_bytes_est, Some(expected_total));
+    assert_eq!(report.total_bytes, expected_total);
     assert_eq!(std::fs::read(&v_out).expect("read v"), video_bytes);
     assert_eq!(std::fs::read(&a_out).expect("read a"), audio_bytes);
+}
+
+#[tokio::test]
+async fn direct_stream_discovers_total_bytes_est_from_content_length_when_expected_none() {
+    let payload: Vec<u8> = (0..350_000).map(|i| (i % 239) as u8).collect();
+    let expected_len = payload.len() as u64;
+    let mut extra_routes = HashMap::new();
+    extra_routes.insert("/direct/single.mp4".to_string(), payload.clone());
+
+    let cdn = start_mock_cdn(MockCdnConfig {
+        hard_rps_limit: 50,
+        reset_every_n_segment_requests: None,
+        video_segment_sizes: Vec::new(),
+        audio_segment_sizes: Vec::new(),
+        extra_routes,
+    })
+    .await
+    .expect("mock cdn");
+
+    let temp = TempDirGuard::new("content_len").expect("temp dir");
+    let out = temp.path().join("single.mp4");
+    let cfg = HttpClientConfig {
+        extra_root_certs_der: vec![cdn.ca_cert_der.clone()],
+        ..HttpClientConfig::default()
+    };
+
+    let (progress_tx, mut progress_rx) = watch::channel(DownloadProgress::default());
+    let (_cancel_tx, cancel_rx) = watch::channel(false);
+
+    let monitor = tokio::spawn(async move {
+        let mut last_downloaded = 0u64;
+        let mut last_est = None;
+        while progress_rx.changed().await.is_ok() {
+            let snap = progress_rx.borrow().clone();
+            last_downloaded = snap.downloaded_bytes;
+            last_est = snap.total_bytes_est;
+        }
+        (last_downloaded, last_est)
+    });
+
+    let report = download_direct_streams(
+        &cfg,
+        vec![DirectStreamSpec {
+            kind: StreamKind::Video,
+            url: SafeHttpUrl::parse(&format!("{}/direct/single.mp4", cdn.base_url())).expect("url"),
+            scoped_headers: None,
+            output_path: out.clone(),
+            expected_bytes: None,
+        }],
+        &progress_tx,
+        cancel_rx,
+    )
+    .await
+    .expect("download single direct stream");
+
+    drop(progress_tx);
+    let (last_downloaded, last_est) = monitor.await.expect("monitor");
+    assert_eq!(report.total_bytes, expected_len);
+    assert_eq!(last_downloaded, expected_len);
+    assert_eq!(last_est, Some(expected_len));
+    assert_eq!(std::fs::read(&out).expect("read out"), payload);
 }
 
 #[tokio::test]

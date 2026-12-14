@@ -1,11 +1,10 @@
 #![forbid(unsafe_code)]
 
 pub mod commands;
-pub mod download_stage;
-pub mod pipeline;
+pub mod logging;
 pub mod state;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use state::AppState;
@@ -14,9 +13,31 @@ use vela_tools::paths::ToolPaths;
 use vela_tools::win_job::ProcessJob;
 
 pub fn run() {
-    let app_state = match build_app_state() {
+    let vela_data_dir = match resolve_vela_data_dir() {
+        Ok(dir) => dir,
+        Err(err) => {
+            eprintln!("Vela initialization failed: {err}");
+            return;
+        }
+    };
+
+    match logging::init_logging(&vela_data_dir.join("logs")) {
+        Ok(log_path) => {
+            tracing::info!(
+                version = env!("CARGO_PKG_VERSION"),
+                log_path = %log_path.display(),
+                "Vela starting"
+            );
+        }
+        Err(err) => {
+            eprintln!("Vela log initialization warning: {err}");
+        }
+    }
+
+    let app_state = match build_app_state(&vela_data_dir) {
         Ok(s) => s,
         Err(err) => {
+            tracing::error!(error = %err, "Vela initialization failed");
             eprintln!("Vela initialization failed: {err}");
             return;
         }
@@ -36,14 +57,18 @@ pub fn run() {
         .run(tauri::generate_context!());
 
     if let Err(err) = res {
+        tracing::error!(error = %err, "Vela runtime error");
         eprintln!("Vela runtime error: {err}");
     }
 }
 
-fn build_app_state() -> Result<AppState, String> {
+fn resolve_vela_data_dir() -> Result<PathBuf, String> {
     let local_app_data = std::env::var_os("LOCALAPPDATA")
         .ok_or_else(|| "LOCALAPPDATA environment variable is missing".to_string())?;
-    let vela_data_dir = PathBuf::from(local_app_data).join("Vela");
+    Ok(PathBuf::from(local_app_data).join("Vela"))
+}
+
+fn build_app_state(vela_data_dir: &Path) -> Result<AppState, String> {
     let db_path = vela_data_dir.join("vela.db");
     let tools = ToolPaths::from_bin_dir(vela_data_dir.join("bin"));
 

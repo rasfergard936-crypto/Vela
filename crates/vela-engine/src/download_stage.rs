@@ -1,59 +1,71 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use vela_core::media_select::{scoped_headers_from_pairs, SelectedStreamPlan};
 use vela_core::state::JobState;
 use vela_core::StreamKind;
-use vela_engine::direct_stream::{download_direct_streams, DirectStreamSpec};
-use vela_engine::error::EngineError;
-use vela_engine::hls_downloader::{DownloadProgress, HlsEngine};
-use vela_engine::regulator::RegulatorConfig;
 
-use crate::pipeline::{FetchedMedia, PipelineContext};
-use crate::state::JobProgressEvent;
+use crate::direct_stream::{download_direct_streams, DirectStreamSpec};
+use crate::error::EngineError;
+use crate::hls_downloader::{DownloadProgress, HlsEngine};
+use crate::pipeline_types::{FetchedMedia, JobProgressEvent, PipelineContext};
+use crate::regulator::RegulatorConfig;
 
-pub(crate) async fn run_download_stage<F>(
+pub(crate) async fn run_download_stage(
     ctx: &PipelineContext,
     work_dir: &Path,
-    emit: &F,
-) -> Result<FetchedMedia, EngineError>
-where
-    F: Fn(JobProgressEvent) + Send + Sync + Clone + 'static,
-{
+    event_tx: &mpsc::Sender<JobProgressEvent>,
+) -> Result<FetchedMedia, EngineError> {
     let (progress_tx, mut progress_rx) = watch::channel(DownloadProgress::default());
     let ctx_id = ctx.job_id.clone();
     let ctx_title = ctx.media.title.clone();
-    let emit_clone = emit.clone();
+    let ctx_engine = ctx.media.engine_kind;
+    let tx_clone = event_tx.clone();
     let store_clone = Arc::clone(&ctx.store);
 
     let monitor = tokio::spawn(async move {
         let mut last_persisted_pct = -1.0_f64;
         while progress_rx.changed().await.is_ok() {
             let snap = progress_rx.borrow().clone();
-            emit_clone(JobProgressEvent {
-                job_id: ctx_id.clone(),
-                title: ctx_title.clone(),
-                state: snap.state_label.to_string(),
-                percent: snap.percent,
-                speed_bps: snap.smoothed_bytes_per_sec,
-                video_done: snap.video_done,
-                video_total: snap.video_total,
-                audio_done: snap.audio_done,
-                audio_total: snap.audio_total,
-                downloaded_bytes: 0,
-                output_path: None,
-                error_message: None,
-            });
+            let _ = tx_clone
+                .send(JobProgressEvent {
+                    job_id: ctx_id.clone(),
+                    title: ctx_title.clone(),
+                    engine_kind: ctx_engine,
+                    state: snap.state_label.to_string(),
+                    percent: snap.percent,
+                    speed_bps: snap.smoothed_bytes_per_sec,
+                    video_done: snap.video_done,
+                    video_total: snap.video_total,
+                    audio_done: snap.audio_done,
+                    audio_total: snap.audio_total,
+                    downloaded_bytes: snap.downloaded_bytes,
+                    total_bytes_est: snap.total_bytes_est,
+                    output_path: None,
+                    error_message: None,
+                })
+                .await;
+
             if snap.percent - last_persisted_pct >= 2.0 {
                 last_persisted_pct = snap.percent;
-                let _ = store_clone.update_job_state(
+                let persisted_state = if snap.state_label == "rate_limited" {
+                    JobState::RateLimited {
+                        resume_at_ms: 0,
+                        retry_count: u32::try_from(snap.rate_limit_hits).unwrap_or(u32::MAX),
+                    }
+                } else {
+                    JobState::Downloading
+                };
+                if let Err(err) = store_clone.update_job_state(
                     &ctx_id,
-                    &JobState::Downloading,
-                    0,
-                    0,
+                    &persisted_state,
+                    snap.total_bytes_est.unwrap_or(snap.downloaded_bytes),
+                    snap.downloaded_bytes,
                     snap.percent,
-                );
+                ) {
+                    tracing::warn!(job_id = %ctx_id, error = %err, "failed to persist download progress");
+                }
             }
         }
     });

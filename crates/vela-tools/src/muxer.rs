@@ -110,6 +110,7 @@ pub async fn mux_single_pass(
     if !output.status.success() {
         let _ = tokio::fs::remove_file(&temp_out).await;
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        tracing::error!(output = %req.output_path.display(), stderr = %stderr, "ffmpeg mux failed");
         return Err(ToolError::ProcessFailed(if stderr.is_empty() {
             format!("ffmpeg exited with {:?}", output.status.code())
         } else {
@@ -118,6 +119,7 @@ pub async fn mux_single_pass(
     }
 
     rename_with_av_retry(&temp_out, &req.output_path).await?;
+    tracing::info!(output = %req.output_path.display(), "ffmpeg mux completed");
     Ok(req.output_path.clone())
 }
 

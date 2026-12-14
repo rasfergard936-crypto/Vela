@@ -102,6 +102,7 @@ pub async fn verify_media_fast(
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        tracing::error!(media = %media_path.display(), stderr = %stderr, "ffprobe verification failed");
         return Err(ToolError::VerificationFailed(if stderr.is_empty() {
             "ffprobe failed to inspect output container".to_string()
         } else {
@@ -144,6 +145,15 @@ pub async fn verify_media_fast(
         ));
     }
 
+    let elapsed = started.elapsed();
+    tracing::info!(
+        media = %media_path.display(),
+        file_bytes,
+        duration_secs,
+        elapsed_ms = elapsed.as_millis() as u64,
+        "ffprobe verification passed"
+    );
+
     Ok(VerifyReport {
         has_video,
         has_audio,
@@ -151,6 +161,6 @@ pub async fn verify_media_fast(
         audio_codec,
         duration_secs,
         file_bytes,
-        elapsed: started.elapsed(),
+        elapsed,
     })
 }

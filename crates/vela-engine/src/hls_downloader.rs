@@ -15,7 +15,8 @@ use crate::error::EngineError;
 use crate::http_client::{build_http_client, get_with_scoped_redirects, HttpClientConfig};
 use crate::regulator::{HostRegulator, RegulatorConfig};
 use crate::segment_worker::KeyCache;
-use crate::stream_runner::{run_stream, SharedProgress, StreamRunnerCtx};
+use crate::stream_progress::SharedProgress;
+use crate::stream_runner::{run_stream, StreamRunnerCtx};
 
 #[derive(Debug, Clone)]
 pub struct StreamSpec {
@@ -33,6 +34,8 @@ pub struct DownloadProgress {
     pub video_total: usize,
     pub audio_done: usize,
     pub audio_total: usize,
+    pub downloaded_bytes: u64,
+    pub total_bytes_est: Option<u64>,
     pub rate_limit_hits: u64,
 }
 
@@ -46,6 +49,8 @@ impl Default for DownloadProgress {
             video_total: 0,
             audio_done: 0,
             audio_total: 0,
+            downloaded_bytes: 0,
+            total_bytes_est: None,
             rate_limit_hits: 0,
         }
     }
@@ -257,6 +262,7 @@ impl HlsEngine {
             .sum();
 
         let initial_state = transition(JobState::Queued, JobEvent::BeginDownload)?;
+        let total_bytes_est = compute_hls_total_bytes_est(&streams);
         let shared = Arc::new(Mutex::new(SharedProgress {
             tracker: MonotonicProgressTracker::new(video_total, audio_total),
             video_done: 0,
@@ -265,6 +271,7 @@ impl HlsEngine {
             state: initial_state,
             started_at,
             bytes_done: 0,
+            total_bytes_est,
         }));
 
         let mut set = JoinSet::new();
@@ -335,4 +342,17 @@ impl HlsEngine {
         }
         Ok(resp.bytes().await?.to_vec())
     }
+}
+
+fn compute_hls_total_bytes_est(streams: &[StreamSpec]) -> Option<u64> {
+    let mut sum = 0u64;
+    let mut has_segments = false;
+    for stream in streams {
+        for seg in &stream.manifest.segments {
+            has_segments = true;
+            let br = seg.byte_range?;
+            sum = sum.saturating_add(br.length);
+        }
+    }
+    has_segments.then_some(sum)
 }
