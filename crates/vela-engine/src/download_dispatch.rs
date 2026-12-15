@@ -2,19 +2,23 @@ use std::path::Path;
 use std::sync::Arc;
 
 use tokio::sync::{mpsc, watch};
+use vela_core::manifest::{parse_hls_manifest, ValidatedManifest};
+use vela_core::media_select::scoped_headers_from_pairs;
 use vela_core::types::FormatProfile;
 use vela_core::url::SafeHttpUrl;
+use vela_core::StreamKind;
 use vela_tools::ytdlp_fallback::{
     download_with_ytdlp_fallback, YtdlpDownloadRequest, YtdlpProgressEvent, YtdlpStopSignal,
 };
 
 use crate::checkpoint::CheckpointHandle;
+use crate::dash_downloader::DashEngine;
 use crate::direct_range::DirectRangeConfig;
 use crate::direct_stream::{
     download_direct_streams_with_options, DirectStreamOptions, DirectStreamSpec,
 };
 use crate::error::EngineError;
-use crate::hls_downloader::DownloadProgress;
+use crate::hls_downloader::{DownloadProgress, StreamSpec};
 use crate::http_client::build_http_client;
 use crate::pipeline_types::{FetchedMedia, PipelineContext};
 use crate::rate_control::{BandwidthLimiter, RegulatorConfig, StopSignal};
@@ -179,4 +183,116 @@ fn map_stop_signal(sig: StopSignal) -> YtdlpStopSignal {
         StopSignal::Pause => YtdlpStopSignal::Pause,
         StopSignal::Cancel => YtdlpStopSignal::Cancel,
     }
+}
+
+pub(crate) struct TransferRuntime {
+    pub reg_cfg: RegulatorConfig,
+    pub bw: Arc<BandwidthLimiter>,
+}
+
+pub(crate) async fn run_inline_hls_media(
+    ctx: &PipelineContext,
+    work_dir: &Path,
+    progress_tx: &watch::Sender<DownloadProgress>,
+    runtime: TransferRuntime,
+    base_url: &SafeHttpUrl,
+    raw_manifest: &str,
+    headers: &[(String, String)],
+) -> Result<FetchedMedia, EngineError> {
+    let ValidatedManifest::Media(media) = parse_hls_manifest(base_url, raw_manifest.as_bytes())?
+    else {
+        return Err(EngineError::StreamAborted(
+            "expected inline HLS media playlist".to_string(),
+        ));
+    };
+
+    let kind = if ctx.media.format_profile.is_audio_only() {
+        StreamKind::Audio
+    } else {
+        StreamKind::Video
+    };
+    let scoped = (!headers.is_empty()).then(|| scoped_headers_from_pairs(base_url, headers));
+    let sub_dir = if kind == StreamKind::Audio {
+        "audio"
+    } else {
+        "video"
+    };
+    let spec = StreamSpec {
+        kind,
+        manifest: media,
+        output_dir: work_dir.join(sub_dir),
+        source_url: base_url.as_str().to_string(),
+        raw_headers: headers.to_vec(),
+        scoped_headers: scoped,
+        checkpoint: Some(CheckpointHandle {
+            store: Arc::clone(&ctx.store),
+            job_id: ctx.job_id.clone(),
+            stream_id: format!("{}:{}", ctx.job_id, kind.as_str()),
+        }),
+        pre_completed_segments: 0,
+        pre_completed_bytes: 0,
+    };
+
+    let client = build_http_client(&ctx.http_config)?;
+    let max_retry_after_secs = runtime.reg_cfg.max_retry_after.as_secs().max(1);
+    let r = run_segmented_streams(
+        vec![spec],
+        SegmentedRunOptions {
+            client,
+            regulator: Arc::new(HostRegulator::new(runtime.reg_cfg)),
+            bandwidth_limiter: Some(runtime.bw),
+            key_cache: KeyCache::default(),
+            max_retry_after_secs,
+            mode_label: "hls",
+            initial_min_pct: ctx.initial_progress_pct,
+            progress_tx: progress_tx.clone(),
+            stop_rx: ctx.stop_rx.clone(),
+        },
+    )
+    .await?;
+
+    Ok(FetchedMedia::Segments {
+        video_init: r.video_init_file,
+        video_files: r.video_files,
+        audio_init: r.audio_init_file,
+        audio_files: r.audio_files,
+        total_bytes: r.total_bytes,
+    })
+}
+
+pub(crate) async fn run_inline_dash_manifest(
+    ctx: &PipelineContext,
+    work_dir: &Path,
+    progress_tx: &watch::Sender<DownloadProgress>,
+    runtime: TransferRuntime,
+    base_url: &SafeHttpUrl,
+    raw_xml: &str,
+    headers: &[(String, String)],
+) -> Result<FetchedMedia, EngineError> {
+    let mut cfg = ctx.http_config.clone();
+    if !headers.is_empty() {
+        cfg.scoped_headers = Some(scoped_headers_from_pairs(base_url, headers));
+    }
+    let engine =
+        DashEngine::with_bandwidth(cfg, runtime.reg_cfg, Some(runtime.bw), headers.to_vec())?;
+    let (r, _copy_ok) = engine
+        .download_dash_manifest_bytes(
+            base_url,
+            raw_xml.as_bytes(),
+            ctx.media.format_profile,
+            work_dir,
+            progress_tx,
+            ctx.stop_rx.clone(),
+            Some(Arc::clone(&ctx.store)),
+            Some(ctx.job_id.clone()),
+            Some(ctx.initial_progress_pct),
+        )
+        .await?;
+    Ok(FetchedMedia::Segments {
+        video_init: r.video_init_file,
+        video_files: r.video_files,
+        audio_init: r.audio_init_file,
+        audio_files: r.audio_files,
+        total_bytes: r.total_bytes,
+    })
 }

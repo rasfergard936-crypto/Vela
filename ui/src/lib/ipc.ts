@@ -2,6 +2,8 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AppSettingsDto,
+  BridgeConsumeBatchDto,
+  BridgeStatusDto,
   FormatProfile,
   JobProgressEvent,
   JobSummaryDto,
@@ -115,4 +117,30 @@ export function onYtdlpUpdateProgress(
   return listen<YtdlpUpdateProgressDto>('vela://ytdlp-update-progress', (e) =>
     handler(e.payload)
   );
+}
+
+export function getBridgeStatus(): Promise<BridgeStatusDto> {
+  return invoke<BridgeStatusDto>('get_bridge_status');
+}
+
+export function registerBridgeHost(extensionId: string): Promise<BridgeStatusDto> {
+  return invoke<BridgeStatusDto>('register_bridge_host', { extensionId });
+}
+
+export function unregisterBridgeHost(): Promise<BridgeStatusDto> {
+  return invoke<BridgeStatusDto>('unregister_bridge_host');
+}
+
+export function openExtensionFolder(): Promise<void> {
+  return invoke<void>('open_extension_folder');
+}
+
+export function consumeBridgeInbox(): Promise<BridgeConsumeBatchDto> {
+  return invoke<BridgeConsumeBatchDto>('consume_bridge_inbox');
+}
+
+export function onBridgeBatch(
+  handler: (batch: BridgeConsumeBatchDto) => void
+): Promise<UnlistenFn> {
+  return listen<BridgeConsumeBatchDto>('vela://bridge-batch', (e) => handler(e.payload));
 }

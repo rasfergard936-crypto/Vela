@@ -26,6 +26,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 uuid = { version = "1", features = ["v4"] }
+vela-bridge = { path = "../vela-bridge" }
 vela-core = { path = "../vela-core" }
 vela-engine = { path = "../vela-engine" }
 vela-store = { path = "../vela-store" }

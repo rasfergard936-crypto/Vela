@@ -7,6 +7,7 @@
   import ReadyView from './lib/components/ReadyView.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
+  import { initBridgeInbox } from './lib/bridgeEvents';
   import {
     cancelDownload,
     ensureToolsInstalled,
@@ -41,6 +42,8 @@
     ActiveTab,
     AppSettingsDto,
     ArchiveStatusFilter,
+    BridgeConsumeBatchDto,
+    BridgeDrmWarningDto,
     FormatProfile,
     JobProgressEvent,
     JobSummaryDto,
@@ -59,6 +62,7 @@
   let updatingYtdlp = $state(false);
   let settingsOpen = $state(false);
   let errorMsg = $state<string | null>(null);
+  let drmWarning = $state<BridgeDrmWarningDto | null>(null);
 
   let toolStatus = $state<ToolStatusDto | null>(null);
   let toolInstallNote = $state<ToolInstallProgressDto | null>(null);
@@ -97,9 +101,35 @@
   let unlistenJob: UnlistenFn | null = null;
   let unlistenTool: UnlistenFn | null = null;
   let unlistenYtdlp: UnlistenFn | null = null;
+  let unlistenBridge: UnlistenFn | null = null;
 
   function applyTheme(theme: AppSettingsDto['theme']) {
     document.documentElement.setAttribute('data-theme', theme);
+  }
+
+  function applyBridgeBatch(batch: BridgeConsumeBatchDto) {
+    if (batch.ready_items.length > 0) {
+      readyItems = [...batch.ready_items, ...readyItems];
+    }
+    if (batch.started_jobs.length > 0) {
+      const nextMap = { ...liveMap };
+      for (const ev of batch.started_jobs) {
+        nextMap[ev.job_id] = ev;
+      }
+      liveMap = nextMap;
+      void refreshJobs();
+    }
+    if (batch.drm_warnings.length > 0) {
+      drmWarning = batch.drm_warnings[0];
+    }
+    if (batch.errors.length > 0) {
+      errorMsg = batch.errors[0];
+    }
+    if (batch.started_jobs.length > 0) {
+      activeTab = 'downloads';
+    } else if (batch.ready_items.length > 0) {
+      activeTab = 'ready';
+    }
   }
 
   onMount(async () => {
@@ -115,6 +145,7 @@
     unlistenYtdlp = await onYtdlpUpdateProgress((ev) => {
       ytdlpProgress = ev;
     });
+    unlistenBridge = await initBridgeInbox(applyBridgeBatch);
 
     try {
       const [tools, settings] = await Promise.all([getToolStatus(), getAppSettings()]);
@@ -137,6 +168,7 @@
     unlistenJob?.();
     unlistenTool?.();
     unlistenYtdlp?.();
+    unlistenBridge?.();
   });
 
   async function refreshJobs() {
@@ -296,10 +328,12 @@
       {formatProfile}
       {resolving}
       {errorMsg}
+      {drmWarning}
       onUrlChange={(val) => (urlInput = val)}
       onFormatChange={(p) => (formatProfile = p)}
       onResolve={handleResolve}
       onDismissError={() => (errorMsg = null)}
+      onDismissDrm={() => (drmWarning = null)}
     />
 
     <section class="workspace-body">

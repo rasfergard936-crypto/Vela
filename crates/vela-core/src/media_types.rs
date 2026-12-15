@@ -100,6 +100,17 @@ pub enum SelectedStreamPlan {
         audio_headers: Vec<(String, String)>,
         source_is_aac: bool,
     },
+    InlineHlsMedia {
+        base_url: SafeHttpUrl,
+        raw_manifest: String,
+        headers: Vec<(String, String)>,
+    },
+    InlineDashManifest {
+        base_url: SafeHttpUrl,
+        raw_xml: String,
+        headers: Vec<(String, String)>,
+        format_profile: FormatProfile,
+    },
     YtdlpFallback {
         source_url: SafeHttpUrl,
         format_profile: FormatProfile,

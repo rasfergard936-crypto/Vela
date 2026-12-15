@@ -1,15 +1,17 @@
 <script lang="ts">
-  import type { FormatProfile } from '../types';
+  import type { BridgeDrmWarningDto, FormatProfile } from '../types';
 
   interface Props {
     urlInput: string;
     formatProfile: FormatProfile;
     resolving: boolean;
     errorMsg: string | null;
+    drmWarning?: BridgeDrmWarningDto | null;
     onUrlChange: (val: string) => void;
     onFormatChange: (profile: FormatProfile) => void;
     onResolve: (overrideUrl?: string) => void;
     onDismissError: () => void;
+    onDismissDrm?: () => void;
   }
 
   let {
@@ -17,10 +19,12 @@
     formatProfile,
     resolving,
     errorMsg,
+    drmWarning = null,
     onUrlChange,
     onFormatChange,
     onResolve,
-    onDismissError
+    onDismissError,
+    onDismissDrm
   }: Props = $props();
 
   function handleSubmit(e: SubmitEvent) {
@@ -73,6 +77,14 @@
     </button>
   </form>
 
+  {#if drmWarning}
+    <div class="banner-drm" role="alert">
+      <span class="drm-badge">DRM Korumalı</span>
+      <span class="drm-text"><strong>{drmWarning.title}</strong> — {drmWarning.reason}</span>
+      <button type="button" class="icon-btn" onclick={() => onDismissDrm?.()} aria-label="Kapat">✕</button>
+    </div>
+  {/if}
+
   {#if errorMsg}
     <div class="banner-error" role="alert">
       <span>{errorMsg}</span>
@@ -122,5 +134,32 @@
     padding: 9px 10px;
     font-size: 12.5px;
     outline: none;
+  }
+
+  .banner-drm {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--danger-soft);
+    border: 1px solid rgba(244, 63, 94, 0.35);
+    color: var(--danger-text);
+    font-size: 12.5px;
+  }
+
+  .drm-badge {
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: var(--state-danger);
+    color: #ffffff;
+    font-size: 11px;
+    font-weight: 700;
+    flex-shrink: 0;
+  }
+
+  .drm-text {
+    flex: 1;
+    min-width: 0;
   }
 </style>

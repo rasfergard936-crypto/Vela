@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod bridge_resolver;
 pub mod checkpoint;
 pub mod crypto;
 pub mod dash_downloader;

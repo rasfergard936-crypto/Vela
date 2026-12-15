@@ -139,3 +139,27 @@ export interface JobView {
   created_at: number;
   updated_at: number;
 }
+
+export interface BridgeStatusDto {
+  registered: boolean;
+  chrome_registered: boolean;
+  edge_registered: boolean;
+  bridge_exe_found: boolean;
+  bridge_exe_path: string | null;
+  manifest_path: string;
+  extension_ids: string[];
+  extension_dir: string | null;
+}
+
+export interface BridgeDrmWarningDto {
+  title: string;
+  source_url: string;
+  reason: string;
+}
+
+export interface BridgeConsumeBatchDto {
+  ready_items: ResolvedMediaDto[];
+  started_jobs: JobProgressEvent[];
+  drm_warnings: BridgeDrmWarningDto[];
+  errors: string[];
+}

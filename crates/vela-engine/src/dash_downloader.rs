@@ -94,7 +94,34 @@ impl DashEngine {
         initial_min_pct: Option<f64>,
     ) -> Result<(DownloadReport, bool), EngineError> {
         let bytes = self.fetch_mpd_bytes(url).await?;
-        let manifest = parse_dash_manifest(url, &bytes)?;
+        self.download_dash_manifest_bytes(
+            url,
+            &bytes,
+            profile,
+            output_dir,
+            progress_tx,
+            stop_rx,
+            store,
+            job_id,
+            initial_min_pct,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_dash_manifest_bytes(
+        &self,
+        base_url: &SafeHttpUrl,
+        bytes: &[u8],
+        profile: FormatProfile,
+        output_dir: &Path,
+        progress_tx: &watch::Sender<DownloadProgress>,
+        stop_rx: watch::Receiver<StopSignal>,
+        store: Option<Arc<Store>>,
+        job_id: Option<String>,
+        initial_min_pct: Option<f64>,
+    ) -> Result<(DownloadReport, bool), EngineError> {
+        let manifest = parse_dash_manifest(base_url, bytes)?;
         let sel = manifest.select_tracks(profile)?;
         let audio_copy_ok = sel.audio_copy_ok;
 
@@ -104,7 +131,7 @@ impl DashEngine {
                 StreamKind::Video,
                 video.playlist,
                 output_dir.join("video"),
-                url.as_str(),
+                base_url.as_str(),
                 &store,
                 &job_id,
             ));
@@ -114,7 +141,7 @@ impl DashEngine {
                 StreamKind::Audio,
                 audio.playlist,
                 output_dir.join("audio"),
-                url.as_str(),
+                base_url.as_str(),
                 &store,
                 &job_id,
             ));

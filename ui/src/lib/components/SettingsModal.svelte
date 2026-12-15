@@ -7,6 +7,7 @@
     YtdlpUpdateProgressDto,
     YtdlpUpdateResultDto
   } from '../types';
+  import SettingsBridgeSection from './SettingsBridgeSection.svelte';
   import SettingsToolsSection from './SettingsToolsSection.svelte';
 
   interface Props {
@@ -231,6 +232,8 @@
               })}
           />
         </label>
+
+        <SettingsBridgeSection {open} />
 
         <SettingsToolsSection
           {ytdlpReady}

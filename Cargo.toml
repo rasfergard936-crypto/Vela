@@ -5,6 +5,7 @@ members = [
     "crates/vela-engine",
     "crates/vela-store",
     "crates/vela-tools",
+    "crates/vela-bridge",
     "crates/vela-app",
 ]
 

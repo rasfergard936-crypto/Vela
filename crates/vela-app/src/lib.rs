@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
+pub mod bridge;
 pub mod commands;
+pub mod commands_bridge;
 pub mod commands_settings;
 pub mod desktop;
 pub mod job_runner;
@@ -56,9 +58,13 @@ pub fn run() {
     };
 
     let res = tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             tracing::info!("second instance focused existing window");
             reveal_main_window(app);
+            if bridge::has_bridge_wakeup_arg(&argv) {
+                tracing::info!("bridge wakeup requested via single-instance");
+                bridge::spawn_bridge_wakeup_drain(app.clone());
+            }
         }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
@@ -98,6 +104,11 @@ pub fn run() {
             commands_settings::update_transfer_settings,
             commands_settings::pick_download_dir,
             commands_settings::open_logs_folder,
+            commands_bridge::get_bridge_status,
+            commands_bridge::register_bridge_host,
+            commands_bridge::unregister_bridge_host,
+            commands_bridge::open_extension_folder,
+            commands_bridge::consume_bridge_inbox,
             commands::resolve_url,
             commands::rename_resolved_media,
             commands::remove_resolved_media,
@@ -138,6 +149,19 @@ fn build_app_state(vela_data_dir: &Path, log_dir: &Path) -> Result<AppState, Str
         }
     }
 
+    let cutoff_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+        .saturating_sub(86_400_000);
+    if let Ok(purged) = store.purge_old_consumed_bridge_items(cutoff_ms) {
+        if purged > 0 {
+            tracing::info!(
+                purged_bridge_items = purged,
+                "purged old consumed bridge items"
+            );
+        }
+    }
+
     let process_job = Arc::new(ProcessJob::new().map_err(|e| e.to_string())?);
     let default_output_dir = default_downloads_dir();
     let _ = std::fs::create_dir_all(&default_output_dir);
@@ -146,6 +170,7 @@ fn build_app_state(vela_data_dir: &Path, log_dir: &Path) -> Result<AppState, Str
         store,
         tools,
         process_job,
+        vela_data_dir.to_path_buf(),
         default_output_dir,
         log_dir.to_path_buf(),
     ))

@@ -5,14 +5,18 @@ use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, watch, Mutex};
+use uuid::Uuid;
 use vela_core::types::TransferOptions;
 use vela_engine::http_client::HttpClientConfig;
+use vela_engine::output_path::validate_safe_output_dir;
 use vela_engine::pipeline::{
     execute_job_pipeline, resume_job_pipeline, JobProgressEvent, PipelineContext,
 };
 use vela_engine::rate_control::StopSignal;
+use vela_store::models::NewJobRecord;
 
 use crate::desktop::maybe_send_job_toast;
+use crate::settings::{load_app_settings, transfer_options_from_settings};
 use crate::state::{AppState, ResolvedEntry};
 
 struct ActiveJobCleanup {
@@ -66,6 +70,85 @@ pub async fn spawn_new_job(
         let _ = forwarder.task.await;
         cleanup.release().await;
     });
+}
+
+pub async fn create_and_spawn_job(
+    app: AppHandle,
+    state: &AppState,
+    entry: ResolvedEntry,
+) -> Result<(String, JobProgressEvent), String> {
+    if !state.tools.status().all_ready() {
+        return Err("Önce gerekli araçları (yt-dlp / FFmpeg) kurun.".to_string());
+    }
+    let settings = load_app_settings(&state.store, &state.default_output_dir);
+    let output_dir = PathBuf::from(&settings.download_dir);
+    validate_safe_output_dir(&output_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&output_dir)
+        .map_err(|e| format!("İndirme klasörü oluşturulamadı: {e}"))?;
+
+    let job_id = Uuid::new_v4().to_string();
+    let thumbnail_url = entry
+        .media
+        .thumbnail_url
+        .as_ref()
+        .map(|u| u.as_str().to_string());
+    state
+        .store
+        .insert_job(&NewJobRecord {
+            id: job_id.clone(),
+            source_url: entry.source_url.clone(),
+            title: entry.media.title.clone(),
+            thumbnail_url: thumbnail_url.clone(),
+            output_dir: settings.download_dir.clone(),
+            format_profile: entry.media.format_profile,
+            quality_target: "best".to_string(),
+            engine_kind: entry.media.engine_kind,
+            duration_sec: entry.media.duration_secs,
+        })
+        .map_err(|e| e.to_string())?;
+
+    let initial_event = JobProgressEvent {
+        job_id: job_id.clone(),
+        title: entry.media.title.clone(),
+        format_profile: entry.media.format_profile,
+        engine_kind: entry.media.engine_kind,
+        thumbnail_url,
+        duration_sec: entry.media.duration_secs,
+        summary: entry.media.summary.clone(),
+        output_dir: settings.download_dir.clone(),
+        state: "queued".to_string(),
+        percent: 0.0,
+        speed_bps: 0.0,
+        eta_secs: None,
+        video_done: 0,
+        video_total: 0,
+        audio_done: 0,
+        audio_total: 0,
+        rate_limit_hits: 0,
+        downloaded_bytes: 0,
+        total_bytes_est: None,
+        output_path: None,
+        error_message: None,
+    };
+
+    tracing::info!(
+        job_id = %job_id,
+        engine = %entry.media.engine_kind.as_str(),
+        profile = %entry.media.format_profile.as_str(),
+        title = %entry.media.title,
+        "starting download job"
+    );
+
+    spawn_new_job(
+        app,
+        state,
+        job_id.clone(),
+        entry,
+        output_dir,
+        transfer_options_from_settings(&settings),
+    )
+    .await;
+    Ok((job_id, initial_event))
 }
 
 pub async fn spawn_resumed_job(

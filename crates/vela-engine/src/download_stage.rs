@@ -10,7 +10,10 @@ use vela_core::StreamKind;
 
 use crate::dash_downloader::DashEngine;
 use crate::direct_stream::DirectStreamSpec;
-use crate::download_dispatch::{dispatch_resumed_plan, run_direct_specs, run_ytdlp_fallback_stage};
+use crate::download_dispatch::{
+    dispatch_resumed_plan, run_direct_specs, run_inline_dash_manifest, run_inline_hls_media,
+    run_ytdlp_fallback_stage, TransferRuntime,
+};
 use crate::error::EngineError;
 use crate::hls_downloader::{DownloadProgress, HlsEngine};
 use crate::pipeline_types::{FetchedMedia, JobProgressEvent, PipelineContext};
@@ -310,6 +313,39 @@ async fn dispatch_plan(
             format_profile,
         } => {
             run_ytdlp_fallback_stage(ctx, work_dir, progress_tx, source_url, *format_profile).await
+        }
+        SelectedStreamPlan::InlineHlsMedia {
+            base_url,
+            raw_manifest,
+            headers,
+        } => {
+            run_inline_hls_media(
+                ctx,
+                work_dir,
+                progress_tx,
+                TransferRuntime { reg_cfg, bw },
+                base_url,
+                raw_manifest,
+                headers,
+            )
+            .await
+        }
+        SelectedStreamPlan::InlineDashManifest {
+            base_url,
+            raw_xml,
+            headers,
+            ..
+        } => {
+            run_inline_dash_manifest(
+                ctx,
+                work_dir,
+                progress_tx,
+                TransferRuntime { reg_cfg, bw },
+                base_url,
+                raw_xml,
+                headers,
+            )
+            .await
         }
     }
 }

@@ -4701,10 +4701,24 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "uuid",
+ "vela-bridge",
  "vela-core",
  "vela-engine",
  "vela-store",
  "vela-tools",
+]
+
+[[package]]
+name = "vela-bridge"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "uuid",
+ "vela-core",
+ "vela-store",
+ "winreg",
 ]
 
 [[package]]

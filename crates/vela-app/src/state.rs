@@ -63,6 +63,28 @@ pub struct ResolvedMediaDto {
     pub default_output_dir: String,
 }
 
+impl ResolvedMediaDto {
+    pub fn from_entry(token: String, entry: &ResolvedEntry, default_output_dir: String) -> Self {
+        Self {
+            token,
+            source_url: entry.source_url.clone(),
+            title: entry.media.title.clone(),
+            sanitized_title: entry.media.sanitized_title.as_str().to_string(),
+            duration_secs: entry.media.duration_secs,
+            thumbnail_url: entry
+                .media
+                .thumbnail_url
+                .as_ref()
+                .map(|u| u.as_str().to_string()),
+            summary: entry.media.summary.clone(),
+            container: entry.media.container.extension().to_string(),
+            format_profile: entry.media.format_profile,
+            engine_kind: entry.media.engine_kind,
+            default_output_dir,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobSummaryDto {
     pub id: String,
@@ -134,6 +156,7 @@ pub struct AppState {
     pub store: Arc<Store>,
     pub tools: ToolPaths,
     pub process_job: Arc<ProcessJob>,
+    pub vela_data_dir: PathBuf,
     pub default_output_dir: PathBuf,
     pub log_dir: PathBuf,
     pub resolved_cache: Arc<Mutex<HashMap<String, ResolvedEntry>>>,
@@ -147,6 +170,7 @@ impl AppState {
         store: Arc<Store>,
         tools: ToolPaths,
         process_job: Arc<ProcessJob>,
+        vela_data_dir: PathBuf,
         default_output_dir: PathBuf,
         log_dir: PathBuf,
     ) -> Self {
@@ -154,6 +178,7 @@ impl AppState {
             store,
             tools,
             process_job,
+            vela_data_dir,
             default_output_dir,
             log_dir,
             resolved_cache: Arc::new(Mutex::new(HashMap::new())),

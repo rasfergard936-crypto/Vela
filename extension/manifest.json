@@ -1,0 +1,39 @@
+{
+  "manifest_version": 3,
+  "name": "Vela Video Köprüsü",
+  "version": "0.1.0",
+  "description": "Tarayıcıdaki video ve ses akışlarını açık port veya anahtar olmadan doğrudan Vela masaüstü uygulamasına aktarır.",
+  "icons": {
+    "32": "icons/icon-32.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": [
+    "nativeMessaging",
+    "webRequest",
+    "tabs",
+    "scripting"
+  ],
+  "host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["privacy.js", "content.js"],
+      "run_at": "document_start",
+      "all_frames": true
+    }
+  ],
+  "action": {
+    "default_title": "Vela Video Köprüsü",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "32": "icons/icon-32.png",
+      "128": "icons/icon-128.png"
+    }
+  }
+}

@@ -1,0 +1,274 @@
+use std::io::Cursor;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+
+use vela_bridge::error::BridgeError;
+use vela_bridge::framing::{read_frame, read_request, write_frame, write_response};
+use vela_bridge::handler::{run_message_loop, BridgeHandler};
+use vela_bridge::launcher::{AppLauncher, LaunchOutcome};
+use vela_bridge::registry::{
+    build_host_manifest, read_registered_extension_ids, render_host_manifest_json,
+    write_host_manifest_file,
+};
+use vela_core::bridge::{
+    BridgeAction, BridgeCandidateInput, BridgeRequest, BridgeResponse, CandidateKind,
+    ChromeExtensionId, MAX_NATIVE_MESSAGE_BYTES, NATIVE_HOST_NAME,
+};
+use vela_store::Store;
+
+struct MockLauncher {
+    calls: Arc<AtomicUsize>,
+}
+
+impl AppLauncher for MockLauncher {
+    fn wakeup_or_launch(&self) -> Result<LaunchOutcome, BridgeError> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(LaunchOutcome::Signaled)
+    }
+}
+
+#[test]
+fn native_messaging_u32_le_framing_roundtrip_and_limits() {
+    let req = BridgeRequest::Ping;
+    let payload = serde_json::to_vec(&req).unwrap();
+    let mut wire = Vec::new();
+    write_frame(&mut wire, &payload).unwrap();
+
+    assert_eq!(
+        u32::from_le_bytes([wire[0], wire[1], wire[2], wire[3]]) as usize,
+        payload.len()
+    );
+
+    let mut reader = Cursor::new(wire);
+    let parsed_req = read_request(&mut reader).unwrap().unwrap();
+    assert_eq!(parsed_req, BridgeRequest::Ping);
+    assert!(read_request(&mut reader).unwrap().is_none());
+
+    // Zero-length frame is rejected
+    let zero_len = 0u32.to_le_bytes();
+    assert!(matches!(
+        read_frame(&mut Cursor::new(zero_len), MAX_NATIVE_MESSAGE_BYTES),
+        Err(BridgeError::EmptyMessage)
+    ));
+
+    // Truncated header is UnexpectedEof
+    assert!(matches!(
+        read_frame(&mut Cursor::new([1u8, 0]), MAX_NATIVE_MESSAGE_BYTES),
+        Err(BridgeError::UnexpectedEof)
+    ));
+
+    // Truncated body is UnexpectedEof
+    let mut partial = Vec::from(10u32.to_le_bytes());
+    partial.extend_from_slice(b"abc");
+    assert!(matches!(
+        read_frame(&mut Cursor::new(partial), MAX_NATIVE_MESSAGE_BYTES),
+        Err(BridgeError::UnexpectedEof)
+    ));
+
+    // Oversized frame is rejected before allocation
+    let too_big = ((MAX_NATIVE_MESSAGE_BYTES + 1) as u32).to_le_bytes();
+    assert!(matches!(
+        read_frame(&mut Cursor::new(too_big), MAX_NATIVE_MESSAGE_BYTES),
+        Err(BridgeError::MessageTooLarge { .. })
+    ));
+
+    // Response roundtrip
+    let mut resp_buf = Vec::new();
+    let resp = BridgeResponse::Pong {
+        host_name: NATIVE_HOST_NAME.to_string(),
+        protocol_version: 1,
+        app_version: "0.1.0".to_string(),
+    };
+    write_response(&mut resp_buf, &resp).unwrap();
+    let decoded = read_frame(&mut Cursor::new(resp_buf), MAX_NATIVE_MESSAGE_BYTES)
+        .unwrap()
+        .unwrap();
+    let back: BridgeResponse = serde_json::from_slice(&decoded).unwrap();
+    assert_eq!(back, resp);
+}
+
+#[test]
+fn handler_processes_ping_analyze_enqueue_drm_and_privacy_over_stdio_loop() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let launch_calls = Arc::new(AtomicUsize::new(0));
+    let handler = BridgeHandler::new(
+        Arc::clone(&store),
+        MockLauncher {
+            calls: Arc::clone(&launch_calls),
+        },
+        "0.1.0",
+    );
+
+    let mut input_wire = Vec::new();
+    let requests = vec![
+        BridgeRequest::Ping,
+        BridgeRequest::AnalyzeCandidates {
+            candidates: vec![
+                BridgeCandidateInput {
+                    url: "blob:https://player.example.com/123".to_string(),
+                    base_url: Some("https://cdn.example.com/v1/master.m3u8".to_string()),
+                    page_url: Some("https://player.example.com/watch".to_string()),
+                    title: Some("Blob Stream".to_string()),
+                    kind: None,
+                    mime_type: None,
+                    headers: vec![],
+                    manifest_body: Some(
+                        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080\n1080.m3u8\n"
+                            .to_string(),
+                    ),
+                    eme_encrypted: false,
+                },
+                BridgeCandidateInput {
+                    url: "https://cdn.example.com/thumb.jpg".to_string(),
+                    base_url: Some("https://cdn.example.com/drm/list.m3u8".to_string()),
+                    page_url: Some("https://player.example.com/watch".to_string()),
+                    title: Some("DRM Fake JPG".to_string()),
+                    kind: None,
+                    mime_type: Some("image/jpeg".to_string()),
+                    headers: vec![],
+                    manifest_body: Some(
+                        "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://k\"\n#EXTINF:4.0,\ns.ts\n"
+                            .to_string(),
+                    ),
+                    eme_encrypted: false,
+                },
+                BridgeCandidateInput {
+                    url: "https://mail.google.com/secret.mp4".to_string(),
+                    base_url: None,
+                    page_url: Some("https://mail.google.com/mail/u/0/".to_string()),
+                    title: Some("Mail".to_string()),
+                    kind: Some(CandidateKind::DirectVideo),
+                    mime_type: None,
+                    headers: vec![],
+                    manifest_body: None,
+                    eme_encrypted: false,
+                },
+            ],
+        },
+        BridgeRequest::EnqueueMedia {
+            source_url: "blob:https://player.example.com/123".to_string(),
+            base_url: Some("https://cdn.example.com/v1/list.m3u8".to_string()),
+            page_url: Some("https://player.example.com/watch".to_string()),
+            title: Some("Queued Blob".to_string()),
+            headers: vec![("Referer".to_string(), "https://player.example.com/".to_string())],
+            manifest_body: Some("#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n".to_string()),
+            eme_encrypted: false,
+            action: BridgeAction::Download,
+        },
+        BridgeRequest::EnqueueMedia {
+            source_url: "https://cdn.example.com/protected.mpd".to_string(),
+            base_url: None,
+            page_url: Some("https://player.example.com/watch".to_string()),
+            title: Some("DRM Stream".to_string()),
+            headers: vec![],
+            manifest_body: None,
+            eme_encrypted: true,
+            action: BridgeAction::Download,
+        },
+        BridgeRequest::EnqueueMedia {
+            source_url: "https://accounts.google.com/video.mp4".to_string(),
+            base_url: None,
+            page_url: Some("https://accounts.google.com/".to_string()),
+            title: Some("Auth".to_string()),
+            headers: vec![],
+            manifest_body: None,
+            eme_encrypted: false,
+            action: BridgeAction::Preview,
+        },
+    ];
+
+    for r in requests {
+        let bytes = serde_json::to_vec(&r).unwrap();
+        write_frame(&mut input_wire, &bytes).unwrap();
+    }
+
+    let mut output_wire = Vec::new();
+    run_message_loop(Cursor::new(input_wire), &mut output_wire, &handler).unwrap();
+
+    let mut out_reader = Cursor::new(output_wire);
+    let mut responses = Vec::new();
+    while let Some(frame) = read_frame(&mut out_reader, MAX_NATIVE_MESSAGE_BYTES).unwrap() {
+        responses.push(serde_json::from_slice::<BridgeResponse>(&frame).unwrap());
+    }
+    assert_eq!(responses.len(), 5);
+
+    assert!(matches!(
+        &responses[0],
+        BridgeResponse::Pong { host_name, protocol_version: 1, .. } if host_name == NATIVE_HOST_NAME
+    ));
+
+    match &responses[1] {
+        BridgeResponse::Analyzed { candidates } => {
+            assert_eq!(candidates.len(), 2);
+            assert_eq!(candidates[0].kind, CandidateKind::HlsMaster);
+            assert!(!candidates[0].is_drm);
+            assert!(candidates[1].is_drm);
+        }
+        other => panic!("unexpected analyze response: {other:?}"),
+    }
+
+    assert!(matches!(
+        &responses[2],
+        BridgeResponse::Enqueued {
+            action: BridgeAction::Download,
+            is_drm: false,
+            vela_launched: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &responses[3],
+        BridgeResponse::Enqueued {
+            is_drm: true,
+            vela_launched: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &responses[4],
+        BridgeResponse::Error { code, .. } if code == "sensitive_domain"
+    ));
+
+    assert_eq!(launch_calls.load(Ordering::SeqCst), 2);
+    let pending = store.list_pending_bridge_items().unwrap();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(
+        pending[0].source_url,
+        "https://cdn.example.com/v1/list.m3u8"
+    );
+    assert!(pending[0].manifest_body.is_some());
+    assert!(pending[1].is_drm);
+}
+
+#[test]
+fn windows_native_host_manifest_json_generation_and_roundtrip() {
+    let ext_id = ChromeExtensionId::parse("abcdefghijklmnopponmlkjihgfedcba").unwrap();
+    let bridge_exe = PathBuf::from(r"C:\Program Files\Vela\vela-bridge.exe");
+    let manifest = build_host_manifest(&bridge_exe, std::slice::from_ref(&ext_id)).unwrap();
+    assert_eq!(manifest.name, NATIVE_HOST_NAME);
+    assert_eq!(manifest.host_type, "stdio");
+    assert_eq!(manifest.path, r"C:\Program Files\Vela\vela-bridge.exe");
+    assert_eq!(
+        manifest.allowed_origins,
+        vec!["chrome-extension://abcdefghijklmnopponmlkjihgfedcba/"]
+    );
+
+    let json = render_host_manifest_json(&manifest).unwrap();
+    let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(value["type"], "stdio");
+    assert_eq!(value["name"], NATIVE_HOST_NAME);
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let temp_dir = std::env::temp_dir().join(format!("vela_nmh_manifest_{nanos}"));
+    let manifest_path = temp_dir.join("com.vela.bridge.json");
+    write_host_manifest_file(&manifest_path, &manifest).unwrap();
+
+    let ids = read_registered_extension_ids(&manifest_path).unwrap();
+    assert_eq!(ids, vec![ext_id.as_str().to_string()]);
+
+    assert!(build_host_manifest(&bridge_exe, &[]).is_err());
+    let _ = std::fs::remove_dir_all(temp_dir);
+}

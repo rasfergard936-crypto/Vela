@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="tr">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Vela Video Köprüsü</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="head">
+      <div class="brand">
+        <img src="icons/icon-32.png" alt="Vela" width="20" height="20" />
+        <h1>Vela Köprüsü</h1>
+      </div>
+      <span id="host-pill" class="pill">Kontrol...</span>
+    </header>
+
+    <section id="setup-box" class="notice warn hidden">
+      <p>Masaüstü köprüsü kayıtlı değil. Vela → Ayarlar → Tarayıcı Köprüsü alanına şu kimliği yapıştırın:</p>
+      <div class="id-row">
+        <code id="ext-id" class="mono"></code>
+        <button id="copy-id-btn" type="button" class="btn ghost small">Kopyala</button>
+      </div>
+    </section>
+
+    <section id="privacy-box" class="notice info hidden">
+      Gizlilik koruması: Bankacılık, e-posta, giriş veya ödeme sitelerinde akış taraması devre dışıdır.
+    </section>
+
+    <section id="feedback-box" class="notice hidden"></section>
+
+    <main id="main-area" class="main">
+      <div class="page-card">
+        <div class="page-meta">
+          <strong id="page-title" class="truncate">Aktif Sekme</strong>
+          <small id="page-url" class="truncate mono"></small>
+        </div>
+        <button id="send-page-btn" type="button" class="btn primary small">Sayfayı Gönder</button>
+      </div>
+
+      <div class="list-head">
+        <span>Yakalanan Akışlar</span>
+        <span id="stream-count" class="tabular">0</span>
+      </div>
+      <ul id="stream-list" class="stream-list"></ul>
+      <p id="empty-note" class="empty">Bu sekmede henüz video veya ses akışı yakalanmadı.</p>
+    </main>
+
+    <script src="popup.js"></script>
+  </body>
+</html>

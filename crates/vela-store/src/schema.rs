@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreError;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 1;
+pub const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 const V1_MIGRATION_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS jobs (
@@ -74,6 +74,27 @@ CREATE TABLE IF NOT EXISTS host_limits (
 );
 "#;
 
+const V2_MIGRATION_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS bridge_inbox (
+    id              TEXT PRIMARY KEY,
+    source_url      TEXT NOT NULL,
+    base_url        TEXT,
+    page_url        TEXT,
+    title           TEXT NOT NULL,
+    headers_json    TEXT NOT NULL DEFAULT '[]',
+    manifest_body   TEXT,
+    is_drm          INTEGER NOT NULL DEFAULT 0 CHECK (is_drm IN (0, 1)),
+    drm_reason      TEXT,
+    action          TEXT NOT NULL CHECK (action IN ('preview', 'download')),
+    status          TEXT NOT NULL CHECK (status IN ('pending', 'consumed')),
+    created_at      INTEGER NOT NULL,
+    consumed_at     INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_bridge_inbox_status_created
+    ON bridge_inbox(status, created_at ASC);
+"#;
+
 pub fn configure_and_migrate(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -83,8 +104,12 @@ pub fn configure_and_migrate(conn: &Connection) -> Result<(), StoreError> {
     )?;
 
     let version: i64 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
-    if version < CURRENT_SCHEMA_VERSION {
+    if version < 1 {
         conn.execute_batch(V1_MIGRATION_SQL)?;
+        conn.execute_batch("PRAGMA user_version = 1;")?;
+    }
+    if version < 2 {
+        conn.execute_batch(V2_MIGRATION_SQL)?;
         conn.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))?;
     }
     Ok(())

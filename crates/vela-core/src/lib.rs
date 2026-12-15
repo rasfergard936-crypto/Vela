@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
 
+pub mod bridge;
 pub mod error;
 pub mod manifest;
 pub(crate) mod media_scoring;

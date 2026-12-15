@@ -1,0 +1,182 @@
+use std::path::PathBuf;
+
+use rusqlite::Connection;
+use vela_core::bridge::BridgeAction;
+use vela_store::bridge_inbox::{BridgeInboxStatus, NewBridgeInboxItem};
+use vela_store::Store;
+
+fn temp_db_path(label: &str) -> (PathBuf, PathBuf) {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("vela_bridge_store_{label}_{nanos}"));
+    let db = dir.join("vela.db");
+    (dir, db)
+}
+
+#[test]
+fn migrates_v1_database_sequentially_to_v2_without_losing_existing_jobs() {
+    let (dir, db) = temp_db_path("migrate_v1_v2");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    {
+        let conn = Connection::open(&db).expect("open raw v1");
+        conn.execute_batch(
+            "CREATE TABLE jobs (
+                id TEXT PRIMARY KEY,
+                source_url TEXT NOT NULL,
+                title TEXT NOT NULL,
+                thumbnail_url TEXT,
+                output_dir TEXT NOT NULL,
+                output_path TEXT,
+                format_profile TEXT NOT NULL,
+                quality_target TEXT NOT NULL,
+                engine_kind TEXT NOT NULL,
+                state TEXT NOT NULL,
+                total_bytes_est INTEGER NOT NULL DEFAULT 0,
+                downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+                progress_pct REAL NOT NULL DEFAULT 0.0,
+                duration_sec REAL,
+                error_code TEXT,
+                error_message TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            INSERT INTO jobs (id, source_url, title, output_dir, output_path, format_profile, quality_target, engine_kind, state, created_at, updated_at)
+            VALUES ('legacy-1', 'https://example.com/v.mp4', 'Legacy Job', 'C:\\DL', 'C:\\DL\\legacy.mp4', 'mp4_universal', 'best', 'native_direct', 'completed', 100, 100);
+            PRAGMA user_version = 1;",
+        )
+        .expect("seed v1");
+    }
+
+    let store = Store::open(&db).expect("open migrated store");
+    assert_eq!(store.schema_version().expect("version"), 2);
+    let legacy = store.get_job("legacy-1").expect("legacy job preserved");
+    assert_eq!(legacy.title, "Legacy Job");
+
+    store
+        .enqueue_bridge_item(&NewBridgeInboxItem {
+            id: "inbox-v2-1".to_string(),
+            source_url: "https://cdn.example.com/a.m3u8".to_string(),
+            base_url: None,
+            page_url: None,
+            title: "V2 Item".to_string(),
+            headers_json: "[]".to_string(),
+            manifest_body: None,
+            is_drm: false,
+            drm_reason: None,
+            action: BridgeAction::Preview,
+        })
+        .expect("insert into migrated bridge_inbox");
+    assert_eq!(store.list_pending_bridge_items().expect("list").len(), 1);
+    drop(store);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
+    let store = Store::open_in_memory().expect("in-memory");
+    assert_eq!(store.schema_version().expect("version"), 2);
+
+    store
+        .enqueue_bridge_item(&NewBridgeInboxItem {
+            id: "b-1".to_string(),
+            source_url: "https://cdn.example.com/p.jpg".to_string(),
+            base_url: Some("https://cdn.example.com/hls/master.m3u8".to_string()),
+            page_url: Some("https://watch.example.com/1".to_string()),
+            title: "First Preview".to_string(),
+            headers_json: r#"[["Referer","https://watch.example.com/"]]"#.to_string(),
+            manifest_body: Some("#EXTM3U\n#EXTINF:4.0,\nseg.ts\n".to_string()),
+            is_drm: false,
+            drm_reason: None,
+            action: BridgeAction::Preview,
+        })
+        .expect("enqueue b-1");
+
+    store
+        .enqueue_bridge_item(&NewBridgeInboxItem {
+            id: "b-2".to_string(),
+            source_url: "https://cdn.example.com/video.mp4".to_string(),
+            base_url: None,
+            page_url: None,
+            title: "Second Download".to_string(),
+            headers_json: "[]".to_string(),
+            manifest_body: None,
+            is_drm: false,
+            drm_reason: None,
+            action: BridgeAction::Download,
+        })
+        .expect("enqueue b-2");
+
+    store
+        .enqueue_bridge_item(&NewBridgeInboxItem {
+            id: "b-3".to_string(),
+            source_url: "https://cdn.example.com/drm.mpd".to_string(),
+            base_url: None,
+            page_url: None,
+            title: "Third DRM".to_string(),
+            headers_json: "[]".to_string(),
+            manifest_body: None,
+            is_drm: true,
+            drm_reason: Some("Widevine".to_string()),
+            action: BridgeAction::Download,
+        })
+        .expect("enqueue b-3");
+
+    let pending = store.list_pending_bridge_items().expect("list pending");
+    assert_eq!(pending.len(), 3);
+    assert_eq!(pending[0].id, "b-1");
+    assert_eq!(pending[0].action, BridgeAction::Preview);
+    assert_eq!(pending[0].status, BridgeInboxStatus::Pending);
+    assert!(pending[0].manifest_body.is_some());
+    assert_eq!(pending[1].id, "b-2");
+    assert_eq!(pending[1].action, BridgeAction::Download);
+    assert!(pending[2].is_drm);
+    assert_eq!(pending[2].drm_reason.as_deref(), Some("Widevine"));
+
+    let consumed = store
+        .consume_pending_bridge_items()
+        .expect("atomic consume");
+    assert_eq!(consumed.len(), 3);
+    assert!(consumed
+        .iter()
+        .all(|c| c.status == BridgeInboxStatus::Consumed));
+    assert!(consumed.iter().all(|c| c.consumed_at.is_some()));
+
+    assert!(store
+        .consume_pending_bridge_items()
+        .expect("second consume must be empty")
+        .is_empty());
+    assert!(store
+        .list_pending_bridge_items()
+        .expect("no pending left")
+        .is_empty());
+
+    // Add a fresh pending item and verify purge keeps it and recent consumed items,
+    // while removing items consumed before cutoff.
+    store
+        .enqueue_bridge_item(&NewBridgeInboxItem {
+            id: "b-4".to_string(),
+            source_url: "https://cdn.example.com/4.mp4".to_string(),
+            base_url: None,
+            page_url: None,
+            title: "Fourth".to_string(),
+            headers_json: "[]".to_string(),
+            manifest_body: None,
+            is_drm: false,
+            drm_reason: None,
+            action: BridgeAction::Preview,
+        })
+        .expect("enqueue b-4");
+
+    let purged_none = store.purge_old_consumed_bridge_items(0).expect("purge 0");
+    assert_eq!(purged_none, 0);
+
+    let purged_old = store
+        .purge_old_consumed_bridge_items(i64::MAX)
+        .expect("purge all consumed");
+    assert_eq!(purged_old, 3);
+    assert_eq!(
+        store.list_pending_bridge_items().expect("b-4 kept").len(),
+        1
+    );
+}
