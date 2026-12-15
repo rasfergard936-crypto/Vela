@@ -66,6 +66,13 @@ pub fn recover_interrupted_jobs(store: &Store) -> Result<Vec<String>, EngineErro
         );
         recovered.push(job.id);
     }
+    let purged = store.purge_terminal_segments()?;
+    if purged > 0 {
+        tracing::info!(
+            purged_segments = purged,
+            "purged segments for terminal jobs"
+        );
+    }
     Ok(recovered)
 }
 

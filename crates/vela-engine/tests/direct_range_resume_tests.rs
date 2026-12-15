@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
-use vela_core::state::JobState;
+use vela_core::state::{transition, JobEvent, JobState};
 use vela_core::types::{SegmentState, SpeedProfile};
 use vela_core::url::SafeHttpUrl;
 use vela_core::StreamKind;
@@ -187,7 +187,7 @@ async fn direct_range_pause_and_resume_skips_completed_chunks() {
         },
         stop_rx: stop_rx2,
         store: Some(Arc::clone(&store)),
-        job_id: Some(job_id),
+        job_id: Some(job_id.clone()),
         work_dir: Some(work_dir),
     };
     let report = download_direct_streams_with_options(&http_cfg, specs, opts2, &prog_tx)
@@ -205,4 +205,36 @@ async fn direct_range_pause_and_resume_skips_completed_chunks() {
             "completed range {r:?} was re-downloaded on resume!"
         );
     }
+
+    let s1 = transition(JobState::Queued, JobEvent::BeginDownload).expect("dl");
+    let s2 = transition(s1, JobEvent::AllStreamsFetched).expect("mux");
+    let s3 = transition(s2, JobEvent::MuxCompleted).expect("ver");
+    let done = transition(
+        s3,
+        JobEvent::VerifyCompleted {
+            output_path: out_file.clone(),
+            total_bytes: payload.len() as u64,
+        },
+    )
+    .expect("comp");
+    store
+        .update_job_state(
+            &job_id,
+            &done,
+            payload.len() as u64,
+            payload.len() as u64,
+            100.0,
+        )
+        .expect("mark complete");
+    assert!(
+        store
+            .list_all_segments(&stream_id)
+            .expect("segs")
+            .is_empty(),
+        "completed job must purge segments table rows"
+    );
+    assert_eq!(
+        store.list_streams_for_job(&job_id).expect("streams").len(),
+        1
+    );
 }

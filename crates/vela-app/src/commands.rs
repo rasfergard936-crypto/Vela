@@ -91,10 +91,7 @@ pub async fn resolve_url(
         profile,
     )
     .await
-    .map_err(|e| {
-        tracing::warn!(url = %safe_url, error = %e, "URL resolution failed");
-        e.to_string()
-    })?;
+    .map_err(|e| e.to_string())?;
 
     let token = Uuid::new_v4().to_string();
     let dto = ResolvedMediaDto {

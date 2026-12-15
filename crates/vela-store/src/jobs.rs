@@ -111,8 +111,9 @@ impl Store {
 
         let est = total_bytes_override.unwrap_or(total_bytes_est);
         let dl = total_bytes_override.unwrap_or(downloaded_bytes);
-        let conn = self.lock_conn()?;
-        let affected = conn.execute(
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let affected = tx.execute(
             "UPDATE jobs
              SET state = ?2,
                  output_path = COALESCE(?3, output_path),
@@ -138,6 +139,14 @@ impl Store {
         if affected == 0 {
             return Err(StoreError::NotFound(format!("job {job_id}")));
         }
+        if matches!(state, JobState::Completed { .. } | JobState::Cancelled) {
+            tx.execute(
+                "DELETE FROM segments
+                 WHERE stream_id IN (SELECT id FROM job_streams WHERE job_id = ?1)",
+                params![job_id],
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -218,6 +227,31 @@ impl Store {
         let conn = self.lock_conn()?;
         conn.execute("DELETE FROM jobs WHERE id = ?1", params![job_id])?;
         Ok(())
+    }
+
+    pub fn delete_segments_for_job(&self, job_id: &str) -> Result<u64, StoreError> {
+        let conn = self.lock_conn()?;
+        let deleted = conn.execute(
+            "DELETE FROM segments
+             WHERE stream_id IN (SELECT id FROM job_streams WHERE job_id = ?1)",
+            params![job_id],
+        )?;
+        Ok(deleted as u64)
+    }
+
+    pub fn purge_terminal_segments(&self) -> Result<u64, StoreError> {
+        let conn = self.lock_conn()?;
+        let deleted = conn.execute(
+            "DELETE FROM segments
+             WHERE stream_id IN (
+                 SELECT js.id
+                 FROM job_streams js
+                 INNER JOIN jobs j ON j.id = js.job_id
+                 WHERE j.state IN ('completed', 'cancelled')
+             )",
+            [],
+        )?;
+        Ok(deleted as u64)
     }
 }
 

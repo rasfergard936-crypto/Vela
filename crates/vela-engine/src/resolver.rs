@@ -1,3 +1,5 @@
+use std::time::Instant;
+
 use vela_core::media_select::{ResolvedMedia, SelectedStreamPlan};
 use vela_core::path::SanitizedFilename;
 use vela_core::types::{EngineKind, FormatProfile, OutputContainer};
@@ -41,164 +43,219 @@ pub async fn resolve_media_url_with_profile(
         .next()
         .unwrap_or("")
         .to_ascii_lowercase();
+    let route = classify_resolve_route(&lower_path);
+    let started = Instant::now();
+    tracing::info!(
+        url = %url,
+        route,
+        profile = %format_profile.as_str(),
+        "resolving media URL"
+    );
 
+    let res = match route {
+        "native_hls" => resolve_native_hls(url, http_config, format_profile).await,
+        "native_dash" => resolve_native_dash(url, http_config, format_profile).await,
+        "native_direct" => Ok(resolve_native_direct(url, &lower_path, format_profile)),
+        _ => Ok(ytdlp_resolve_for_profile(&tools.yt_dlp, process_job, url, format_profile).await?),
+    };
+
+    let elapsed_ms = started.elapsed().as_millis();
+    match &res {
+        Ok(media) => tracing::info!(
+            url = %url,
+            route,
+            engine = %media.engine_kind.as_str(),
+            profile = %format_profile.as_str(),
+            elapsed_ms,
+            title = %media.title,
+            "URL resolved"
+        ),
+        Err(err) => tracing::warn!(
+            url = %url,
+            route,
+            profile = %format_profile.as_str(),
+            elapsed_ms,
+            error = %err,
+            "URL resolve failed"
+        ),
+    }
+    res
+}
+
+fn classify_resolve_route(lower_path: &str) -> &'static str {
     if lower_path.ends_with(".m3u8") {
-        tracing::info!(url = %url, route = "native_hls", profile = %format_profile.as_str(), "resolving media URL");
-        let engine = HlsEngine::new(http_config, RegulatorConfig::default())?;
-        let insp = engine.inspect_hls_url(url).await?;
-        let raw_name = filename_from_url(url, "HLS Akışı");
-        let res_tag = insp
-            .resolution
-            .map_or_else(|| "En İyi".to_string(), |(_, h)| format!("{h}p"));
-        let container = format_profile.target_container();
-        let (plan, audio_copy_ok) = if format_profile.is_audio_only() {
-            if let Some(a_url) = insp.audio_url {
-                (
-                    SelectedStreamPlan::AudioOnlyHls {
-                        audio_url: a_url,
-                        audio_headers: Vec::new(),
-                        source_is_aac: true,
-                    },
-                    format_profile == FormatProfile::AudioM4a,
-                )
-            } else {
-                (
-                    SelectedStreamPlan::AudioOnlyHls {
-                        audio_url: insp.video_url,
-                        audio_headers: Vec::new(),
-                        source_is_aac: true,
-                    },
-                    false,
-                )
-            }
-        } else if insp.is_master {
-            (
-                SelectedStreamPlan::HlsMaster {
-                    url: url.clone(),
-                    headers: Vec::new(),
-                },
-                false,
-            )
-        } else {
-            (
-                SelectedStreamPlan::HlsSeparate {
-                    video_url: insp.video_url,
-                    audio_url: insp.audio_url,
-                    video_headers: Vec::new(),
-                    audio_headers: Vec::new(),
-                },
-                false,
-            )
-        };
-        return Ok(ResolvedMedia {
-            title: raw_name.clone(),
-            sanitized_title: SanitizedFilename::from_raw(&raw_name),
-            duration_secs: None,
-            thumbnail_url: None,
-            summary: format!(
-                "{res_tag} · {} · Doğrudan HLS",
-                container.extension().to_uppercase()
-            ),
-            engine_kind: EngineKind::NativeHls,
-            container,
-            format_profile,
-            audio_copy_ok,
-            plan,
-        });
-    }
-
-    if lower_path.ends_with(".mpd") {
-        tracing::info!(url = %url, route = "native_dash", profile = %format_profile.as_str(), "resolving media URL");
-        let engine = DashEngine::new(http_config, RegulatorConfig::default())?;
-        let insp = engine.inspect_dash_url(url, format_profile).await?;
-        let raw_name = filename_from_url(url, "DASH Akışı");
-        let res_tag = insp
-            .resolution
-            .map_or_else(|| "En İyi".to_string(), |(_, h)| format!("{h}p"));
-        return Ok(ResolvedMedia {
-            title: raw_name.clone(),
-            sanitized_title: SanitizedFilename::from_raw(&raw_name),
-            duration_secs: insp.duration_secs,
-            thumbnail_url: None,
-            summary: format!(
-                "{res_tag} · {} · DASH",
-                insp.container.extension().to_uppercase()
-            ),
-            engine_kind: EngineKind::NativeDash,
-            container: insp.container,
-            format_profile,
-            audio_copy_ok: insp.audio_copy_ok,
-            plan: SelectedStreamPlan::DashManifest {
-                url: url.clone(),
-                headers: Vec::new(),
-                format_profile,
-            },
-        });
-    }
-
-    if lower_path.ends_with(".mp4")
+        "native_hls"
+    } else if lower_path.ends_with(".mpd") {
+        "native_dash"
+    } else if lower_path.ends_with(".mp4")
         || lower_path.ends_with(".mkv")
         || lower_path.ends_with(".webm")
         || lower_path.ends_with(".m4a")
         || lower_path.ends_with(".mp3")
     {
-        tracing::info!(url = %url, route = "native_direct", profile = %format_profile.as_str(), "resolving media URL");
-        let container = match format_profile {
-            FormatProfile::Mp4Universal => {
-                if lower_path.ends_with(".mp4") {
-                    OutputContainer::Mp4
-                } else {
-                    OutputContainer::Mkv
-                }
-            }
-            FormatProfile::MkvOriginal => OutputContainer::Mkv,
-            FormatProfile::AudioM4a => OutputContainer::M4a,
-            FormatProfile::AudioMp3 => OutputContainer::Mp3,
-        };
-        let raw_name = filename_from_url(url, "Doğrudan Medya");
-        let source_is_aac = lower_path.ends_with(".m4a");
-        let (plan, audio_copy_ok) = if format_profile.is_audio_only() {
+        "native_direct"
+    } else {
+        "yt_dlp"
+    }
+}
+
+async fn resolve_native_hls(
+    url: &SafeHttpUrl,
+    http_config: HttpClientConfig,
+    format_profile: FormatProfile,
+) -> Result<ResolvedMedia, EngineError> {
+    let engine = HlsEngine::new(http_config, RegulatorConfig::default())?;
+    let insp = engine.inspect_hls_url(url).await?;
+    let raw_name = filename_from_url(url, "HLS Akışı");
+    let res_tag = insp
+        .resolution
+        .map_or_else(|| "En İyi".to_string(), |(_, h)| format!("{h}p"));
+    let container = format_profile.target_container();
+    let (plan, audio_copy_ok) = if format_profile.is_audio_only() {
+        if let Some(a_url) = insp.audio_url {
             (
-                SelectedStreamPlan::AudioOnlyDirect {
-                    audio_url: url.clone(),
+                SelectedStreamPlan::AudioOnlyHls {
+                    audio_url: a_url,
                     audio_headers: Vec::new(),
-                    expected_audio_bytes: None,
-                    source_is_aac,
+                    source_is_aac: true,
                 },
-                format_profile == FormatProfile::AudioM4a && source_is_aac,
+                format_profile == FormatProfile::AudioM4a,
             )
         } else {
             (
-                SelectedStreamPlan::DirectSeparate {
-                    video_url: url.clone(),
-                    audio_url: None,
-                    video_headers: Vec::new(),
+                SelectedStreamPlan::AudioOnlyHls {
+                    audio_url: insp.video_url,
                     audio_headers: Vec::new(),
-                    expected_video_bytes: None,
-                    expected_audio_bytes: None,
+                    source_is_aac: true,
                 },
                 false,
             )
-        };
-        return Ok(ResolvedMedia {
-            title: raw_name.clone(),
-            sanitized_title: SanitizedFilename::from_raw(&raw_name),
-            duration_secs: None,
-            thumbnail_url: None,
-            summary: format!(
-                "Doğrudan · {} · HTTPS",
-                container.extension().to_uppercase()
-            ),
-            engine_kind: EngineKind::NativeDirect,
-            container,
-            format_profile,
-            audio_copy_ok,
-            plan,
-        });
-    }
+        }
+    } else if insp.is_master {
+        (
+            SelectedStreamPlan::HlsMaster {
+                url: url.clone(),
+                headers: Vec::new(),
+            },
+            false,
+        )
+    } else {
+        (
+            SelectedStreamPlan::HlsSeparate {
+                video_url: insp.video_url,
+                audio_url: insp.audio_url,
+                video_headers: Vec::new(),
+                audio_headers: Vec::new(),
+            },
+            false,
+        )
+    };
+    Ok(ResolvedMedia {
+        title: raw_name.clone(),
+        sanitized_title: SanitizedFilename::from_raw(&raw_name),
+        duration_secs: None,
+        thumbnail_url: None,
+        summary: format!(
+            "{res_tag} · {} · Doğrudan HLS",
+            container.extension().to_uppercase()
+        ),
+        engine_kind: EngineKind::NativeHls,
+        container,
+        format_profile,
+        audio_copy_ok,
+        plan,
+    })
+}
 
-    tracing::info!(url = %url, route = "yt_dlp", profile = %format_profile.as_str(), "resolving media URL");
-    Ok(ytdlp_resolve_for_profile(&tools.yt_dlp, process_job, url, format_profile).await?)
+async fn resolve_native_dash(
+    url: &SafeHttpUrl,
+    http_config: HttpClientConfig,
+    format_profile: FormatProfile,
+) -> Result<ResolvedMedia, EngineError> {
+    let engine = DashEngine::new(http_config, RegulatorConfig::default())?;
+    let insp = engine.inspect_dash_url(url, format_profile).await?;
+    let raw_name = filename_from_url(url, "DASH Akışı");
+    let res_tag = insp
+        .resolution
+        .map_or_else(|| "En İyi".to_string(), |(_, h)| format!("{h}p"));
+    Ok(ResolvedMedia {
+        title: raw_name.clone(),
+        sanitized_title: SanitizedFilename::from_raw(&raw_name),
+        duration_secs: insp.duration_secs,
+        thumbnail_url: None,
+        summary: format!(
+            "{res_tag} · {} · DASH",
+            insp.container.extension().to_uppercase()
+        ),
+        engine_kind: EngineKind::NativeDash,
+        container: insp.container,
+        format_profile,
+        audio_copy_ok: insp.audio_copy_ok,
+        plan: SelectedStreamPlan::DashManifest {
+            url: url.clone(),
+            headers: Vec::new(),
+            format_profile,
+        },
+    })
+}
+
+fn resolve_native_direct(
+    url: &SafeHttpUrl,
+    lower_path: &str,
+    format_profile: FormatProfile,
+) -> ResolvedMedia {
+    let container = match format_profile {
+        FormatProfile::Mp4Universal => {
+            if lower_path.ends_with(".mp4") {
+                OutputContainer::Mp4
+            } else {
+                OutputContainer::Mkv
+            }
+        }
+        FormatProfile::MkvOriginal => OutputContainer::Mkv,
+        FormatProfile::AudioM4a => OutputContainer::M4a,
+        FormatProfile::AudioMp3 => OutputContainer::Mp3,
+    };
+    let raw_name = filename_from_url(url, "Doğrudan Medya");
+    let source_is_aac = lower_path.ends_with(".m4a");
+    let (plan, audio_copy_ok) = if format_profile.is_audio_only() {
+        (
+            SelectedStreamPlan::AudioOnlyDirect {
+                audio_url: url.clone(),
+                audio_headers: Vec::new(),
+                expected_audio_bytes: None,
+                source_is_aac,
+            },
+            format_profile == FormatProfile::AudioM4a && source_is_aac,
+        )
+    } else {
+        (
+            SelectedStreamPlan::DirectSeparate {
+                video_url: url.clone(),
+                audio_url: None,
+                video_headers: Vec::new(),
+                audio_headers: Vec::new(),
+                expected_video_bytes: None,
+                expected_audio_bytes: None,
+            },
+            false,
+        )
+    };
+    ResolvedMedia {
+        title: raw_name.clone(),
+        sanitized_title: SanitizedFilename::from_raw(&raw_name),
+        duration_secs: None,
+        thumbnail_url: None,
+        summary: format!(
+            "Doğrudan · {} · HTTPS",
+            container.extension().to_uppercase()
+        ),
+        engine_kind: EngineKind::NativeDirect,
+        container,
+        format_profile,
+        audio_copy_ok,
+        plan,
+    }
 }
 
 fn filename_from_url(url: &SafeHttpUrl, fallback: &str) -> String {

@@ -8,7 +8,9 @@ use tokio::sync::watch;
 use vela_core::types::SpeedProfile;
 use vela_core::url::SafeHttpUrl;
 use vela_core::StreamKind;
-use vela_engine::direct_range::{choose_chunk_size, parse_content_range, DirectRangeConfig};
+use vela_engine::direct_range::{
+    build_remaining_chunks, choose_chunk_size, parse_content_range, DirectRangeConfig,
+};
 use vela_engine::direct_stream::{
     download_direct_streams_with_options, DirectStreamOptions, DirectStreamSpec,
 };
@@ -57,6 +59,54 @@ fn parses_content_range_and_chooses_adaptive_chunk_sizes_for_video_and_audio() {
 
     let v_chunk = choose_chunk_size(StreamKind::Video, Some(120 * 1024 * 1024), &def);
     assert_eq!(v_chunk, 8 * 1024 * 1024);
+}
+
+#[test]
+fn avoids_trailing_one_byte_chunks_for_non_multiple_sizes() {
+    let def = DirectRangeConfig::default();
+
+    // Real YouTube audio size: 2_456_333 must split cleanly into 4 balanced chunks (not 4 + 1 byte).
+    let audio_total = 2_456_333_u64;
+    let audio_chunk = choose_chunk_size(StreamKind::Audio, Some(audio_total), &def);
+    assert_eq!(audio_chunk, audio_total.div_ceil(4));
+    let audio_chunks = build_remaining_chunks(audio_chunk, audio_total, audio_chunk);
+    assert_eq!(audio_chunks.len(), 4);
+    assert_contiguous_plan(&audio_chunks, audio_total);
+    assert!(audio_chunks
+        .iter()
+        .all(|&(_, _, len)| (614_080..=614_084).contains(&len)));
+
+    // 4 * 8 MiB + 1 byte clamped at max_chunk: chunk0 is 8 MiB, remaining 25,165,825 balances into 4 chunks (no 1-byte tail).
+    let video_total = 4 * (8 * 1024 * 1024) + 1;
+    let video_chunk = choose_chunk_size(StreamKind::Video, Some(video_total), &def);
+    assert_eq!(video_chunk, 8 * 1024 * 1024);
+    let video_chunks = build_remaining_chunks(video_chunk, video_total, video_chunk);
+    assert_eq!(video_chunks.len(), 5);
+    assert_contiguous_plan(&video_chunks, video_total);
+    assert!(video_chunks.iter().all(|&(_, _, len)| len <= video_chunk));
+    assert!(
+        video_chunks
+            .iter()
+            .map(|&(_, _, len)| len)
+            .min()
+            .unwrap_or(0)
+            >= 6 * 1024 * 1024
+    );
+
+    // Small file below 2 * min_range_bytes avoids splitting off a sub-threshold tail.
+    let small_chunk = choose_chunk_size(StreamKind::Audio, Some(300_000), &def);
+    assert_eq!(small_chunk, def.audio_chunk_bytes);
+}
+
+fn assert_contiguous_plan(chunks: &[(u64, u64, u64)], expected_total: u64) {
+    let mut cursor = 0_u64;
+    for (idx, &(seq, off, len)) in chunks.iter().enumerate() {
+        assert_eq!(seq, idx as u64);
+        assert_eq!(off, cursor);
+        assert!(len > 0);
+        cursor = cursor.saturating_add(len);
+    }
+    assert_eq!(cursor, expected_total);
 }
 
 #[tokio::test]

@@ -76,7 +76,9 @@ pub fn choose_chunk_size(
     };
     let min_chunk = cfg.min_range_bytes.min(max_chunk).max(1);
     match expected_total {
-        Some(total) if total > min_chunk => (total / 4).clamp(min_chunk, max_chunk),
+        Some(total) if total >= min_chunk.saturating_mul(2) => {
+            total.div_ceil(4).clamp(min_chunk, max_chunk)
+        }
         _ => max_chunk,
     }
 }
@@ -370,15 +372,21 @@ fn load_existing_range_plan(ckpt: &CheckpointHandle) -> Result<Option<ChunkPlan>
     Ok(Some(chunks))
 }
 
-fn build_remaining_chunks(chunk0_len: u64, total_size: u64, chunk_size: u64) -> ChunkPlan {
+pub fn build_remaining_chunks(chunk0_len: u64, total_size: u64, chunk_size: u64) -> ChunkPlan {
     let mut chunks = vec![(0u64, 0u64, chunk0_len)];
-    let mut seq = 1u64;
+    if chunk0_len >= total_size {
+        return chunks;
+    }
+    let remaining = total_size - chunk0_len;
+    let step = chunk_size.max(1);
+    let count = remaining.div_ceil(step);
+    let base = remaining / count;
+    let extra = remaining % count;
     let mut offset = chunk0_len;
-    while offset < total_size {
-        let len = chunk_size.min(total_size - offset);
-        chunks.push((seq, offset, len));
+    for idx in 0..count {
+        let len = base + u64::from(idx < extra);
+        chunks.push((idx + 1, offset, len));
         offset = offset.saturating_add(len);
-        seq = seq.saturating_add(1);
     }
     chunks
 }
