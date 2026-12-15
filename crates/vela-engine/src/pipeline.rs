@@ -1,21 +1,47 @@
-use std::path::Path;
-
 use tokio::sync::mpsc;
 use vela_core::error::ErrorCode;
 use vela_core::progress::MonotonicProgressTracker;
 use vela_core::state::{transition, JobEvent, JobState};
-use vela_core::types::OutputContainer;
-use vela_tools::muxer::{mux_single_pass, MuxInput, MuxRequest};
+use vela_tools::muxer::mux_single_pass;
 use vela_tools::verifier::{verify_media_fast, VerifyExpectation};
 
-use crate::download_stage::run_download_stage;
-use crate::error::EngineError;
-use crate::output_path::allocate_unique_output_path;
-use crate::pipeline_types::{map_engine_error, map_tool_error, FetchedMedia};
+use crate::direct_io::rename_with_av_retry;
+use crate::download_stage::{run_download_stage, DownloadStageOutcome};
+use crate::output_path::{allocate_unique_output_path, parse_safe_output_dir};
+pub use crate::pipeline_resume::resume_job_pipeline;
+use crate::pipeline_types::{
+    build_mux_request, estimate_media_bytes, map_engine_error, map_tool_error, FetchedMedia,
+};
 pub use crate::pipeline_types::{JobProgressEvent, PipelineContext};
+use crate::preflight::check_output_dir_disk_space;
 
 pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<JobProgressEvent>) {
     let work_dir = ctx.output_dir.join(format!(".vela_tmp_{}", ctx.job_id));
+    if let Err(err) = parse_safe_output_dir(&ctx.output_dir) {
+        fail_job(
+            &ctx,
+            JobState::Queued,
+            ErrorCode::InvalidPath,
+            err.to_string(),
+            &event_tx,
+        )
+        .await;
+        return;
+    }
+
+    let est_bytes = estimate_media_bytes(&ctx.media.plan);
+    if let Err(err) = check_output_dir_disk_space(&ctx.output_dir, est_bytes) {
+        fail_job(
+            &ctx,
+            JobState::Queued,
+            map_engine_error(&err),
+            err.to_string(),
+            &event_tx,
+        )
+        .await;
+        return;
+    }
+
     let mut state = match transition(JobState::Queued, JobEvent::BeginDownload) {
         Ok(s) => s,
         Err(e) => {
@@ -30,11 +56,31 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
             return;
         }
     };
-    persist_and_emit(&ctx, &state, 0, None, 0.0, None, None, &event_tx).await;
+    persist_and_emit(
+        &ctx,
+        &state,
+        0,
+        est_bytes,
+        ctx.initial_progress_pct,
+        None,
+        None,
+        &event_tx,
+    )
+    .await;
 
-    let fetched = match run_download_stage(&ctx, &work_dir, &event_tx).await {
-        Ok(f) => f,
-        Err(EngineError::Cancelled) => {
+    let (fetched, last_snap) = match run_download_stage(&ctx, &work_dir, &event_tx).await {
+        Ok(DownloadStageOutcome::Completed(f, snap)) => (f, snap),
+        Ok(DownloadStageOutcome::Paused(snap)) => {
+            if let Ok(paused) = transition(state, JobEvent::PauseRequested) {
+                let dl = snap.downloaded_bytes;
+                let est = snap.total_bytes_est.unwrap_or(dl).max(dl);
+                let pct = snap.percent.max(ctx.initial_progress_pct);
+                tracing::info!(job_id = %ctx.job_id, downloaded_bytes = dl, percent = pct, "job paused with checkpoint preserved");
+                persist_and_emit(&ctx, &paused, dl, Some(est), pct, None, None, &event_tx).await;
+            }
+            return;
+        }
+        Err(crate::error::EngineError::Cancelled) => {
             if let Ok(cancelled) = transition(state, JobEvent::CancelRequested) {
                 tracing::warn!(job_id = %ctx.job_id, "job cancelled by user");
                 persist_and_emit(&ctx, &cancelled, 0, None, 0.0, None, None, &event_tx).await;
@@ -59,35 +105,68 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
         }
     };
 
-    let (downloaded_bytes, expect_audio, mux_req) = build_mux_request(&ctx, &work_dir, fetched);
-    let mut tracker = MonotonicProgressTracker::new(1, usize::from(expect_audio));
-    let _ = tracker.update_download(1, usize::from(expect_audio), 0.0);
+    let expect_video = !ctx.media.container.is_audio_only();
+    let mut tracker = MonotonicProgressTracker::new(1, 1);
+    tracker.seed_initial(1, 1, last_snap.percent.max(96.0));
     let mux_snap = tracker.update_muxing(0.2);
-    persist_and_emit(
-        &ctx,
-        &state,
-        downloaded_bytes,
-        Some(downloaded_bytes),
-        mux_snap.percent,
-        None,
-        None,
-        &event_tx,
-    )
-    .await;
 
-    let final_path = match mux_single_pass(&ctx.tools.ffmpeg, &ctx.process_job, &mux_req).await {
-        Ok(p) => p,
-        Err(err) => {
-            fail_job(
+    let (downloaded_bytes, expect_audio, final_path) = match fetched {
+        FetchedMedia::AlreadyMuxed {
+            file_path,
+            total_bytes,
+        } => {
+            persist_and_emit(
                 &ctx,
-                state,
-                map_tool_error(&err),
-                err.to_string(),
+                &state,
+                total_bytes,
+                Some(total_bytes),
+                mux_snap.percent,
+                None,
+                None,
                 &event_tx,
             )
             .await;
-            let _ = tokio::fs::remove_dir_all(&work_dir).await;
-            return;
+            let ext = file_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_else(|| ctx.media.container.extension());
+            let dest =
+                allocate_unique_output_path(&ctx.output_dir, &ctx.media.sanitized_title, ext);
+            if let Err(err) = rename_with_av_retry(&file_path, &dest).await {
+                fail_job(&ctx, state, ErrorCode::IoFailed, err.to_string(), &event_tx).await;
+                let _ = tokio::fs::remove_dir_all(&work_dir).await;
+                return;
+            }
+            (total_bytes, true, dest)
+        }
+        other => {
+            let (dl_bytes, has_audio, mux_req) = build_mux_request(&ctx, &work_dir, other);
+            persist_and_emit(
+                &ctx,
+                &state,
+                dl_bytes,
+                Some(dl_bytes),
+                mux_snap.percent,
+                None,
+                None,
+                &event_tx,
+            )
+            .await;
+            match mux_single_pass(&ctx.tools.ffmpeg, &ctx.process_job, &mux_req).await {
+                Ok(p) => (dl_bytes, has_audio || !expect_video, p),
+                Err(err) => {
+                    fail_job(
+                        &ctx,
+                        state,
+                        map_tool_error(&err),
+                        err.to_string(),
+                        &event_tx,
+                    )
+                    .await;
+                    let _ = tokio::fs::remove_dir_all(&work_dir).await;
+                    return;
+                }
+            }
         }
     };
 
@@ -119,18 +198,17 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
     )
     .await;
 
-    let verify_res = verify_media_fast(
+    let verified = match verify_media_fast(
         &ctx.tools.ffprobe,
         &ctx.process_job,
         &final_path,
         VerifyExpectation {
-            expect_video: true,
+            expect_video,
             expect_audio,
         },
     )
-    .await;
-
-    let verified = match verify_res {
+    .await
+    {
         Ok(v) => v,
         Err(err) => {
             let _ = tokio::fs::remove_file(&final_path).await;
@@ -238,66 +316,4 @@ async fn fail_job(
         user_message: message.clone(),
     });
     persist_and_emit(ctx, &failed, 0, None, 0.0, None, Some(message), event_tx).await;
-}
-
-fn build_mux_request(
-    ctx: &PipelineContext,
-    work_dir: &Path,
-    fetched: FetchedMedia,
-) -> (u64, bool, MuxRequest) {
-    let ext = match ctx.media.container {
-        OutputContainer::Mp4 => "mp4",
-        OutputContainer::Mkv => "mkv",
-    };
-    let output_path = allocate_unique_output_path(&ctx.output_dir, &ctx.media.sanitized_title, ext);
-
-    match fetched {
-        FetchedMedia::Segments {
-            video_init,
-            video_files,
-            audio_init,
-            audio_files,
-            total_bytes,
-        } => {
-            let has_audio = !audio_files.is_empty();
-            let audio = has_audio.then_some(MuxInput::SegmentFiles {
-                init_file: audio_init,
-                segments: audio_files,
-            });
-            (
-                total_bytes,
-                has_audio,
-                MuxRequest {
-                    video: MuxInput::SegmentFiles {
-                        init_file: video_init,
-                        segments: video_files,
-                    },
-                    audio,
-                    subtitles: Vec::new(),
-                    output_path,
-                    work_dir: work_dir.join("mux"),
-                    container: ctx.media.container,
-                },
-            )
-        }
-        FetchedMedia::Files {
-            video_file,
-            audio_file,
-            total_bytes,
-        } => {
-            let has_audio = audio_file.is_some();
-            (
-                total_bytes,
-                has_audio,
-                MuxRequest {
-                    video: MuxInput::SingleFile(video_file),
-                    audio: audio_file.map(MuxInput::SingleFile),
-                    subtitles: Vec::new(),
-                    output_path,
-                    work_dir: work_dir.join("mux"),
-                    container: ctx.media.container,
-                },
-            )
-        }
-    }
 }

@@ -28,6 +28,7 @@ fn fmt(
     RawFormat {
         format_id: id.to_string(),
         url: Some(url.to_string()),
+        manifest_url: None,
         protocol: Some(protocol.to_string()),
         ext: Some(ext.to_string()),
         vcodec: Some(vcodec.to_string()),
@@ -46,6 +47,7 @@ fn fmt(
 fn selects_highest_h264_plus_aac_direct_streams_for_mp4_universal() {
     let raw = RawMediaInfo {
         title: Some("CON: Sample Video?".to_string()),
+        webpage_url: None,
         duration: Some(125.5),
         thumbnail: Some("https://i.ytimg.com/vi/abc/hqdefault.jpg".to_string()),
         url: None,
@@ -130,6 +132,7 @@ fn selects_highest_h264_plus_aac_direct_streams_for_mp4_universal() {
 fn selects_separate_hls_streams_and_falls_back_to_mkv_for_vp9_opus() {
     let raw_hls = RawMediaInfo {
         title: Some("HLS Separate".to_string()),
+        webpage_url: None,
         duration: Some(60.0),
         thumbnail: None,
         url: None,
@@ -176,6 +179,7 @@ fn selects_separate_hls_streams_and_falls_back_to_mkv_for_vp9_opus() {
 
     let raw_vp9 = RawMediaInfo {
         title: Some("VP9 Opus".to_string()),
+        webpage_url: None,
         duration: None,
         thumbnail: None,
         url: None,
@@ -217,6 +221,7 @@ fn selects_separate_hls_streams_and_falls_back_to_mkv_for_vp9_opus() {
 fn rejects_drm_and_unsafe_urls_and_scopes_sensitive_headers() {
     let drm = RawMediaInfo {
         title: Some("Protected".to_string()),
+        webpage_url: None,
         duration: None,
         thumbnail: None,
         url: None,
@@ -237,6 +242,7 @@ fn rejects_drm_and_unsafe_urls_and_scopes_sensitive_headers() {
 
     let unsafe_url = RawMediaInfo {
         title: Some("Evil".to_string()),
+        webpage_url: None,
         duration: None,
         thumbnail: None,
         url: Some("file:///C:/Windows/win.ini".to_string()),

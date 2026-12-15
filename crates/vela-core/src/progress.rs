@@ -121,6 +121,11 @@ impl MonotonicProgressTracker {
         self.speed_window.reset();
     }
 
+    pub fn seed_initial(&mut self, video_done: usize, audio_done: usize, min_pct: f64) {
+        let computed = self.compute_download_pct(video_done, audio_done);
+        self.lock_percent(computed.max(min_pct));
+    }
+
     pub fn record_bytes(&mut self, bytes_delta: u64, elapsed: Duration) {
         let _ = self.speed_window.record(elapsed, bytes_delta);
     }

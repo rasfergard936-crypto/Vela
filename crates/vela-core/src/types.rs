@@ -22,6 +22,19 @@ impl FormatProfile {
             Self::AudioM4a => "audio_m4a",
         }
     }
+
+    pub fn is_audio_only(self) -> bool {
+        matches!(self, Self::AudioMp3 | Self::AudioM4a)
+    }
+
+    pub fn target_container(self) -> OutputContainer {
+        match self {
+            Self::Mp4Universal => OutputContainer::Mp4,
+            Self::MkvOriginal => OutputContainer::Mkv,
+            Self::AudioMp3 => OutputContainer::Mp3,
+            Self::AudioM4a => OutputContainer::M4a,
+        }
+    }
 }
 
 impl FromStr for FormatProfile {
@@ -114,6 +127,8 @@ impl FromStr for SegmentState {
 pub enum OutputContainer {
     Mp4,
     Mkv,
+    Mp3,
+    M4a,
 }
 
 impl OutputContainer {
@@ -121,6 +136,60 @@ impl OutputContainer {
         match self {
             Self::Mp4 => "mp4",
             Self::Mkv => "mkv",
+            Self::Mp3 => "mp3",
+            Self::M4a => "m4a",
         }
+    }
+
+    pub fn is_audio_only(&self) -> bool {
+        matches!(self, Self::Mp3 | Self::M4a)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SpeedProfile {
+    #[default]
+    Smart,
+    Fast,
+    Gentle,
+}
+
+impl SpeedProfile {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Smart => "smart",
+            Self::Fast => "fast",
+            Self::Gentle => "gentle",
+        }
+    }
+}
+
+impl FromStr for SpeedProfile {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "smart" => Ok(Self::Smart),
+            "fast" => Ok(Self::Fast),
+            "gentle" => Ok(Self::Gentle),
+            other => Err(CoreError::InvalidStateData(format!(
+                "unknown speed profile: {other}"
+            ))),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct TransferOptions {
+    pub speed_profile: SpeedProfile,
+    pub max_bandwidth_mbps: Option<u32>,
+}
+
+impl TransferOptions {
+    pub fn max_bandwidth_bps(&self) -> Option<u64> {
+        self.max_bandwidth_mbps
+            .filter(|&mbps| mbps > 0)
+            .map(|mbps| u64::from(mbps) * 1_048_576)
     }
 }

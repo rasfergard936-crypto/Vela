@@ -1,34 +1,45 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import type { UnlistenFn } from '@tauri-apps/api/event';
+  import TransferControls from './lib/TransferControls.svelte';
   import {
     cancelDownload,
     ensureToolsInstalled,
     getToolStatus,
+    getTransferSettings,
     listRecentJobs,
     onJobProgress,
     onToolInstallProgress,
+    pauseDownload,
     resolveUrl,
+    resumeDownload,
     showInFolder,
-    startDownload
+    startDownload,
+    updateTransferSettings
   } from './lib/ipc';
   import {
     formatBytes,
     formatBytesProgress,
     formatDuration,
+    formatProfileLabel,
     formatSpeed,
     isActiveState,
     stateLabel
   } from './lib/format';
   import type {
+    FormatProfile,
     JobProgressEvent,
     JobSummaryDto,
     ResolvedMediaDto,
+    SpeedProfile,
     ToolInstallProgressDto,
     ToolStatusDto
   } from './lib/types';
 
   let urlInput = $state('');
+  let formatProfile = $state<FormatProfile>('mp4_universal');
+  let speedProfile = $state<SpeedProfile>('smart');
+  let maxBandwidthMbps = $state<number | null>(null);
   let resolving = $state(false);
   let installingTools = $state(false);
   let errorMsg = $state<string | null>(null);
@@ -56,7 +67,10 @@
       toolInstallNote = ev;
     });
     try {
-      toolStatus = await getToolStatus();
+      const [tools, settings] = await Promise.all([getToolStatus(), getTransferSettings()]);
+      toolStatus = tools;
+      speedProfile = settings.speed_profile;
+      maxBandwidthMbps = settings.max_bandwidth_mbps;
     } catch (err) {
       errorMsg = String(err);
     }
@@ -73,6 +87,21 @@
       recentJobs = await listRecentJobs();
     } catch {
       // ignore initial read failure
+    }
+  }
+
+  async function handleSettingsChange(speed: SpeedProfile, maxMbps: number | null) {
+    speedProfile = speed;
+    maxBandwidthMbps = maxMbps;
+    try {
+      const saved = await updateTransferSettings({
+        speed_profile: speed,
+        max_bandwidth_mbps: maxMbps
+      });
+      speedProfile = saved.speed_profile;
+      maxBandwidthMbps = saved.max_bandwidth_mbps;
+    } catch (err) {
+      errorMsg = String(err);
     }
   }
 
@@ -96,7 +125,7 @@
     errorMsg = null;
     resolved = null;
     try {
-      resolved = await resolveUrl(target);
+      resolved = await resolveUrl(target, formatProfile);
     } catch (err) {
       errorMsg = String(err);
     } finally {
@@ -133,10 +162,28 @@
     }
   }
 
-  async function handleCancel() {
-    if (!activeJob) return;
+  async function handlePause(jobId: string) {
+    errorMsg = null;
     try {
-      await cancelDownload(activeJob.job_id);
+      await pauseDownload(jobId);
+    } catch (err) {
+      errorMsg = String(err);
+    }
+  }
+
+  async function handleResume(jobId: string) {
+    errorMsg = null;
+    try {
+      await resumeDownload(jobId);
+    } catch (err) {
+      errorMsg = String(err);
+    }
+  }
+
+  async function handleCancel(jobId: string) {
+    try {
+      await cancelDownload(jobId);
+      void refreshJobs();
     } catch (err) {
       errorMsg = String(err);
     }
@@ -157,7 +204,7 @@
     <div class="brand">
       <span class="dot"></span>
       <h1>Vela</h1>
-      <span class="subtitle">Faz 1.5</span>
+      <span class="subtitle">Faz 2</span>
     </div>
 
     <div class="tool-badge">
@@ -174,7 +221,7 @@
   <form class="omnibar" onsubmit={handleResolve}>
     <input
       type="url"
-      placeholder="Video veya .m3u8 / .mp4 URL'si yapıştırın..."
+      placeholder="Video veya .m3u8 / .mpd / .mp4 URL'si yapıştırın..."
       bind:value={urlInput}
       disabled={resolving}
     />
@@ -182,6 +229,14 @@
       {resolving ? 'Çözümleniyor...' : 'Çözümle'}
     </button>
   </form>
+
+  <TransferControls
+    {formatProfile}
+    {speedProfile}
+    {maxBandwidthMbps}
+    onFormatChange={(p) => (formatProfile = p)}
+    onSettingsChange={handleSettingsChange}
+  />
 
   {#if errorMsg}
     <section class="banner error">{errorMsg}</section>
@@ -192,7 +247,7 @@
       <div class="meta">
         <h2>{resolved.title}</h2>
         <p class="muted tabular">
-          {resolved.summary} · Süre: {formatDuration(resolved.duration_secs)}
+          {resolved.summary} · {formatProfileLabel(resolved.format_profile)} · Süre: {formatDuration(resolved.duration_secs)}
         </p>
         <p class="path">Kayıt: <code>{resolved.default_output_dir}</code></p>
       </div>
@@ -221,7 +276,7 @@
 
       <div class="row-bottom">
         <span class="muted tabular">
-          {#if activeJob.engine_kind === 'native_hls' && (activeJob.video_total > 0 || activeJob.audio_total > 0)}
+          {#if (activeJob.engine_kind === 'native_hls' || activeJob.engine_kind === 'native_dash') && (activeJob.video_total > 0 || activeJob.audio_total > 0)}
             Video: {activeJob.video_done}/{activeJob.video_total}
             {#if activeJob.audio_total > 0}
               · Ses: {activeJob.audio_done}/{activeJob.audio_total}
@@ -234,8 +289,14 @@
           {/if}
         </span>
         <div class="actions">
-          {#if isActiveState(activeJob.state)}
-            <button class="btn ghost" onclick={handleCancel}>İptal</button>
+          {#if activeJob.state === 'downloading' || activeJob.state === 'rate_limited'}
+            <button class="btn ghost" onclick={() => handlePause(activeJob!.job_id)}>Duraklat</button>
+            <button class="btn ghost" onclick={() => handleCancel(activeJob!.job_id)}>İptal</button>
+          {:else if isActiveState(activeJob.state)}
+            <button class="btn ghost" onclick={() => handleCancel(activeJob!.job_id)}>İptal</button>
+          {:else if activeJob.state === 'paused'}
+            <button class="btn primary" onclick={() => handleResume(activeJob!.job_id)}>Devam Et</button>
+            <button class="btn ghost" onclick={() => handleCancel(activeJob!.job_id)}>İptal</button>
           {:else if activeJob.state === 'completed' && activeJob.output_path}
             <button class="btn primary" onclick={() => handleShowFolder(activeJob?.output_path ?? null)}>
               Klasörde Göster
@@ -259,17 +320,22 @@
             <div class="recent-info">
               <span class="recent-title">{job.title}</span>
               <span class="muted tabular">
-                {stateLabel(job.state)} · %{job.progress_pct.toFixed(0)} · {formatBytes(job.downloaded_bytes)}
+                {stateLabel(job.state)} · {formatProfileLabel(job.format_profile)} · %{job.progress_pct.toFixed(0)} · {formatBytes(job.downloaded_bytes)}
               </span>
               {#if job.state === 'failed' && job.error_message}
                 <span class="err-inline">{job.error_message}</span>
               {/if}
             </div>
-            {#if job.state === 'completed' && job.output_path}
-              <button class="btn ghost small" onclick={() => handleShowFolder(job.output_path)}>
-                Klasörde Göster
-              </button>
-            {/if}
+            <div class="actions">
+              {#if job.state === 'paused'}
+                <button class="btn primary small" onclick={() => handleResume(job.id)}>Devam Et</button>
+                <button class="btn ghost small" onclick={() => handleCancel(job.id)}>İptal</button>
+              {:else if job.state === 'completed' && job.output_path}
+                <button class="btn ghost small" onclick={() => handleShowFolder(job.output_path)}>
+                  Klasörde Göster
+                </button>
+              {/if}
+            </div>
           </div>
         {/each}
       </div>

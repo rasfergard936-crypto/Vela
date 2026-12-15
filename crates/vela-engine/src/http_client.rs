@@ -3,9 +3,11 @@ use std::time::Duration;
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RANGE};
 use reqwest::{Certificate, Client, Response};
+use tokio::sync::watch;
 use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 
 use crate::error::EngineError;
+use crate::rate_control::{check_stop, StopSignal};
 
 #[derive(Debug, Clone)]
 pub struct HttpClientConfig {
@@ -49,6 +51,17 @@ pub async fn get_with_scoped_redirects(
     scoped_headers: Option<&ScopedHeaders>,
     byte_range: Option<(u64, u64)>,
 ) -> Result<Response, EngineError> {
+    let (resp, _final_url) =
+        get_with_scoped_redirects_resolved(client, url, scoped_headers, byte_range).await?;
+    Ok(resp)
+}
+
+pub async fn get_with_scoped_redirects_resolved(
+    client: &Client,
+    url: &SafeHttpUrl,
+    scoped_headers: Option<&ScopedHeaders>,
+    byte_range: Option<(u64, u64)>,
+) -> Result<(Response, SafeHttpUrl), EngineError> {
     const MAX_REDIRECTS: usize = 5;
     let mut current = url.clone();
 
@@ -56,8 +69,10 @@ pub async fn get_with_scoped_redirects(
         let mut req = client.get(current.as_str());
 
         if let Some((start, length)) = byte_range {
-            let end = start.saturating_add(length).saturating_sub(1);
-            req = req.header(RANGE, format!("bytes={start}-{end}"));
+            if length > 0 {
+                let end = start.saturating_add(length).saturating_sub(1);
+                req = req.header(RANGE, format!("bytes={start}-{end}"));
+            }
         }
 
         if let Some(scoped) = scoped_headers {
@@ -80,7 +95,7 @@ pub async fn get_with_scoped_redirects(
                 continue;
             }
         }
-        return Ok(resp);
+        return Ok((resp, current));
     }
 
     Err(EngineError::StreamAborted(format!(
@@ -92,4 +107,44 @@ pub fn parse_retry_after(headers: &HeaderMap, max_secs: u64) -> Option<Duration>
     let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
     let secs = raw.trim().parse::<u64>().ok()?;
     Some(Duration::from_secs(secs.clamp(1, max_secs.max(1))))
+}
+
+pub(crate) async fn fetch_manifest_bytes_with_retry(
+    client: &Client,
+    url: &SafeHttpUrl,
+    scoped: Option<&ScopedHeaders>,
+    max_retry_after_secs: u64,
+    stop_rx: Option<&watch::Receiver<StopSignal>>,
+) -> Result<Vec<u8>, EngineError> {
+    const MAX_ATTEMPTS: u32 = 5;
+    for attempt in 0..MAX_ATTEMPTS {
+        if let Some(rx) = stop_rx {
+            check_stop(rx)?;
+        }
+        let resp = get_with_scoped_redirects(client, url, scoped, None).await?;
+        let status = resp.status();
+        if status.as_u16() == 429 || status.as_u16() == 503 || status.is_server_error() {
+            if attempt + 1 < MAX_ATTEMPTS {
+                let delay = parse_retry_after(resp.headers(), max_retry_after_secs)
+                    .unwrap_or_else(|| Duration::from_secs(u64::from(attempt + 1)));
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            if status.as_u16() == 429 || status.as_u16() == 503 {
+                return Err(EngineError::RateLimitExhausted {
+                    url: url.to_string(),
+                });
+            }
+        }
+        if !status.is_success() {
+            return Err(EngineError::HttpStatus {
+                status: status.as_u16(),
+                url: url.to_string(),
+            });
+        }
+        return Ok(resp.bytes().await?.to_vec());
+    }
+    Err(EngineError::RateLimitExhausted {
+        url: url.to_string(),
+    })
 }

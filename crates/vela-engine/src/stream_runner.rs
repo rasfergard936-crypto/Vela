@@ -1,6 +1,6 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -12,32 +12,21 @@ use vela_core::manifest::MediaSegment;
 use vela_core::url::ScopedHeaders;
 use vela_core::StreamKind;
 
+use crate::checkpoint::{
+    init_or_load_segment_checkpoints, log_stream_summary, CheckpointHandle, StreamCheckpointMeta,
+};
 use crate::error::EngineError;
-use crate::hls_downloader::{DownloadProgress, StreamSpec};
+use crate::rate_control::{check_stop, BandwidthLimiter, StopSignal};
 use crate::regulator::HostRegulator;
-use crate::segment_worker::{fetch_single_segment, KeyCache, SegmentOutcome, SegmentRequest};
+use crate::segment_worker::{KeyCache, SegmentOutcome};
+use crate::segmented::{DownloadProgress, StreamSpec};
+use crate::stream_helpers::{
+    collect_completed_paths, drain_ready_delayed, fetch_init_segment_if_present, fetch_with_slot,
+    PendingSegment,
+};
 use crate::stream_progress::{update_shared_progress, SharedProgress};
 
 const MAX_SEGMENT_RETRIES: u32 = 12;
-
-#[derive(Debug, Clone, Eq, PartialEq)]
-struct PendingSegment {
-    seq_index: u64,
-    attempt: u32,
-    segment_idx: usize,
-}
-
-impl Ord for PendingSegment {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.seq_index.cmp(&other.seq_index)
-    }
-}
-
-impl PartialOrd for PendingSegment {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
 
 pub(crate) struct StreamResult {
     pub kind: StreamKind,
@@ -54,17 +43,20 @@ pub(crate) struct StreamResult {
 pub(crate) struct StreamRunnerCtx {
     pub client: Client,
     pub regulator: Arc<HostRegulator>,
+    pub bandwidth_limiter: Option<Arc<BandwidthLimiter>>,
     pub key_cache: KeyCache,
-    pub scoped_headers: Option<ScopedHeaders>,
     pub max_retry_after_secs: u64,
     pub shared: Arc<Mutex<SharedProgress>>,
     pub progress_tx: watch::Sender<DownloadProgress>,
-    pub cancel: watch::Receiver<bool>,
+    pub stop_rx: watch::Receiver<StopSignal>,
+    pub mode_label: &'static str,
 }
 
 struct StreamLoopState {
     kind: StreamKind,
     output_dir: PathBuf,
+    scoped_headers: Option<ScopedHeaders>,
+    checkpoint: Option<CheckpointHandle>,
     segments: Vec<MediaSegment>,
     pending: VecDeque<PendingSegment>,
     delayed: BinaryHeap<Reverse<(Instant, u64, PendingSegment)>>,
@@ -82,29 +74,81 @@ pub(crate) async fn run_stream(
     ctx: StreamRunnerCtx,
     spec: StreamSpec,
 ) -> Result<StreamResult, EngineError> {
+    let stream_started = Instant::now();
+    check_stop(&ctx.stop_rx)?;
+
     let init_file = fetch_init_segment_if_present(&ctx, &spec).await?;
     let total = spec.manifest.segments.len();
-    let pending = spec
-        .manifest
-        .segments
-        .iter()
-        .enumerate()
-        .map(|(idx, seg)| PendingSegment {
-            seq_index: seg.seq_index,
-            attempt: 0,
-            segment_idx: idx,
-        })
-        .collect();
+    let mut completed_paths = vec![None; total];
+    let mut total_bytes = 0u64;
+
+    let pending: VecDeque<PendingSegment> = if let Some(ref ckpt) = spec.checkpoint {
+        let meta = StreamCheckpointMeta {
+            mode: ctx.mode_label.to_string(),
+            headers: spec.raw_headers.clone(),
+            init_url: spec
+                .manifest
+                .init_segment
+                .as_ref()
+                .map(|i| i.url.as_str().to_string()),
+            init_byte_range: spec
+                .manifest
+                .init_segment
+                .as_ref()
+                .and_then(|i| i.byte_range.map(|b| (b.offset, b.length))),
+            init_file_name: spec
+                .manifest
+                .init_segment
+                .as_ref()
+                .map(|_| "init.mp4".to_string()),
+            direct_output_file: None,
+            direct_total_bytes: None,
+            source_is_aac: false,
+        };
+        let sync = init_or_load_segment_checkpoints(
+            ckpt,
+            spec.kind,
+            &spec.source_url,
+            &spec.output_dir,
+            &meta,
+            &spec.manifest.segments,
+        )?;
+        for (idx, path, _bytes) in sync.done_paths {
+            completed_paths[idx] = Some(path);
+        }
+        total_bytes = sync.done_bytes;
+        sync.pending_indices
+            .into_iter()
+            .map(|idx| PendingSegment {
+                seq_index: spec.manifest.segments[idx].seq_index,
+                attempt: 0,
+                segment_idx: idx,
+            })
+            .collect()
+    } else {
+        spec.manifest
+            .segments
+            .iter()
+            .enumerate()
+            .map(|(idx, seg)| PendingSegment {
+                seq_index: seg.seq_index,
+                attempt: 0,
+                segment_idx: idx,
+            })
+            .collect()
+    };
 
     let mut st = StreamLoopState {
         kind: spec.kind,
         output_dir: spec.output_dir,
+        scoped_headers: spec.scoped_headers,
+        checkpoint: spec.checkpoint,
         segments: spec.manifest.segments,
         pending,
         delayed: BinaryHeap::new(),
         in_flight: JoinSet::new(),
-        completed_paths: vec![None; total],
-        total_bytes: 0,
+        completed_paths,
+        total_bytes,
         http2_responses: 0,
         rate_limit_hits: 0,
         transport_retries: 0,
@@ -112,33 +156,51 @@ pub(crate) async fn run_stream(
         max_gap: Duration::ZERO,
     };
 
-    let max_spawn = match st.kind {
-        StreamKind::Video => 6usize,
-        StreamKind::Audio | StreamKind::Subtitle => 3usize,
-    };
+    let max_spawn = ctx.regulator.max_concurrency(st.kind);
+    let mut stop_sub = ctx.stop_rx.clone();
 
     while !st.pending.is_empty() || !st.delayed.is_empty() || !st.in_flight.is_empty() {
-        if *ctx.cancel.borrow() {
-            return Err(EngineError::Cancelled);
-        }
-        drain_ready_delayed(&mut st);
+        check_stop(&stop_sub)?;
+        drain_ready_delayed(&mut st.pending, &mut st.delayed);
         spawn_pending_batch(&ctx, &mut st, max_spawn);
 
         if st.in_flight.is_empty() {
             if let Some(Reverse((next_ready, _, _))) = st.delayed.peek() {
-                sleep_until(tokio::time::Instant::from_std(*next_ready)).await;
+                let target = tokio::time::Instant::from_std(*next_ready);
+                tokio::select! {
+                    _ = sleep_until(target) => {}
+                    changed = stop_sub.changed() => {
+                        if changed.is_ok() {
+                            check_stop(&stop_sub)?;
+                        }
+                    }
+                }
             }
             continue;
         }
 
-        if let Some(joined) = st.in_flight.join_next().await {
-            let (item, out_path, outcome) =
-                joined.map_err(|e| EngineError::StreamAborted(e.to_string()))?;
-            handle_segment_outcome(&ctx, &mut st, item, out_path, outcome).await?;
+        tokio::select! {
+            changed = stop_sub.changed() => {
+                if changed.is_ok() {
+                    check_stop(&stop_sub)?;
+                }
+            }
+            Some(joined) = st.in_flight.join_next() => {
+                let (item, out_path, outcome) =
+                    joined.map_err(|e| EngineError::StreamAborted(e.to_string()))?;
+                handle_segment_outcome(&ctx, &mut st, item, out_path, outcome).await?;
+            }
         }
     }
 
     let files = collect_completed_paths(st.completed_paths)?;
+    log_stream_summary(
+        st.kind,
+        ctx.mode_label,
+        st.total_bytes,
+        stream_started.elapsed(),
+        st.rate_limit_hits,
+    );
     Ok(StreamResult {
         kind: st.kind,
         init_file,
@@ -151,19 +213,6 @@ pub(crate) async fn run_stream(
     })
 }
 
-fn drain_ready_delayed(st: &mut StreamLoopState) {
-    let now = Instant::now();
-    while let Some(Reverse((ready_at, _, _))) = st.delayed.peek() {
-        if *ready_at <= now {
-            if let Some(Reverse((_, _, item))) = st.delayed.pop() {
-                st.pending.push_back(item);
-            }
-        } else {
-            break;
-        }
-    }
-}
-
 fn spawn_pending_batch(ctx: &StreamRunnerCtx, st: &mut StreamLoopState, max_spawn: usize) {
     while st.in_flight.len() < max_spawn {
         let Some(item) = st.pending.pop_front() else {
@@ -173,8 +222,9 @@ fn spawn_pending_batch(ctx: &StreamRunnerCtx, st: &mut StreamLoopState, max_spaw
         let out_path = st.output_dir.join(format!("seg_{:06}.ts", item.seq_index));
         let c = ctx.clone();
         let kind = st.kind;
+        let scoped = st.scoped_headers.clone();
         st.in_flight.spawn(async move {
-            let outcome = fetch_with_slot(&c, kind, &seg, &out_path).await;
+            let outcome = fetch_with_slot(&c, kind, &seg, scoped.as_ref(), &out_path).await;
             (item, out_path, outcome)
         });
     }
@@ -198,6 +248,10 @@ async fn handle_segment_outcome(
             if http2 {
                 st.http2_responses = st.http2_responses.saturating_add(1);
             }
+            if let Some(ref ckpt) = st.checkpoint {
+                ckpt.store
+                    .mark_segment_done(&ckpt.stream_id, item.seq_index, bytes)?;
+            }
             st.completed_paths[item.segment_idx] = Some(out_path);
             update_shared_progress(ctx, st.kind, bytes, None).await;
         }
@@ -207,16 +261,15 @@ async fn handle_segment_outcome(
                 .regulator
                 .on_rate_limit(host, st.kind, retry_after, item.attempt)
                 .await;
-            tracing::warn!(
-                host = %host,
-                kind = %st.kind.as_str(),
-                seq = item.seq_index,
-                attempt = item.attempt,
-                delay_ms = delay.as_millis() as u64,
-                "segment rate limited"
-            );
             item.attempt = item.attempt.saturating_add(1);
             if item.attempt > MAX_SEGMENT_RETRIES {
+                if let Some(ref ckpt) = st.checkpoint {
+                    let _ = ckpt.store.mark_segment_failed(
+                        &ckpt.stream_id,
+                        item.seq_index,
+                        item.attempt,
+                    );
+                }
                 return Err(EngineError::RateLimitExhausted {
                     url: st.segments[item.segment_idx].url.to_string(),
                 });
@@ -233,17 +286,15 @@ async fn handle_segment_outcome(
                 ctx.regulator.on_transport_error(host, st.kind).await;
             }
             st.transport_retries = st.transport_retries.saturating_add(1);
-            tracing::warn!(
-                host = %host,
-                kind = %st.kind.as_str(),
-                seq = item.seq_index,
-                attempt = item.attempt,
-                is_transport,
-                error = %message,
-                "retrying transient segment error"
-            );
             item.attempt = item.attempt.saturating_add(1);
             if item.attempt > MAX_SEGMENT_RETRIES {
+                if let Some(ref ckpt) = st.checkpoint {
+                    let _ = ckpt.store.mark_segment_failed(
+                        &ckpt.stream_id,
+                        item.seq_index,
+                        item.attempt,
+                    );
+                }
                 return Err(EngineError::StreamAborted(format!(
                     "segment {} failed after {MAX_SEGMENT_RETRIES} retries: {message}",
                     item.seq_index
@@ -259,72 +310,4 @@ async fn handle_segment_outcome(
         SegmentOutcome::FatalError(err) => return Err(err),
     }
     Ok(())
-}
-
-fn collect_completed_paths(paths: Vec<Option<PathBuf>>) -> Result<Vec<PathBuf>, EngineError> {
-    paths
-        .into_iter()
-        .enumerate()
-        .map(|(i, opt)| {
-            opt.ok_or_else(|| {
-                EngineError::StreamAborted(format!("missing completed segment at index {i}"))
-            })
-        })
-        .collect()
-}
-
-async fn fetch_init_segment_if_present(
-    ctx: &StreamRunnerCtx,
-    spec: &StreamSpec,
-) -> Result<Option<PathBuf>, EngineError> {
-    let Some(init) = &spec.manifest.init_segment else {
-        return Ok(None);
-    };
-    let path = spec.output_dir.join("init.mp4");
-    let _guard = ctx.regulator.acquire_slot(init.url.host(), spec.kind).await;
-    match fetch_single_segment(SegmentRequest {
-        client: &ctx.client,
-        url: &init.url,
-        byte_range: init.byte_range,
-        key: None,
-        key_cache: &ctx.key_cache,
-        scoped_headers: ctx.scoped_headers.as_ref(),
-        output_path: &path,
-        max_retry_after_secs: ctx.max_retry_after_secs,
-    })
-    .await
-    {
-        SegmentOutcome::Completed { .. } => {
-            ctx.regulator.on_success(init.url.host(), spec.kind).await;
-            Ok(Some(path))
-        }
-        SegmentOutcome::FatalError(e) => Err(e),
-        SegmentOutcome::RateLimited { .. } | SegmentOutcome::TransientError { .. } => Err(
-            EngineError::StreamAborted("failed to fetch init segment".to_string()),
-        ),
-    }
-}
-
-async fn fetch_with_slot(
-    ctx: &StreamRunnerCtx,
-    kind: StreamKind,
-    seg: &MediaSegment,
-    out_path: &Path,
-) -> SegmentOutcome {
-    let _guard = ctx.regulator.acquire_slot(seg.url.host(), kind).await;
-    if *ctx.cancel.borrow() {
-        return SegmentOutcome::FatalError(EngineError::Cancelled);
-    }
-
-    fetch_single_segment(SegmentRequest {
-        client: &ctx.client,
-        url: &seg.url,
-        byte_range: seg.byte_range,
-        key: seg.key.as_ref(),
-        key_cache: &ctx.key_cache,
-        scoped_headers: ctx.scoped_headers.as_ref(),
-        output_path: out_path,
-        max_retry_after_secs: ctx.max_retry_after_secs,
-    })
-    .await
 }

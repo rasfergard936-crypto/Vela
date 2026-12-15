@@ -1,60 +1,22 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use reqwest::Client;
-use tokio::sync::{watch, Mutex};
-use tokio::task::JoinSet;
-use vela_core::manifest::{parse_hls_manifest, MediaPlaylist, ValidatedManifest};
-use vela_core::progress::MonotonicProgressTracker;
-use vela_core::state::{transition, JobEvent, JobState};
+use tokio::sync::watch;
+use vela_core::manifest::{parse_hls_manifest, ValidatedManifest};
 use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 use vela_core::StreamKind;
+use vela_store::Store;
 
+use crate::checkpoint::CheckpointHandle;
 use crate::error::EngineError;
-use crate::http_client::{build_http_client, get_with_scoped_redirects, HttpClientConfig};
-use crate::regulator::{HostRegulator, RegulatorConfig};
+use crate::http_client::{build_http_client, fetch_manifest_bytes_with_retry, HttpClientConfig};
+use crate::rate_control::{stop_from_cancel_rx, BandwidthLimiter, RegulatorConfig, StopSignal};
+use crate::regulator::HostRegulator;
 use crate::segment_worker::KeyCache;
-use crate::stream_progress::SharedProgress;
-use crate::stream_runner::{run_stream, StreamRunnerCtx};
+use crate::segmented::{run_segmented_streams, SegmentedRunOptions};
 
-#[derive(Debug, Clone)]
-pub struct StreamSpec {
-    pub kind: StreamKind,
-    pub manifest: MediaPlaylist,
-    pub output_dir: PathBuf,
-}
-
-#[derive(Debug, Clone)]
-pub struct DownloadProgress {
-    pub state_label: &'static str,
-    pub percent: f64,
-    pub smoothed_bytes_per_sec: f64,
-    pub video_done: usize,
-    pub video_total: usize,
-    pub audio_done: usize,
-    pub audio_total: usize,
-    pub downloaded_bytes: u64,
-    pub total_bytes_est: Option<u64>,
-    pub rate_limit_hits: u64,
-}
-
-impl Default for DownloadProgress {
-    fn default() -> Self {
-        Self {
-            state_label: "queued",
-            percent: 0.0,
-            smoothed_bytes_per_sec: 0.0,
-            video_done: 0,
-            video_total: 0,
-            audio_done: 0,
-            audio_total: 0,
-            downloaded_bytes: 0,
-            total_bytes_est: None,
-            rate_limit_hits: 0,
-        }
-    }
-}
+pub use crate::segmented::{DownloadProgress, DownloadReport, StreamSpec};
 
 #[derive(Debug, Clone)]
 pub struct HlsInspection {
@@ -66,24 +28,10 @@ pub struct HlsInspection {
     pub segment_count_hint: Option<usize>,
 }
 
-#[derive(Debug, Clone)]
-pub struct DownloadReport {
-    pub video_files: Vec<PathBuf>,
-    pub audio_files: Vec<PathBuf>,
-    pub video_init_file: Option<PathBuf>,
-    pub audio_init_file: Option<PathBuf>,
-    pub total_bytes: u64,
-    pub http2_responses: u64,
-    pub rate_limit_hits: u64,
-    pub transport_retries: u64,
-    pub max_inter_completion_gap_video: Duration,
-    pub max_inter_completion_gap_audio: Duration,
-    pub elapsed: Duration,
-}
-
 pub struct HlsEngine {
     client: Client,
     regulator: Arc<HostRegulator>,
+    bandwidth_limiter: Option<Arc<BandwidthLimiter>>,
     key_cache: KeyCache,
     scoped_headers: Option<ScopedHeaders>,
     max_retry_after_secs: u64,
@@ -94,11 +42,20 @@ impl HlsEngine {
         http_config: HttpClientConfig,
         regulator_config: RegulatorConfig,
     ) -> Result<Self, EngineError> {
+        Self::with_bandwidth(http_config, regulator_config, None)
+    }
+
+    pub fn with_bandwidth(
+        http_config: HttpClientConfig,
+        regulator_config: RegulatorConfig,
+        bandwidth_limiter: Option<Arc<BandwidthLimiter>>,
+    ) -> Result<Self, EngineError> {
         let client = build_http_client(&http_config)?;
         let max_retry_after_secs = regulator_config.max_retry_after.as_secs().max(1);
         Ok(Self {
             client,
             regulator: Arc::new(HostRegulator::new(regulator_config)),
+            bandwidth_limiter,
             key_cache: KeyCache::default(),
             scoped_headers: http_config.scoped_headers,
             max_retry_after_secs,
@@ -110,7 +67,9 @@ impl HlsEngine {
     }
 
     pub async fn inspect_hls_url(&self, url: &SafeHttpUrl) -> Result<HlsInspection, EngineError> {
-        let bytes = self.fetch_manifest_bytes(url).await?;
+        let bytes = self
+            .fetch_manifest_bytes(url, self.scoped_headers.as_ref())
+            .await?;
         match parse_hls_manifest(url, &bytes)? {
             ValidatedManifest::Master(master) => {
                 let best = master
@@ -154,23 +113,73 @@ impl HlsEngine {
         progress_tx: &watch::Sender<DownloadProgress>,
         cancel: watch::Receiver<bool>,
     ) -> Result<DownloadReport, EngineError> {
-        let v_bytes = self.fetch_manifest_bytes(video_url).await?;
+        let stop_rx = stop_from_cancel_rx(cancel);
+        self.download_hls_urls_controlled(
+            video_url,
+            audio_url,
+            None,
+            None,
+            Vec::new(),
+            Vec::new(),
+            output_dir,
+            progress_tx,
+            stop_rx,
+            None,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_hls_urls_controlled(
+        &self,
+        video_url: &SafeHttpUrl,
+        audio_url: Option<&SafeHttpUrl>,
+        video_headers_override: Option<ScopedHeaders>,
+        audio_headers_override: Option<ScopedHeaders>,
+        video_raw_headers: Vec<(String, String)>,
+        audio_raw_headers: Vec<(String, String)>,
+        output_dir: &Path,
+        progress_tx: &watch::Sender<DownloadProgress>,
+        stop_rx: watch::Receiver<StopSignal>,
+        store: Option<Arc<Store>>,
+        job_id: Option<String>,
+    ) -> Result<DownloadReport, EngineError> {
+        let v_scoped = video_headers_override.or_else(|| self.scoped_headers.clone());
+        let v_bytes = self
+            .fetch_manifest_bytes(video_url, v_scoped.as_ref())
+            .await?;
         match parse_hls_manifest(video_url, &v_bytes)? {
             ValidatedManifest::Master(_) if audio_url.is_none() => {
-                self.resolve_and_download_master(video_url, output_dir, progress_tx, cancel)
-                    .await
+                self.resolve_and_download_master_controlled(
+                    video_url,
+                    false,
+                    output_dir,
+                    progress_tx,
+                    stop_rx,
+                    store,
+                    job_id,
+                    video_raw_headers,
+                )
+                .await
             }
             ValidatedManifest::Master(_) => Err(EngineError::StreamAborted(
                 "unexpected master playlist when separate audio URL was provided".to_string(),
             )),
             ValidatedManifest::Media(video_media) => {
-                let mut specs = vec![StreamSpec {
-                    kind: StreamKind::Video,
-                    manifest: video_media,
-                    output_dir: output_dir.join("video"),
-                }];
+                let mut specs = vec![build_hls_spec(
+                    StreamKind::Video,
+                    video_media,
+                    output_dir.join("video"),
+                    video_url.as_str(),
+                    video_raw_headers,
+                    v_scoped,
+                    &store,
+                    &job_id,
+                )];
                 if let Some(a_url) = audio_url {
-                    let a_bytes = self.fetch_manifest_bytes(a_url).await?;
+                    let a_scoped = audio_headers_override.or_else(|| self.scoped_headers.clone());
+                    let a_bytes = self.fetch_manifest_bytes(a_url, a_scoped.as_ref()).await?;
                     let ValidatedManifest::Media(audio_media) =
                         parse_hls_manifest(a_url, &a_bytes)?
                     else {
@@ -178,13 +187,19 @@ impl HlsEngine {
                             "audio URL did not return a media playlist".to_string(),
                         ));
                     };
-                    specs.push(StreamSpec {
-                        kind: StreamKind::Audio,
-                        manifest: audio_media,
-                        output_dir: output_dir.join("audio"),
-                    });
+                    specs.push(build_hls_spec(
+                        StreamKind::Audio,
+                        audio_media,
+                        output_dir.join("audio"),
+                        a_url.as_str(),
+                        audio_raw_headers,
+                        a_scoped,
+                        &store,
+                        &job_id,
+                    ));
                 }
-                self.download_streams(specs, progress_tx, cancel).await
+                self.download_streams_controlled(specs, progress_tx, stop_rx, 0.0)
+                    .await
             }
         }
     }
@@ -196,7 +211,35 @@ impl HlsEngine {
         progress_tx: &watch::Sender<DownloadProgress>,
         cancel: watch::Receiver<bool>,
     ) -> Result<DownloadReport, EngineError> {
-        let master_bytes = self.fetch_manifest_bytes(master_url).await?;
+        let stop_rx = stop_from_cancel_rx(cancel);
+        self.resolve_and_download_master_controlled(
+            master_url,
+            false,
+            output_dir,
+            progress_tx,
+            stop_rx,
+            None,
+            None,
+            Vec::new(),
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn resolve_and_download_master_controlled(
+        &self,
+        master_url: &SafeHttpUrl,
+        prefer_mkv_highest: bool,
+        output_dir: &Path,
+        progress_tx: &watch::Sender<DownloadProgress>,
+        stop_rx: watch::Receiver<StopSignal>,
+        store: Option<Arc<Store>>,
+        job_id: Option<String>,
+        raw_headers: Vec<(String, String)>,
+    ) -> Result<DownloadReport, EngineError> {
+        let master_bytes = self
+            .fetch_manifest_bytes(master_url, self.scoped_headers.as_ref())
+            .await?;
         let ValidatedManifest::Master(master) = parse_hls_manifest(master_url, &master_bytes)?
         else {
             return Err(EngineError::StreamAborted(
@@ -207,10 +250,22 @@ impl HlsEngine {
         let best = master
             .variants
             .iter()
-            .max_by_key(|v| v.bandwidth)
+            .max_by_key(|v| {
+                let is_h264 = v
+                    .codecs
+                    .as_deref()
+                    .is_some_and(|c| c.to_ascii_lowercase().contains("avc1"));
+                (
+                    !prefer_mkv_highest && is_h264,
+                    v.resolution.map_or(0, |(_, h)| h),
+                    v.bandwidth,
+                )
+            })
             .ok_or_else(|| EngineError::StreamAborted("no variants in master".to_string()))?;
 
-        let video_bytes = self.fetch_manifest_bytes(&best.url).await?;
+        let video_bytes = self
+            .fetch_manifest_bytes(&best.url, self.scoped_headers.as_ref())
+            .await?;
         let ValidatedManifest::Media(video_media) = parse_hls_manifest(&best.url, &video_bytes)?
         else {
             return Err(EngineError::StreamAborted(
@@ -218,14 +273,21 @@ impl HlsEngine {
             ));
         };
 
-        let mut specs = vec![StreamSpec {
-            kind: StreamKind::Video,
-            manifest: video_media,
-            output_dir: output_dir.join("video"),
-        }];
+        let mut specs = vec![build_hls_spec(
+            StreamKind::Video,
+            video_media,
+            output_dir.join("video"),
+            best.url.as_str(),
+            raw_headers.clone(),
+            self.scoped_headers.clone(),
+            &store,
+            &job_id,
+        )];
 
         if let Some(audio) = &best.paired_audio {
-            let audio_bytes = self.fetch_manifest_bytes(&audio.url).await?;
+            let audio_bytes = self
+                .fetch_manifest_bytes(&audio.url, self.scoped_headers.as_ref())
+                .await?;
             let ValidatedManifest::Media(audio_media) =
                 parse_hls_manifest(&audio.url, &audio_bytes)?
             else {
@@ -233,14 +295,20 @@ impl HlsEngine {
                     "audio URL did not return a media playlist".to_string(),
                 ));
             };
-            specs.push(StreamSpec {
-                kind: StreamKind::Audio,
-                manifest: audio_media,
-                output_dir: output_dir.join("audio"),
-            });
+            specs.push(build_hls_spec(
+                StreamKind::Audio,
+                audio_media,
+                output_dir.join("audio"),
+                audio.url.as_str(),
+                raw_headers,
+                self.scoped_headers.clone(),
+                &store,
+                &job_id,
+            ));
         }
 
-        self.download_streams(specs, progress_tx, cancel).await
+        self.download_streams_controlled(specs, progress_tx, stop_rx, 0.0)
+            .await
     }
 
     pub async fn download_streams(
@@ -249,110 +317,73 @@ impl HlsEngine {
         progress_tx: &watch::Sender<DownloadProgress>,
         cancel: watch::Receiver<bool>,
     ) -> Result<DownloadReport, EngineError> {
-        let started_at = Instant::now();
-        let video_total: usize = streams
-            .iter()
-            .filter(|s| s.kind == StreamKind::Video)
-            .map(|s| s.manifest.segments.len())
-            .sum();
-        let audio_total: usize = streams
-            .iter()
-            .filter(|s| s.kind == StreamKind::Audio)
-            .map(|s| s.manifest.segments.len())
-            .sum();
-
-        let initial_state = transition(JobState::Queued, JobEvent::BeginDownload)?;
-        let total_bytes_est = compute_hls_total_bytes_est(&streams);
-        let shared = Arc::new(Mutex::new(SharedProgress {
-            tracker: MonotonicProgressTracker::new(video_total, audio_total),
-            video_done: 0,
-            audio_done: 0,
-            rate_limit_hits: 0,
-            state: initial_state,
-            started_at,
-            bytes_done: 0,
-            total_bytes_est,
-        }));
-
-        let mut set = JoinSet::new();
-        for spec in streams {
-            let ctx = StreamRunnerCtx {
-                client: self.client.clone(),
-                regulator: Arc::clone(&self.regulator),
-                key_cache: self.key_cache.clone(),
-                scoped_headers: self.scoped_headers.clone(),
-                max_retry_after_secs: self.max_retry_after_secs,
-                shared: Arc::clone(&shared),
-                progress_tx: progress_tx.clone(),
-                cancel: cancel.clone(),
-            };
-            set.spawn(async move { run_stream(ctx, spec).await });
-        }
-
-        let mut report = DownloadReport {
-            video_files: Vec::new(),
-            audio_files: Vec::new(),
-            video_init_file: None,
-            audio_init_file: None,
-            total_bytes: 0,
-            http2_responses: 0,
-            rate_limit_hits: 0,
-            transport_retries: 0,
-            max_inter_completion_gap_video: Duration::ZERO,
-            max_inter_completion_gap_audio: Duration::ZERO,
-            elapsed: Duration::ZERO,
-        };
-
-        while let Some(joined) = set.join_next().await {
-            let res = joined.map_err(|e| EngineError::StreamAborted(e.to_string()))??;
-            report.total_bytes = report.total_bytes.saturating_add(res.total_bytes);
-            report.http2_responses = report.http2_responses.saturating_add(res.http2_responses);
-            report.rate_limit_hits = report.rate_limit_hits.saturating_add(res.rate_limit_hits);
-            report.transport_retries = report
-                .transport_retries
-                .saturating_add(res.transport_retries);
-
-            match res.kind {
-                StreamKind::Video => {
-                    report.video_init_file = res.init_file;
-                    report.video_files = res.files;
-                    report.max_inter_completion_gap_video = res.max_inter_completion_gap;
-                }
-                StreamKind::Audio | StreamKind::Subtitle => {
-                    report.audio_init_file = res.init_file;
-                    report.audio_files = res.files;
-                    report.max_inter_completion_gap_audio = res.max_inter_completion_gap;
-                }
-            }
-        }
-
-        report.elapsed = started_at.elapsed();
-        Ok(report)
+        let stop_rx = stop_from_cancel_rx(cancel);
+        self.download_streams_controlled(streams, progress_tx, stop_rx, 0.0)
+            .await
     }
 
-    async fn fetch_manifest_bytes(&self, url: &SafeHttpUrl) -> Result<Vec<u8>, EngineError> {
-        let resp = get_with_scoped_redirects(&self.client, url, self.scoped_headers.as_ref(), None)
-            .await?;
-        let status = resp.status();
-        if !status.is_success() {
-            return Err(EngineError::HttpStatus {
-                status: status.as_u16(),
-                url: url.to_string(),
-            });
-        }
-        Ok(resp.bytes().await?.to_vec())
+    pub async fn download_streams_controlled(
+        &self,
+        streams: Vec<StreamSpec>,
+        progress_tx: &watch::Sender<DownloadProgress>,
+        stop_rx: watch::Receiver<StopSignal>,
+        initial_min_pct: f64,
+    ) -> Result<DownloadReport, EngineError> {
+        run_segmented_streams(
+            streams,
+            SegmentedRunOptions {
+                client: self.client.clone(),
+                regulator: Arc::clone(&self.regulator),
+                bandwidth_limiter: self.bandwidth_limiter.clone(),
+                key_cache: self.key_cache.clone(),
+                max_retry_after_secs: self.max_retry_after_secs,
+                mode_label: "hls",
+                initial_min_pct,
+                progress_tx: progress_tx.clone(),
+                stop_rx,
+            },
+        )
+        .await
+    }
+
+    async fn fetch_manifest_bytes(
+        &self,
+        url: &SafeHttpUrl,
+        scoped: Option<&ScopedHeaders>,
+    ) -> Result<Vec<u8>, EngineError> {
+        fetch_manifest_bytes_with_retry(&self.client, url, scoped, self.max_retry_after_secs, None)
+            .await
     }
 }
 
-fn compute_hls_total_bytes_est(streams: &[StreamSpec]) -> Option<u64> {
-    let mut sum = 0u64;
-    let mut has_segments = false;
-    for stream in streams {
-        for seg in &stream.manifest.segments {
-            has_segments = true;
-            let br = seg.byte_range?;
-            sum = sum.saturating_add(br.length);
-        }
+#[allow(clippy::too_many_arguments)]
+fn build_hls_spec(
+    kind: StreamKind,
+    manifest: vela_core::manifest::MediaPlaylist,
+    output_dir: PathBuf,
+    source_url: &str,
+    raw_headers: Vec<(String, String)>,
+    scoped_headers: Option<ScopedHeaders>,
+    store: &Option<Arc<Store>>,
+    job_id: &Option<String>,
+) -> StreamSpec {
+    let checkpoint = store
+        .as_ref()
+        .zip(job_id.as_ref())
+        .map(|(st, jid)| CheckpointHandle {
+            store: Arc::clone(st),
+            job_id: jid.clone(),
+            stream_id: format!("{jid}:{}", kind.as_str()),
+        });
+    StreamSpec {
+        kind,
+        manifest,
+        output_dir,
+        source_url: source_url.to_string(),
+        raw_headers,
+        scoped_headers,
+        checkpoint,
+        pre_completed_segments: 0,
+        pre_completed_bytes: 0,
     }
-    has_segments.then_some(sum)
 }

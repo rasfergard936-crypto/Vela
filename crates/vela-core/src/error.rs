@@ -20,6 +20,7 @@ pub enum ErrorCode {
     MuxFailed,
     VerifyFailed,
     IoFailed,
+    InsufficientDiskSpace,
     Cancelled,
 }
 
@@ -40,6 +41,7 @@ impl ErrorCode {
             Self::MuxFailed => "mux_failed",
             Self::VerifyFailed => "verify_failed",
             Self::IoFailed => "io_failed",
+            Self::InsufficientDiskSpace => "insufficient_disk_space",
             Self::Cancelled => "cancelled",
         }
     }
@@ -64,6 +66,7 @@ impl FromStr for ErrorCode {
             "mux_failed" => Ok(Self::MuxFailed),
             "verify_failed" => Ok(Self::VerifyFailed),
             "io_failed" => Ok(Self::IoFailed),
+            "insufficient_disk_space" => Ok(Self::InsufficientDiskSpace),
             "cancelled" => Ok(Self::Cancelled),
             other => Err(CoreError::InvalidStateData(format!(
                 "unknown error code: {other}"

@@ -4,20 +4,31 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use vela_core::media_select::{scoped_headers_from_pairs, SelectedStreamPlan};
 use vela_core::state::JobState;
+use vela_core::types::FormatProfile;
 use vela_core::StreamKind;
 
-use crate::direct_stream::{download_direct_streams, DirectStreamSpec};
+use crate::dash_downloader::DashEngine;
+use crate::direct_stream::DirectStreamSpec;
+use crate::download_dispatch::{dispatch_resumed_plan, run_direct_specs, run_ytdlp_fallback_stage};
 use crate::error::EngineError;
 use crate::hls_downloader::{DownloadProgress, HlsEngine};
 use crate::pipeline_types::{FetchedMedia, JobProgressEvent, PipelineContext};
-use crate::regulator::RegulatorConfig;
+use crate::rate_control::{BandwidthLimiter, RegulatorConfig};
+
+pub(crate) enum DownloadStageOutcome {
+    Completed(FetchedMedia, DownloadProgress),
+    Paused(DownloadProgress),
+}
 
 pub(crate) async fn run_download_stage(
     ctx: &PipelineContext,
     work_dir: &Path,
     event_tx: &mpsc::Sender<JobProgressEvent>,
-) -> Result<FetchedMedia, EngineError> {
-    let (progress_tx, mut progress_rx) = watch::channel(DownloadProgress::default());
+) -> Result<DownloadStageOutcome, EngineError> {
+    let (progress_tx, mut progress_rx) = watch::channel(DownloadProgress {
+        percent: ctx.initial_progress_pct,
+        ..DownloadProgress::default()
+    });
     let ctx_id = ctx.job_id.clone();
     let ctx_title = ctx.media.title.clone();
     let ctx_engine = ctx.media.engine_kind;
@@ -71,9 +82,15 @@ pub(crate) async fn run_download_stage(
     });
 
     let result = dispatch_plan(ctx, work_dir, &progress_tx).await;
+    let last_snap = progress_tx.borrow().clone();
     drop(progress_tx);
     let _ = monitor.await;
-    result
+
+    match result {
+        Ok(fetched) => Ok(DownloadStageOutcome::Completed(fetched, last_snap)),
+        Err(EngineError::Paused) => Ok(DownloadStageOutcome::Paused(last_snap)),
+        Err(err) => Err(err),
+    }
 }
 
 async fn dispatch_plan(
@@ -81,15 +98,34 @@ async fn dispatch_plan(
     work_dir: &Path,
     progress_tx: &watch::Sender<DownloadProgress>,
 ) -> Result<FetchedMedia, EngineError> {
+    let reg_cfg = RegulatorConfig::for_profile(ctx.transfer_options.speed_profile);
+    let bw = Arc::new(BandwidthLimiter::new(
+        ctx.transfer_options.max_bandwidth_bps(),
+    ));
+
+    if let Some(resume) = &ctx.resume_plan {
+        return dispatch_resumed_plan(ctx, work_dir, progress_tx, reg_cfg, bw, resume).await;
+    }
+
     match &ctx.media.plan {
         SelectedStreamPlan::HlsMaster { url, headers } => {
             let mut cfg = ctx.http_config.clone();
             if !headers.is_empty() {
                 cfg.scoped_headers = Some(scoped_headers_from_pairs(url, headers));
             }
-            let engine = HlsEngine::new(cfg, RegulatorConfig::default())?;
+            let engine = HlsEngine::with_bandwidth(cfg, reg_cfg, Some(bw))?;
+            let prefer_mkv = ctx.media.format_profile == FormatProfile::MkvOriginal;
             let r = engine
-                .resolve_and_download_master(url, work_dir, progress_tx, ctx.cancel_rx.clone())
+                .resolve_and_download_master_controlled(
+                    url,
+                    prefer_mkv,
+                    work_dir,
+                    progress_tx,
+                    ctx.stop_rx.clone(),
+                    Some(Arc::clone(&ctx.store)),
+                    Some(ctx.job_id.clone()),
+                    headers.clone(),
+                )
                 .await?;
             Ok(FetchedMedia::Segments {
                 video_init: r.video_init_file,
@@ -103,20 +139,91 @@ async fn dispatch_plan(
             video_url,
             audio_url,
             video_headers,
+            audio_headers,
+        } => {
+            let v_scoped = (!video_headers.is_empty())
+                .then(|| scoped_headers_from_pairs(video_url, video_headers));
+            let a_scoped = audio_url
+                .as_ref()
+                .filter(|_| !audio_headers.is_empty())
+                .map(|u| scoped_headers_from_pairs(u, audio_headers));
+            let engine = HlsEngine::with_bandwidth(ctx.http_config.clone(), reg_cfg, Some(bw))?;
+            let r = engine
+                .download_hls_urls_controlled(
+                    video_url,
+                    audio_url.as_ref(),
+                    v_scoped,
+                    a_scoped,
+                    video_headers.clone(),
+                    audio_headers.clone(),
+                    work_dir,
+                    progress_tx,
+                    ctx.stop_rx.clone(),
+                    Some(Arc::clone(&ctx.store)),
+                    Some(ctx.job_id.clone()),
+                )
+                .await?;
+            Ok(FetchedMedia::Segments {
+                video_init: r.video_init_file,
+                video_files: r.video_files,
+                audio_init: r.audio_init_file,
+                audio_files: r.audio_files,
+                total_bytes: r.total_bytes,
+            })
+        }
+        SelectedStreamPlan::AudioOnlyHls {
+            audio_url,
+            audio_headers,
             ..
         } => {
             let mut cfg = ctx.http_config.clone();
-            if !video_headers.is_empty() {
-                cfg.scoped_headers = Some(scoped_headers_from_pairs(video_url, video_headers));
+            if !audio_headers.is_empty() {
+                cfg.scoped_headers = Some(scoped_headers_from_pairs(audio_url, audio_headers));
             }
-            let engine = HlsEngine::new(cfg, RegulatorConfig::default())?;
+            let engine = HlsEngine::with_bandwidth(cfg, reg_cfg, Some(bw))?;
             let r = engine
-                .download_hls_urls(
-                    video_url,
-                    audio_url.as_ref(),
+                .download_hls_urls_controlled(
+                    audio_url,
+                    None,
+                    None,
+                    None,
+                    audio_headers.clone(),
+                    Vec::new(),
                     work_dir,
                     progress_tx,
-                    ctx.cancel_rx.clone(),
+                    ctx.stop_rx.clone(),
+                    Some(Arc::clone(&ctx.store)),
+                    Some(ctx.job_id.clone()),
+                )
+                .await?;
+            Ok(FetchedMedia::Segments {
+                video_init: None,
+                video_files: Vec::new(),
+                audio_init: r.video_init_file,
+                audio_files: r.video_files,
+                total_bytes: r.total_bytes,
+            })
+        }
+        SelectedStreamPlan::DashManifest {
+            url,
+            headers,
+            format_profile,
+        } => {
+            let mut cfg = ctx.http_config.clone();
+            if !headers.is_empty() {
+                cfg.scoped_headers = Some(scoped_headers_from_pairs(url, headers));
+            }
+            let engine = DashEngine::with_bandwidth(cfg, reg_cfg, Some(bw), headers.clone())?;
+            let (r, _copy_ok) = engine
+                .download_dash_url(
+                    url,
+                    *format_profile,
+                    work_dir,
+                    progress_tx,
+                    ctx.stop_rx.clone(),
+                    Some(Arc::clone(&ctx.store)),
+                    Some(ctx.job_id.clone()),
+                    Some(ctx.initial_progress_pct),
                 )
                 .await?;
             Ok(FetchedMedia::Segments {
@@ -153,21 +260,29 @@ async fn dispatch_plan(
                     expected_bytes: *expected_audio_bytes,
                 });
             }
-            let r = download_direct_streams(
-                &ctx.http_config,
-                specs,
-                progress_tx,
-                ctx.cancel_rx.clone(),
-            )
-            .await?;
-            let video_file = r.video_file.ok_or_else(|| {
-                EngineError::StreamAborted("missing downloaded video file".to_string())
-            })?;
-            Ok(FetchedMedia::Files {
-                video_file,
-                audio_file: r.audio_file,
-                total_bytes: r.total_bytes,
-            })
+            run_direct_specs(ctx, work_dir, progress_tx, reg_cfg, bw, specs).await
+        }
+        SelectedStreamPlan::AudioOnlyDirect {
+            audio_url,
+            audio_headers,
+            expected_audio_bytes,
+            ..
+        } => {
+            let specs = vec![DirectStreamSpec {
+                kind: StreamKind::Audio,
+                url: audio_url.clone(),
+                scoped_headers: (!audio_headers.is_empty())
+                    .then(|| scoped_headers_from_pairs(audio_url, audio_headers)),
+                output_path: work_dir.join("audio_raw.bin"),
+                expected_bytes: *expected_audio_bytes,
+            }];
+            run_direct_specs(ctx, work_dir, progress_tx, reg_cfg, bw, specs).await
+        }
+        SelectedStreamPlan::YtdlpFallback {
+            source_url,
+            format_profile,
+        } => {
+            run_ytdlp_fallback_stage(ctx, work_dir, progress_tx, source_url, *format_profile).await
         }
     }
 }

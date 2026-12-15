@@ -150,16 +150,8 @@ async fn ffmpeg_single_pass_mux_and_fast_ffprobe_verify() {
     let report = engine
         .download_streams(
             vec![
-                StreamSpec {
-                    kind: StreamKind::Video,
-                    manifest: v_media,
-                    output_dir: dl_dir.join("v"),
-                },
-                StreamSpec {
-                    kind: StreamKind::Audio,
-                    manifest: a_media,
-                    output_dir: dl_dir.join("a"),
-                },
+                StreamSpec::simple(StreamKind::Video, v_media, dl_dir.join("v")),
+                StreamSpec::simple(StreamKind::Audio, a_media, dl_dir.join("a")),
             ],
             &progress_tx,
             cancel_rx,

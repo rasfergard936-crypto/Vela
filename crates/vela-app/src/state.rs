@@ -5,7 +5,8 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{watch, Mutex};
 use vela_core::media_select::ResolvedMedia;
-use vela_core::types::EngineKind;
+use vela_core::types::{EngineKind, FormatProfile, SpeedProfile, TransferOptions};
+use vela_engine::rate_control::StopSignal;
 use vela_store::models::JobRecord;
 use vela_store::Store;
 use vela_tools::paths::{ToolPaths, ToolStatus};
@@ -40,6 +41,21 @@ pub struct ToolInstallProgressDto {
     pub done: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TransferSettingsDto {
+    pub speed_profile: SpeedProfile,
+    pub max_bandwidth_mbps: Option<u32>,
+}
+
+impl From<&TransferSettingsDto> for TransferOptions {
+    fn from(dto: &TransferSettingsDto) -> Self {
+        Self {
+            speed_profile: dto.speed_profile,
+            max_bandwidth_mbps: dto.max_bandwidth_mbps.filter(|&v| v > 0),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedMediaDto {
     pub token: String,
@@ -50,6 +66,7 @@ pub struct ResolvedMediaDto {
     pub thumbnail_url: Option<String>,
     pub summary: String,
     pub container: String,
+    pub format_profile: FormatProfile,
     pub engine_kind: EngineKind,
     pub default_output_dir: String,
 }
@@ -59,6 +76,7 @@ pub struct JobSummaryDto {
     pub id: String,
     pub title: String,
     pub source_url: String,
+    pub format_profile: FormatProfile,
     pub engine_kind: EngineKind,
     pub state: String,
     pub progress_pct: f64,
@@ -79,6 +97,7 @@ impl From<JobRecord> for JobSummaryDto {
             id: r.id,
             title: r.title,
             source_url: r.source_url,
+            format_profile: r.format_profile,
             engine_kind: r.engine_kind,
             state: r.state.label().to_string(),
             progress_pct: r.progress_pct,
@@ -103,7 +122,7 @@ pub struct AppState {
     pub process_job: Arc<ProcessJob>,
     pub default_output_dir: PathBuf,
     pub resolved_cache: Arc<Mutex<HashMap<String, ResolvedEntry>>>,
-    pub active_cancellations: Arc<Mutex<HashMap<String, watch::Sender<bool>>>>,
+    pub active_controls: Arc<Mutex<HashMap<String, watch::Sender<StopSignal>>>>,
 }
 
 impl AppState {
@@ -119,7 +138,7 @@ impl AppState {
             process_job,
             default_output_dir,
             resolved_cache: Arc::new(Mutex::new(HashMap::new())),
-            active_cancellations: Arc::new(Mutex::new(HashMap::new())),
+            active_controls: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }

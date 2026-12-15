@@ -45,4 +45,10 @@ pub enum ToolError {
 
     #[error("media verification failed: {0}")]
     VerificationFailed(String),
+
+    #[error("external tool operation paused")]
+    Paused,
+
+    #[error("external tool operation cancelled")]
+    Cancelled,
 }

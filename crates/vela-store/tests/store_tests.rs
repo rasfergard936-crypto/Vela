@@ -185,3 +185,123 @@ fn settings_and_host_limits_round_trip() {
     assert!((lim.rps_limit - 8.0).abs() < 0.001);
     assert_eq!(lim.max_concurrent, 3);
 }
+
+#[test]
+fn checkpoint_upsert_ignore_done_and_incomplete_jobs_queries() {
+    let store = Store::open_in_memory().expect("in-memory");
+
+    let mk_job = |id: &str| NewJobRecord {
+        id: id.to_string(),
+        source_url: format!("https://example.com/{id}"),
+        title: id.to_string(),
+        thumbnail_url: None,
+        output_dir: r"C:\Users\Halil\Downloads\Vela".to_string(),
+        format_profile: FormatProfile::Mp4Universal,
+        quality_target: "best".to_string(),
+        engine_kind: EngineKind::NativeHls,
+        duration_sec: None,
+    };
+
+    for id in ["j-dl", "j-paused", "j-done", "j-failed"] {
+        store.insert_job(&mk_job(id)).expect("insert");
+    }
+    store
+        .update_job_state("j-dl", &JobState::Downloading, 1000, 200, 20.0)
+        .expect("dl");
+    store
+        .update_job_state("j-paused", &JobState::Paused, 1000, 500, 50.0)
+        .expect("paused");
+    store
+        .update_job_state(
+            "j-done",
+            &JobState::Completed {
+                output_path: PathBuf::from(r"C:\Users\Halil\Downloads\Vela\done.mp4"),
+                total_bytes: 1000,
+            },
+            1000,
+            1000,
+            100.0,
+        )
+        .expect("done");
+    store
+        .update_job_state(
+            "j-failed",
+            &JobState::Failed {
+                code: ErrorCode::NetworkFailed,
+                user_message: "err".to_string(),
+            },
+            1000,
+            0,
+            0.0,
+        )
+        .expect("failed");
+
+    let incomplete: Vec<String> = store
+        .list_incomplete_jobs()
+        .expect("list incomplete")
+        .into_iter()
+        .map(|j| j.id)
+        .collect();
+    assert_eq!(incomplete, vec!["j-dl".to_string()]);
+
+    let stream = JobStreamRecord {
+        id: "j-dl:video".to_string(),
+        job_id: "j-dl".to_string(),
+        kind: StreamKind::Video,
+        stream_url: "https://example.com/v.m3u8".to_string(),
+        headers_json: "{}".to_string(),
+        total_segments: 2,
+        done_segments: 0,
+        bytes_done: 0,
+        temp_dir: r"C:\Temp\j-dl\video".to_string(),
+    };
+    store.upsert_stream(&stream).expect("upsert 1");
+    store
+        .upsert_stream(&JobStreamRecord {
+            total_segments: 3,
+            ..stream.clone()
+        })
+        .expect("upsert 2");
+
+    let seg = |idx: u64| SegmentRecord {
+        stream_id: "j-dl:video".to_string(),
+        seq_index: idx,
+        url: format!("https://example.com/{idx}.ts"),
+        byte_range: None,
+        key_uri: None,
+        iv_hex: None,
+        expected_bytes: Some(100),
+        actual_bytes: 0,
+        file_name: format!("seg_{idx:06}.ts"),
+        state: SegmentState::Pending,
+        retries: 0,
+    };
+    store
+        .insert_segments_batch_ignore(&[seg(0), seg(1)])
+        .expect("insert 1");
+    store
+        .mark_segment_done("j-dl:video", 0, 100)
+        .expect("done 0");
+    // Re-inserting with ignore must preserve seg 0 as done
+    store
+        .insert_segments_batch_ignore(&[seg(0), seg(1), seg(2)])
+        .expect("insert ignore");
+    store
+        .mark_segment_failed("j-dl:video", 1, 2)
+        .expect("fail 1");
+
+    let all = store.list_all_segments("j-dl:video").expect("all segs");
+    assert_eq!(all.len(), 3);
+    assert_eq!(all[0].state, SegmentState::Done);
+    assert_eq!(all[0].actual_bytes, 100);
+    assert_eq!(all[1].state, SegmentState::Failed);
+    assert_eq!(all[1].retries, 2);
+    assert_eq!(all[2].state, SegmentState::Pending);
+
+    store
+        .reset_segment_pending("j-dl:video", 0)
+        .expect("reset 0");
+    let after_reset = store.list_all_segments("j-dl:video").expect("after reset");
+    assert_eq!(after_reset[0].state, SegmentState::Pending);
+    assert_eq!(after_reset[0].actual_bytes, 0);
+}

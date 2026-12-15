@@ -1,11 +1,13 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
+  FormatProfile,
   JobProgressEvent,
   JobSummaryDto,
   ResolvedMediaDto,
   ToolInstallProgressDto,
-  ToolStatusDto
+  ToolStatusDto,
+  TransferSettingsDto
 } from './types';
 
 export function getToolStatus(): Promise<ToolStatusDto> {
@@ -16,12 +18,30 @@ export function ensureToolsInstalled(): Promise<ToolStatusDto> {
   return invoke<ToolStatusDto>('ensure_tools_installed');
 }
 
-export function resolveUrl(url: string): Promise<ResolvedMediaDto> {
-  return invoke<ResolvedMediaDto>('resolve_url', { url });
+export function getTransferSettings(): Promise<TransferSettingsDto> {
+  return invoke<TransferSettingsDto>('get_transfer_settings');
+}
+
+export function updateTransferSettings(
+  settings: TransferSettingsDto
+): Promise<TransferSettingsDto> {
+  return invoke<TransferSettingsDto>('update_transfer_settings', { settings });
+}
+
+export function resolveUrl(url: string, formatProfile: FormatProfile): Promise<ResolvedMediaDto> {
+  return invoke<ResolvedMediaDto>('resolve_url', { url, formatProfile });
 }
 
 export function startDownload(token: string): Promise<string> {
   return invoke<string>('start_download', { token });
+}
+
+export function pauseDownload(jobId: string): Promise<void> {
+  return invoke<void>('pause_download', { jobId });
+}
+
+export function resumeDownload(jobId: string): Promise<void> {
+  return invoke<void>('resume_download', { jobId });
 }
 
 export function cancelDownload(jobId: string): Promise<void> {

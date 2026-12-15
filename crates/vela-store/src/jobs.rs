@@ -195,6 +195,25 @@ impl Store {
         Ok(out)
     }
 
+    pub fn list_incomplete_jobs(&self) -> Result<Vec<JobRecord>, StoreError> {
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(
+            "SELECT id, source_url, title, thumbnail_url, output_dir, output_path,
+                    format_profile, quality_target, engine_kind, state,
+                    total_bytes_est, downloaded_bytes, progress_pct, duration_sec,
+                    error_code, error_message, created_at, updated_at
+             FROM jobs
+             WHERE state IN ('queued', 'resolving', 'downloading', 'rate_limited', 'muxing', 'verifying')
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_job_record)?;
+        let mut out = Vec::new();
+        for item in rows {
+            out.push(item?);
+        }
+        Ok(out)
+    }
+
     pub fn delete_job(&self, job_id: &str) -> Result<(), StoreError> {
         let conn = self.lock_conn()?;
         conn.execute("DELETE FROM jobs WHERE id = ?1", params![job_id])?;

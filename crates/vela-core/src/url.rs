@@ -134,6 +134,13 @@ impl ScopedHeaders {
     pub fn is_same_origin(&self, target: &SafeHttpUrl) -> bool {
         target.origin == self.allowed_origin
     }
+
+    pub fn all_pairs(&self) -> Vec<(String, String)> {
+        let mut out = Vec::with_capacity(self.public.len() + self.sensitive.len());
+        out.extend(self.public.iter().cloned());
+        out.extend(self.sensitive.iter().cloned());
+        out
+    }
 }
 
 fn validate_raw_reference(raw: &str) -> Result<(), CoreError> {

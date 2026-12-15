@@ -22,12 +22,13 @@ pub enum MuxInput {
 
 #[derive(Debug, Clone)]
 pub struct MuxRequest {
-    pub video: MuxInput,
+    pub video: Option<MuxInput>,
     pub audio: Option<MuxInput>,
     pub subtitles: Vec<PathBuf>,
     pub output_path: PathBuf,
     pub work_dir: PathBuf,
     pub container: OutputContainer,
+    pub audio_copy_ok: bool,
 }
 
 enum PreparedInput {
@@ -51,39 +52,32 @@ pub async fn mux_single_pass(
     }
     tokio::fs::create_dir_all(&req.work_dir).await?;
 
-    let video_in = prepare_input(&req.video, &req.work_dir, "video").await?;
+    let video_in = match &req.video {
+        Some(v) => Some(prepare_input(v, &req.work_dir, "video").await?),
+        None => None,
+    };
     let audio_in = match &req.audio {
         Some(a) => Some(prepare_input(a, &req.work_dir, "audio").await?),
         None => None,
     };
+    if video_in.is_none() && audio_in.is_none() {
+        return Err(ToolError::ProcessFailed(
+            "mux request has neither video nor audio input".to_string(),
+        ));
+    }
 
     let temp_out = temp_output_path(&req.output_path, req.container);
     let mut cmd = Command::new(ffmpeg_path);
-    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
-    append_input_args(&mut cmd, &video_in);
-    if let Some(ref a) = audio_in {
-        append_input_args(&mut cmd, a);
-    }
-    for sub in &req.subtitles {
-        cmd.arg("-i").arg(sub);
-    }
-
-    if audio_in.is_some() {
-        cmd.args(["-map", "0:v:0", "-map", "1:a:0"]);
-    } else {
-        cmd.args(["-map", "0"]);
-    }
-    let sub_offset = if audio_in.is_some() { 2 } else { 1 };
-    for idx in 0..req.subtitles.len() {
-        cmd.args(["-map", &format!("{}:0", sub_offset + idx)]);
-    }
-
-    cmd.args(["-c", "copy"]);
-    if req.container == OutputContainer::Mp4 {
-        cmd.args(["-movflags", "+faststart"]);
-    }
-    cmd.arg(&temp_out)
-        .stdin(Stdio::null())
+    build_ffmpeg_args(
+        &mut cmd,
+        video_in.as_ref(),
+        audio_in.as_ref(),
+        &req.subtitles,
+        req.container,
+        req.audio_copy_ok,
+        &temp_out,
+    )?;
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
 
@@ -177,6 +171,83 @@ async fn copy_into(dst: &mut tokio::fs::File, src_path: &Path) -> std::io::Resul
         }
         dst.write_all(&buf[..n]).await?;
     }
+    Ok(())
+}
+
+fn build_ffmpeg_args(
+    cmd: &mut Command,
+    video_in: Option<&PreparedInput>,
+    audio_in: Option<&PreparedInput>,
+    subtitles: &[PathBuf],
+    container: OutputContainer,
+    audio_copy_ok: bool,
+    temp_out: &Path,
+) -> Result<(), ToolError> {
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    let mut input_count = 0usize;
+    if let Some(v) = video_in {
+        append_input_args(cmd, v);
+        input_count += 1;
+    }
+    if let Some(a) = audio_in {
+        append_input_args(cmd, a);
+        input_count += 1;
+    }
+    for sub in subtitles {
+        cmd.arg("-i").arg(sub);
+    }
+
+    match container {
+        OutputContainer::Mp4 | OutputContainer::Mkv => {
+            match (video_in.is_some(), audio_in.is_some()) {
+                (true, true) => {
+                    cmd.args(["-map", "0:v:0", "-map", "1:a:0"]);
+                }
+                _ => {
+                    cmd.args(["-map", "0"]);
+                }
+            }
+            for idx in 0..subtitles.len() {
+                cmd.args(["-map", &format!("{}:0", input_count + idx)]);
+            }
+            cmd.args(["-c", "copy"]);
+            if container == OutputContainer::Mp4 {
+                cmd.args(["-movflags", "+faststart"]);
+            }
+        }
+        OutputContainer::M4a => {
+            let audio_idx = if video_in.is_some() && audio_in.is_some() {
+                1
+            } else {
+                0
+            };
+            cmd.args(["-map", &format!("{audio_idx}:a:0"), "-vn"]);
+            if audio_copy_ok {
+                cmd.args(["-c:a", "copy"]);
+            } else {
+                cmd.args(["-c:a", "aac", "-b:a", "192k"]);
+            }
+            cmd.args(["-movflags", "+faststart"]);
+        }
+        OutputContainer::Mp3 => {
+            let audio_idx = if video_in.is_some() && audio_in.is_some() {
+                1
+            } else {
+                0
+            };
+            cmd.args([
+                "-map",
+                &format!("{audio_idx}:a:0"),
+                "-vn",
+                "-c:a",
+                "libmp3lame",
+                "-q:a",
+                "2",
+            ]);
+        }
+    }
+
+    cmd.arg(temp_out);
     Ok(())
 }
 

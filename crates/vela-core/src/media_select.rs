@@ -1,34 +1,23 @@
 use std::collections::HashMap;
 
 use crate::error::CoreError;
+use crate::media_scoring::{pick_plan_for_profile, ParsedCandidate, ProtoFamily};
 pub use crate::media_types::{
     scoped_headers_from_pairs, RawFormat, RawMediaInfo, ResolvedMedia, SelectedStreamPlan,
 };
 use crate::path::SanitizedFilename;
-use crate::types::{EngineKind, OutputContainer};
+use crate::types::{EngineKind, FormatProfile};
 use crate::url::SafeHttpUrl;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProtoFamily {
-    Hls,
-    Direct,
-}
-
-struct ParsedCandidate {
-    url: SafeHttpUrl,
-    family: ProtoFamily,
-    has_video: bool,
-    has_audio: bool,
-    is_h264: bool,
-    is_aac: bool,
-    mp4_compat: bool,
-    height: u32,
-    tbr_x100: u64,
-    expected_bytes: Option<u64>,
-    headers: Vec<(String, String)>,
-}
-
 pub fn select_media_plan(raw: RawMediaInfo) -> Result<ResolvedMedia, CoreError> {
+    select_media_plan_for_profile(raw, FormatProfile::Mp4Universal, None)
+}
+
+pub fn select_media_plan_for_profile(
+    raw: RawMediaInfo,
+    profile: FormatProfile,
+    source_url: Option<&SafeHttpUrl>,
+) -> Result<ResolvedMedia, CoreError> {
     if raw.has_drm == Some(true) || raw._has_drm == Some(true) {
         return Err(CoreError::DrmProtected(
             "medya DRM korumalı olduğu için indirilemez".to_string(),
@@ -47,6 +36,11 @@ pub fn select_media_plan(raw: RawMediaInfo) -> Result<ResolvedMedia, CoreError> 
         .thumbnail
         .as_deref()
         .and_then(|u| SafeHttpUrl::parse(u).ok());
+    let fallback_url = source_url.cloned().or_else(|| {
+        raw.webpage_url
+            .as_deref()
+            .and_then(|u| SafeHttpUrl::parse(u).ok())
+    });
 
     let mut source_formats = if !raw.formats.is_empty() {
         raw.formats
@@ -61,6 +55,7 @@ pub fn select_media_plan(raw: RawMediaInfo) -> Result<ResolvedMedia, CoreError> 
             source_formats.push(RawFormat {
                 format_id: "default".to_string(),
                 url: Some(url),
+                manifest_url: None,
                 protocol: raw.protocol,
                 ext: raw.ext,
                 vcodec: raw.vcodec,
@@ -77,6 +72,7 @@ pub fn select_media_plan(raw: RawMediaInfo) -> Result<ResolvedMedia, CoreError> 
     }
 
     let mut seen_drm = false;
+    let mut seen_fallback_proto = false;
     let mut first_url_err: Option<CoreError> = None;
     let mut candidates = Vec::new();
     for fmt in source_formats {
@@ -85,8 +81,9 @@ pub fn select_media_plan(raw: RawMediaInfo) -> Result<ResolvedMedia, CoreError> 
             continue;
         }
         match parse_candidate(fmt, &raw.http_headers) {
-            Ok(Some(c)) => candidates.push(c),
-            Ok(None) => {}
+            Ok(CandidateParse::Native(c)) => candidates.push(*c),
+            Ok(CandidateParse::FallbackProtocol) => seen_fallback_proto = true,
+            Ok(CandidateParse::Skip) => {}
             Err(err) => {
                 if first_url_err.is_none() {
                     first_url_err = Some(err);
@@ -104,44 +101,90 @@ pub fn select_media_plan(raw: RawMediaInfo) -> Result<ResolvedMedia, CoreError> 
         if let Some(err) = first_url_err {
             return Err(err);
         }
+        if seen_fallback_proto {
+            if let Some(fb_url) = fallback_url {
+                let container = profile.target_container();
+                return Ok(ResolvedMedia {
+                    title,
+                    sanitized_title,
+                    duration_secs: raw.duration.filter(|d| d.is_finite() && *d > 0.0),
+                    thumbnail_url,
+                    summary: format!(
+                        "Yedek Motor (yt-dlp) · {}",
+                        container.extension().to_uppercase()
+                    ),
+                    engine_kind: EngineKind::YtdlpFallback,
+                    container,
+                    format_profile: profile,
+                    audio_copy_ok: false,
+                    plan: SelectedStreamPlan::YtdlpFallback {
+                        source_url: fb_url,
+                        format_profile: profile,
+                    },
+                });
+            }
+        }
         return Err(CoreError::NoPlayableFormat(
             "uygun video veya ses akışı bulunamadı".to_string(),
         ));
     }
 
-    let (engine_kind, container, summary, plan) = pick_best_plan(&candidates)?;
+    let picked = pick_plan_for_profile(&candidates, profile)?;
     Ok(ResolvedMedia {
         title,
         sanitized_title,
         duration_secs: raw.duration.filter(|d| d.is_finite() && *d > 0.0),
         thumbnail_url,
-        summary,
-        engine_kind,
-        container,
-        plan,
+        summary: picked.summary,
+        engine_kind: picked.engine_kind,
+        container: picked.container,
+        format_profile: profile,
+        audio_copy_ok: picked.audio_copy_ok,
+        plan: picked.plan,
     })
+}
+
+enum CandidateParse {
+    Native(Box<ParsedCandidate>),
+    FallbackProtocol,
+    Skip,
 }
 
 fn parse_candidate(
     fmt: RawFormat,
     parent_headers: &HashMap<String, String>,
-) -> Result<Option<ParsedCandidate>, CoreError> {
+) -> Result<CandidateParse, CoreError> {
     let ext = fmt.ext.as_deref().unwrap_or("");
     if ext.eq_ignore_ascii_case("mhtml") {
-        return Ok(None);
+        return Ok(CandidateParse::Skip);
     }
 
-    let Some(family) = classify_protocol(fmt.protocol.as_deref(), fmt.url.as_deref()) else {
-        return Ok(None);
-    };
-    let Some(raw_url) = fmt.url.as_deref() else {
-        return Ok(None);
+    let target_url = match classify_protocol(
+        fmt.protocol.as_deref(),
+        fmt.url.as_deref(),
+        fmt.manifest_url.as_deref(),
+    ) {
+        ProtoClassification::Native(ProtoFamily::Dash) => {
+            let Some(m_url) = fmt.manifest_url.as_deref() else {
+                return Ok(CandidateParse::FallbackProtocol);
+            };
+            (ProtoFamily::Dash, m_url)
+        }
+        ProtoClassification::Native(family) => {
+            let Some(raw_url) = fmt.url.as_deref() else {
+                return Ok(CandidateParse::Skip);
+            };
+            (family, raw_url)
+        }
+        ProtoClassification::Fallback => return Ok(CandidateParse::FallbackProtocol),
+        ProtoClassification::Skip => return Ok(CandidateParse::Skip),
     };
 
+    let (family, raw_url) = target_url;
     let has_video = !is_none_codec(fmt.vcodec.as_deref()) || fmt.height.is_some();
     let has_audio = !is_none_codec(fmt.acodec.as_deref());
     if !has_video && !has_audio && family == ProtoFamily::Direct {
-        return Ok(None);
+        return Ok(CandidateParse::Skip);
     }
 
     let url = SafeHttpUrl::parse(raw_url)?;
@@ -157,7 +200,7 @@ fn parse_candidate(
     let mut headers: Vec<(String, String)> = merged.into_iter().collect();
     headers.sort_by(|a, b| a.0.cmp(&b.0));
 
-    Ok(Some(ParsedCandidate {
+    Ok(CandidateParse::Native(Box::new(ParsedCandidate {
         url,
         family,
         has_video,
@@ -172,190 +215,51 @@ fn parse_candidate(
             .map_or(0, |t| (t * 100.0) as u64),
         expected_bytes: fmt.filesize.or(fmt.filesize_approx),
         headers,
-    }))
+    })))
 }
 
-fn pick_best_plan(
-    candidates: &[ParsedCandidate],
-) -> Result<(EngineKind, OutputContainer, String, SelectedStreamPlan), CoreError> {
-    if let Some((v, a)) = pick_separate_pair(candidates, true) {
-        return Ok(build_pair_plan(v, a, OutputContainer::Mp4));
-    }
-    if let Some((v, a)) = pick_separate_pair(candidates, false) {
-        let container = if v.mp4_compat && a.is_aac {
-            OutputContainer::Mp4
-        } else {
-            OutputContainer::Mkv
-        };
-        return Ok(build_pair_plan(v, a, container));
-    }
-
-    let muxed = candidates
-        .iter()
-        .filter(|c| c.has_video && c.has_audio)
-        .max_by_key(|c| {
-            (
-                c.mp4_compat,
-                c.height,
-                c.family == ProtoFamily::Hls,
-                c.tbr_x100,
-            )
-        })
-        .or_else(|| candidates.iter().max_by_key(|c| (c.height, c.tbr_x100)))
-        .ok_or_else(|| CoreError::NoPlayableFormat("uygun akış bulunamadı".to_string()))?;
-
-    let container = if muxed.mp4_compat || muxed.family == ProtoFamily::Hls {
-        OutputContainer::Mp4
-    } else {
-        OutputContainer::Mkv
-    };
-    let summary = format_summary(muxed.height, muxed.family, container, false);
-    match muxed.family {
-        ProtoFamily::Hls => Ok((
-            EngineKind::NativeHls,
-            container,
-            summary,
-            SelectedStreamPlan::HlsSeparate {
-                video_url: muxed.url.clone(),
-                audio_url: None,
-                video_headers: muxed.headers.clone(),
-                audio_headers: Vec::new(),
-            },
-        )),
-        ProtoFamily::Direct => Ok((
-            EngineKind::NativeDirect,
-            container,
-            summary,
-            SelectedStreamPlan::DirectSeparate {
-                video_url: muxed.url.clone(),
-                audio_url: None,
-                video_headers: muxed.headers.clone(),
-                audio_headers: Vec::new(),
-                expected_video_bytes: muxed.expected_bytes,
-                expected_audio_bytes: None,
-            },
-        )),
-    }
+enum ProtoClassification {
+    Native(ProtoFamily),
+    Fallback,
+    Skip,
 }
 
-fn pick_separate_pair(
-    candidates: &[ParsedCandidate],
-    h264_aac_only: bool,
-) -> Option<(&ParsedCandidate, &ParsedCandidate)> {
-    struct BestPair {
-        score: (u32, bool, u64, u64),
-        video_idx: usize,
-        audio_idx: usize,
-    }
-
-    let mut best: Option<BestPair> = None;
-    for family in [ProtoFamily::Hls, ProtoFamily::Direct] {
-        let video = candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| {
-                c.family == family && c.has_video && !c.has_audio && (!h264_aac_only || c.is_h264)
-            })
-            .max_by_key(|(_, c)| (c.height, c.tbr_x100));
-        let audio = candidates
-            .iter()
-            .enumerate()
-            .filter(|(_, c)| {
-                c.family == family && c.has_audio && !c.has_video && (!h264_aac_only || c.is_aac)
-            })
-            .max_by_key(|(_, c)| c.tbr_x100);
-        if let (Some((vi, v)), Some((ai, a))) = (video, audio) {
-            let score = (v.height, family == ProtoFamily::Hls, v.tbr_x100, a.tbr_x100);
-            if best.as_ref().is_none_or(|b| score > b.score) {
-                best = Some(BestPair {
-                    score,
-                    video_idx: vi,
-                    audio_idx: ai,
-                });
-            }
-        }
-    }
-    best.map(|b| (&candidates[b.video_idx], &candidates[b.audio_idx]))
-}
-
-fn build_pair_plan(
-    v: &ParsedCandidate,
-    a: &ParsedCandidate,
-    container: OutputContainer,
-) -> (EngineKind, OutputContainer, String, SelectedStreamPlan) {
-    let summary = format_summary(v.height, v.family, container, true);
-    match v.family {
-        ProtoFamily::Hls => (
-            EngineKind::NativeHls,
-            container,
-            summary,
-            SelectedStreamPlan::HlsSeparate {
-                video_url: v.url.clone(),
-                audio_url: Some(a.url.clone()),
-                video_headers: v.headers.clone(),
-                audio_headers: a.headers.clone(),
-            },
-        ),
-        ProtoFamily::Direct => (
-            EngineKind::NativeDirect,
-            container,
-            summary,
-            SelectedStreamPlan::DirectSeparate {
-                video_url: v.url.clone(),
-                audio_url: Some(a.url.clone()),
-                video_headers: v.headers.clone(),
-                audio_headers: a.headers.clone(),
-                expected_video_bytes: v.expected_bytes,
-                expected_audio_bytes: a.expected_bytes,
-            },
-        ),
-    }
-}
-
-fn format_summary(
-    height: u32,
-    family: ProtoFamily,
-    container: OutputContainer,
-    separate_audio: bool,
-) -> String {
-    let res = if height > 0 {
-        format!("{height}p")
-    } else {
-        "En İyi".to_string()
-    };
-    let proto = match family {
-        ProtoFamily::Hls => "HLS",
-        ProtoFamily::Direct => "HTTPS",
-    };
-    let audio_tag = if separate_audio {
-        "Video + Ses"
-    } else {
-        "Birleşik"
-    };
-    format!(
-        "{res} · {} · {proto} ({audio_tag})",
-        container.extension().to_uppercase()
-    )
-}
-
-fn classify_protocol(protocol: Option<&str>, url: Option<&str>) -> Option<ProtoFamily> {
+fn classify_protocol(
+    protocol: Option<&str>,
+    url: Option<&str>,
+    manifest_url: Option<&str>,
+) -> ProtoClassification {
     if let Some(p) = protocol {
         let lower = p.to_ascii_lowercase();
         if lower == "m3u8" || lower == "m3u8_native" {
-            return Some(ProtoFamily::Hls);
+            return ProtoClassification::Native(ProtoFamily::Hls);
         }
         if lower == "https" || lower == "http" {
-            return Some(ProtoFamily::Direct);
+            return ProtoClassification::Native(ProtoFamily::Direct);
         }
-        return None;
+        if lower == "http_dash_segments" {
+            if manifest_url.is_some_and(|m| m.to_ascii_lowercase().contains(".mpd")) {
+                return ProtoClassification::Native(ProtoFamily::Dash);
+            }
+            return ProtoClassification::Fallback;
+        }
+        if lower.is_empty() {
+            return ProtoClassification::Skip;
+        }
+        return ProtoClassification::Fallback;
     }
-    let u = url?.to_ascii_lowercase();
+
+    let Some(u) = url.map(str::to_ascii_lowercase) else {
+        return ProtoClassification::Skip;
+    };
     if u.contains(".m3u8") {
-        Some(ProtoFamily::Hls)
+        ProtoClassification::Native(ProtoFamily::Hls)
+    } else if u.contains(".mpd") {
+        ProtoClassification::Native(ProtoFamily::Dash)
     } else if u.starts_with("http://") || u.starts_with("https://") {
-        Some(ProtoFamily::Direct)
+        ProtoClassification::Native(ProtoFamily::Direct)
     } else {
-        None
+        ProtoClassification::Fallback
     }
 }
 

@@ -9,11 +9,12 @@ use tokio::sync::{mpsc, watch};
 use vela_core::media_select::{ResolvedMedia, SelectedStreamPlan};
 use vela_core::path::SanitizedFilename;
 use vela_core::state::JobState;
-use vela_core::types::{EngineKind, FormatProfile, OutputContainer};
+use vela_core::types::{EngineKind, FormatProfile, OutputContainer, TransferOptions};
 use vela_core::url::SafeHttpUrl;
 use vela_engine::http_client::HttpClientConfig;
 use vela_engine::output_path::{allocate_unique_output_path, validate_safe_output_dir};
 use vela_engine::pipeline::{execute_job_pipeline, JobProgressEvent, PipelineContext};
+use vela_engine::rate_control::StopSignal;
 use vela_engine::resolver::resolve_media_url;
 use vela_store::models::NewJobRecord;
 use vela_store::Store;
@@ -177,6 +178,8 @@ async fn headless_hls_pipeline_emits_real_bytes_muxes_verifies_and_persists() {
         summary: "320x180 · MP4 · HLS".to_string(),
         engine_kind: EngineKind::NativeHls,
         container: OutputContainer::Mp4,
+        format_profile: FormatProfile::Mp4Universal,
+        audio_copy_ok: false,
         plan: SelectedStreamPlan::HlsMaster {
             url: master_url,
             headers: Vec::new(),
@@ -184,7 +187,7 @@ async fn headless_hls_pipeline_emits_real_bytes_muxes_verifies_and_persists() {
     };
 
     let (event_tx, mut event_rx) = mpsc::channel::<JobProgressEvent>(128);
-    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (_stop_tx, stop_rx) = watch::channel(StopSignal::Running);
 
     execute_job_pipeline(
         PipelineContext {
@@ -198,7 +201,10 @@ async fn headless_hls_pipeline_emits_real_bytes_muxes_verifies_and_persists() {
                 extra_root_certs_der: vec![cdn.ca_cert_der.clone()],
                 ..HttpClientConfig::default()
             },
-            cancel_rx,
+            transfer_options: TransferOptions::default(),
+            stop_rx,
+            initial_progress_pct: 0.0,
+            resume_plan: None,
         },
         event_tx,
     )
@@ -303,6 +309,8 @@ async fn headless_direct_pipeline_emits_downloaded_and_total_bytes_est() {
         summary: "Doğrudan · MP4 · HTTPS".to_string(),
         engine_kind: EngineKind::NativeDirect,
         container: OutputContainer::Mp4,
+        format_profile: FormatProfile::Mp4Universal,
+        audio_copy_ok: false,
         plan: SelectedStreamPlan::DirectSeparate {
             video_url: direct_url,
             audio_url: None,
@@ -314,7 +322,7 @@ async fn headless_direct_pipeline_emits_downloaded_and_total_bytes_est() {
     };
 
     let (event_tx, mut event_rx) = mpsc::channel::<JobProgressEvent>(128);
-    let (_cancel_tx, cancel_rx) = watch::channel(false);
+    let (_stop_tx, stop_rx) = watch::channel(StopSignal::Running);
 
     execute_job_pipeline(
         PipelineContext {
@@ -328,7 +336,10 @@ async fn headless_direct_pipeline_emits_downloaded_and_total_bytes_est() {
                 extra_root_certs_der: vec![cdn.ca_cert_der.clone()],
                 ..HttpClientConfig::default()
             },
-            cancel_rx,
+            transfer_options: TransferOptions::default(),
+            stop_rx,
+            initial_progress_pct: 0.0,
+            resume_plan: None,
         },
         event_tx,
     )

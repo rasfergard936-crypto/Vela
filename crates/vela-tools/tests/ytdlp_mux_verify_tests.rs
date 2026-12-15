@@ -140,10 +140,10 @@ async fn single_pass_mux_and_fast_ffprobe_verify_under_one_second() {
         &paths.ffmpeg,
         &job,
         &MuxRequest {
-            video: MuxInput::SegmentFiles {
+            video: Some(MuxInput::SegmentFiles {
                 init_file: None,
                 segments: v_segs,
-            },
+            }),
             audio: Some(MuxInput::SegmentFiles {
                 init_file: None,
                 segments: a_segs,
@@ -152,6 +152,7 @@ async fn single_pass_mux_and_fast_ffprobe_verify_under_one_second() {
             output_path: final_mp4.clone(),
             work_dir: work,
             container: OutputContainer::Mp4,
+            audio_copy_ok: false,
         },
     )
     .await

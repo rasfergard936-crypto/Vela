@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod commands;
+pub mod job_runner;
 pub mod logging;
 pub mod state;
 
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use state::AppState;
+use vela_engine::recovery::recover_interrupted_jobs;
 use vela_store::Store;
 use vela_tools::paths::ToolPaths;
 use vela_tools::win_job::ProcessJob;
@@ -48,8 +50,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_tool_status,
             commands::ensure_tools_installed,
+            commands::get_transfer_settings,
+            commands::update_transfer_settings,
             commands::resolve_url,
             commands::start_download,
+            commands::pause_download,
+            commands::resume_download,
             commands::cancel_download,
             commands::show_in_folder,
             commands::list_recent_jobs,
@@ -73,6 +79,16 @@ fn build_app_state(vela_data_dir: &Path) -> Result<AppState, String> {
     let tools = ToolPaths::from_bin_dir(vela_data_dir.join("bin"));
 
     let store = Arc::new(Store::open(&db_path).map_err(|e| e.to_string())?);
+    match recover_interrupted_jobs(&store) {
+        Ok(ids) if !ids.is_empty() => {
+            tracing::info!(count = ids.len(), jobs = ?ids, "recovered interrupted jobs on startup");
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to recover interrupted jobs on startup");
+        }
+    }
+
     let process_job = Arc::new(ProcessJob::new().map_err(|e| e.to_string())?);
     let default_output_dir = default_downloads_dir();
     let _ = std::fs::create_dir_all(&default_output_dir);

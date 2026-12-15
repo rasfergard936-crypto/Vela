@@ -3,7 +3,8 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::process::Command;
-use vela_core::media_select::{select_media_plan, RawMediaInfo, ResolvedMedia};
+use vela_core::media_select::{select_media_plan_for_profile, RawMediaInfo, ResolvedMedia};
+use vela_core::types::FormatProfile;
 use vela_core::url::SafeHttpUrl;
 
 use crate::error::ToolError;
@@ -135,8 +136,16 @@ pub fn build_resolve_args(url: &SafeHttpUrl, runtimes: &[DetectedJsRuntime]) -> 
 }
 
 pub fn parse_ytdlp_json(raw_json: &[u8]) -> Result<ResolvedMedia, ToolError> {
+    parse_ytdlp_json_for_profile(raw_json, FormatProfile::Mp4Universal, None)
+}
+
+pub fn parse_ytdlp_json_for_profile(
+    raw_json: &[u8],
+    profile: FormatProfile,
+    source_url: Option<&SafeHttpUrl>,
+) -> Result<ResolvedMedia, ToolError> {
     let info: RawMediaInfo = serde_json::from_slice(raw_json)?;
-    select_media_plan(info).map_err(|e| match e {
+    select_media_plan_for_profile(info, profile, source_url).map_err(|e| match e {
         vela_core::error::CoreError::DrmProtected(msg) => ToolError::DrmProtected(msg),
         other => ToolError::Core(other),
     })
@@ -146,6 +155,15 @@ pub async fn resolve_url(
     yt_dlp_path: &std::path::Path,
     job: &ProcessJob,
     url: &SafeHttpUrl,
+) -> Result<ResolvedMedia, ToolError> {
+    resolve_url_for_profile(yt_dlp_path, job, url, FormatProfile::Mp4Universal).await
+}
+
+pub async fn resolve_url_for_profile(
+    yt_dlp_path: &std::path::Path,
+    job: &ProcessJob,
+    url: &SafeHttpUrl,
+    profile: FormatProfile,
 ) -> Result<ResolvedMedia, ToolError> {
     if !yt_dlp_path.is_file() {
         return Err(ToolError::ToolMissing(format!(
@@ -215,10 +233,10 @@ pub async fn resolve_url(
         }));
     }
 
-    parse_ytdlp_json(&output.stdout)
+    parse_ytdlp_json_for_profile(&output.stdout, profile, Some(url))
 }
 
-fn log_ytdlp_stderr(url: &SafeHttpUrl, stderr: &str) {
+pub(crate) fn log_ytdlp_stderr(url: &SafeHttpUrl, stderr: &str) {
     for raw_line in stderr.lines() {
         let line = raw_line.trim();
         if line.is_empty() {

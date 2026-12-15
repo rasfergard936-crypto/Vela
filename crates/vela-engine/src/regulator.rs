@@ -2,49 +2,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use tokio::sync::{Mutex, Notify};
+use tokio::sync::{watch, Mutex, Notify};
 use vela_core::StreamKind;
 
-#[derive(Debug, Clone)]
-pub struct RegulatorConfig {
-    pub video_initial_concurrency: usize,
-    pub video_max_concurrency: usize,
-    pub audio_initial_concurrency: usize,
-    pub audio_max_concurrency: usize,
-    pub video_initial_rps: f64,
-    pub audio_initial_rps: f64,
-    pub host_initial_rps: f64,
-    pub host_min_rps: f64,
-    pub host_max_rps: f64,
-    pub backoff_factor: f64,
-    pub climb_interval: Duration,
-    pub climb_step: f64,
-    pub max_retry_after: Duration,
-    pub consecutive_transport_error_threshold: u32,
-    pub concurrency_recovery_streak: u32,
-}
-
-impl Default for RegulatorConfig {
-    fn default() -> Self {
-        Self {
-            video_initial_concurrency: 4,
-            video_max_concurrency: 6,
-            audio_initial_concurrency: 2,
-            audio_max_concurrency: 3,
-            video_initial_rps: 16.0,
-            audio_initial_rps: 8.0,
-            host_initial_rps: 14.0,
-            host_min_rps: 1.0,
-            host_max_rps: 30.0,
-            backoff_factor: 0.70,
-            climb_interval: Duration::from_secs(15),
-            climb_step: 0.5,
-            max_retry_after: Duration::from_secs(30),
-            consecutive_transport_error_threshold: 3,
-            concurrency_recovery_streak: 8,
-        }
-    }
-}
+use crate::error::EngineError;
+pub use crate::rate_control::RegulatorConfig;
+use crate::rate_control::{check_stop, StopSignal};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HostRegulatorStats {
@@ -178,8 +141,30 @@ impl HostRegulator {
         }
     }
 
+    pub fn max_concurrency(&self, kind: StreamKind) -> usize {
+        match kind {
+            StreamKind::Video => self.config.video_max_concurrency,
+            StreamKind::Audio | StreamKind::Subtitle => self.config.audio_max_concurrency,
+        }
+    }
+
     pub async fn acquire_slot(&self, host: &str, kind: StreamKind) -> SlotGuard {
+        let (_tx, rx) = watch::channel(StopSignal::Running);
+        match self.acquire_slot_cancellable(host, kind, &rx).await {
+            Ok(guard) => guard,
+            Err(_) => unreachable!(),
+        }
+    }
+
+    pub async fn acquire_slot_cancellable(
+        &self,
+        host: &str,
+        kind: StreamKind,
+        stop_rx: &watch::Receiver<StopSignal>,
+    ) -> Result<SlotGuard, EngineError> {
+        let mut stop_sub = stop_rx.clone();
         let (guard, wait_until) = loop {
+            check_stop(&stop_sub)?;
             let now = Instant::now();
             let mut map = self.hosts.lock().await;
             let host_state = map
@@ -203,7 +188,14 @@ impl HostRegulator {
                     let n = Arc::clone(&bucket.notify);
                     let notified = n.notified();
                     drop(map);
-                    notified.await;
+                    tokio::select! {
+                        _ = notified => {}
+                        changed = stop_sub.changed() => {
+                            if changed.is_ok() {
+                                check_stop(&stop_sub)?;
+                            }
+                        }
+                    }
                     continue;
                 }
             };
@@ -234,9 +226,16 @@ impl HostRegulator {
 
         let now = Instant::now();
         if wait_until > now {
-            tokio::time::sleep_until(tokio::time::Instant::from_std(wait_until)).await;
+            tokio::select! {
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(wait_until)) => {}
+                changed = stop_sub.changed() => {
+                    if changed.is_ok() {
+                        check_stop(&stop_sub)?;
+                    }
+                }
+            }
         }
-        guard
+        Ok(guard)
     }
 
     pub async fn on_success(&self, host: &str, kind: StreamKind) {

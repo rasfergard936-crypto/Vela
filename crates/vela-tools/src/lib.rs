@@ -7,5 +7,6 @@ pub mod paths;
 pub mod verifier;
 pub mod win_job;
 pub mod ytdlp;
+pub mod ytdlp_fallback;
 
 pub use error::ToolError;

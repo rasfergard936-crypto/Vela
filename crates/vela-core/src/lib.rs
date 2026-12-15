@@ -8,6 +8,7 @@ use crate::error::CoreError;
 
 pub mod error;
 pub mod manifest;
+pub(crate) mod media_scoring;
 pub mod media_select;
 pub mod media_types;
 pub mod path;

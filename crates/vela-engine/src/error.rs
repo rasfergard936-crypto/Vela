@@ -34,6 +34,18 @@ pub enum EngineError {
     #[error("stream aborted: {0}")]
     StreamAborted(String),
 
+    #[error("insufficient disk space: {available_bytes} bytes available, {required_bytes} bytes required")]
+    InsufficientDiskSpace {
+        available_bytes: u64,
+        required_bytes: u64,
+    },
+
+    #[error(transparent)]
+    Store(#[from] vela_store::StoreError),
+
+    #[error("download paused")]
+    Paused,
+
     #[error("download cancelled")]
     Cancelled,
 }

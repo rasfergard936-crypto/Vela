@@ -262,11 +262,11 @@ async fn aes128_hls_segments_decrypt_and_verify_over_http2() {
     let (_cancel_tx, cancel_rx) = watch::channel(false);
     let report = engine
         .download_streams(
-            vec![StreamSpec {
-                kind: StreamKind::Video,
-                manifest: media,
-                output_dir: temp.path().to_path_buf(),
-            }],
+            vec![StreamSpec::simple(
+                StreamKind::Video,
+                media,
+                temp.path().to_path_buf(),
+            )],
             &progress_tx,
             cancel_rx,
         )

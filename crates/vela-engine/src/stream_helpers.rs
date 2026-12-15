@@ -1,0 +1,160 @@
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use vela_core::manifest::MediaSegment;
+use vela_core::url::ScopedHeaders;
+use vela_core::StreamKind;
+
+use crate::direct_io::cancellable_sleep;
+use crate::error::EngineError;
+use crate::rate_control::check_stop;
+use crate::segment_worker::{fetch_single_segment, SegmentOutcome, SegmentRequest};
+use crate::segmented::StreamSpec;
+use crate::stream_runner::StreamRunnerCtx;
+
+const MAX_INIT_RETRIES: u32 = 8;
+
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub(crate) struct PendingSegment {
+    pub seq_index: u64,
+    pub attempt: u32,
+    pub segment_idx: usize,
+}
+
+impl Ord for PendingSegment {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.seq_index.cmp(&other.seq_index)
+    }
+}
+
+impl PartialOrd for PendingSegment {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+pub(crate) fn drain_ready_delayed(
+    pending: &mut VecDeque<PendingSegment>,
+    delayed: &mut BinaryHeap<Reverse<(Instant, u64, PendingSegment)>>,
+) {
+    let now = Instant::now();
+    while let Some(Reverse((ready_at, _, _))) = delayed.peek() {
+        if *ready_at <= now {
+            if let Some(Reverse((_, _, item))) = delayed.pop() {
+                pending.push_back(item);
+            }
+        } else {
+            break;
+        }
+    }
+}
+
+pub(crate) fn collect_completed_paths(
+    paths: Vec<Option<PathBuf>>,
+) -> Result<Vec<PathBuf>, EngineError> {
+    paths
+        .into_iter()
+        .enumerate()
+        .map(|(i, opt)| {
+            opt.ok_or_else(|| {
+                EngineError::StreamAborted(format!("missing completed segment at index {i}"))
+            })
+        })
+        .collect()
+}
+
+pub(crate) async fn fetch_init_segment_if_present(
+    ctx: &StreamRunnerCtx,
+    spec: &StreamSpec,
+) -> Result<Option<PathBuf>, EngineError> {
+    let Some(init) = &spec.manifest.init_segment else {
+        return Ok(None);
+    };
+    let path = spec.output_dir.join("init.mp4");
+    if let Ok(md) = tokio::fs::metadata(&path).await {
+        if md.is_file() && md.len() > 0 {
+            return Ok(Some(path));
+        }
+    }
+
+    for attempt in 0..MAX_INIT_RETRIES {
+        check_stop(&ctx.stop_rx)?;
+        let _guard = ctx
+            .regulator
+            .acquire_slot_cancellable(init.url.host(), spec.kind, &ctx.stop_rx)
+            .await?;
+        match fetch_single_segment(SegmentRequest {
+            client: &ctx.client,
+            url: &init.url,
+            byte_range: init.byte_range,
+            key: None,
+            key_cache: &ctx.key_cache,
+            scoped_headers: spec.scoped_headers.as_ref(),
+            bandwidth_limiter: ctx.bandwidth_limiter.as_deref(),
+            stop_rx: &ctx.stop_rx,
+            output_path: &path,
+            max_retry_after_secs: ctx.max_retry_after_secs,
+        })
+        .await
+        {
+            SegmentOutcome::Completed { .. } => {
+                ctx.regulator.on_success(init.url.host(), spec.kind).await;
+                return Ok(Some(path));
+            }
+            SegmentOutcome::RateLimited { retry_after } => {
+                let delay = ctx
+                    .regulator
+                    .on_rate_limit(init.url.host(), spec.kind, retry_after, attempt)
+                    .await;
+                cancellable_sleep(delay, &ctx.stop_rx).await?;
+            }
+            SegmentOutcome::TransientError { is_transport, .. } => {
+                if is_transport {
+                    ctx.regulator
+                        .on_transport_error(init.url.host(), spec.kind)
+                        .await;
+                }
+                let delay = Duration::from_millis((250 * u64::from(attempt + 1)).min(4_000));
+                cancellable_sleep(delay, &ctx.stop_rx).await?;
+            }
+            SegmentOutcome::FatalError(e) => return Err(e),
+        }
+    }
+
+    Err(EngineError::StreamAborted(
+        "failed to fetch init segment after retries".to_string(),
+    ))
+}
+
+pub(crate) async fn fetch_with_slot(
+    ctx: &StreamRunnerCtx,
+    kind: StreamKind,
+    seg: &MediaSegment,
+    scoped_headers: Option<&ScopedHeaders>,
+    out_path: &Path,
+) -> SegmentOutcome {
+    let _guard = match ctx
+        .regulator
+        .acquire_slot_cancellable(seg.url.host(), kind, &ctx.stop_rx)
+        .await
+    {
+        Ok(g) => g,
+        Err(err) => return SegmentOutcome::FatalError(err),
+    };
+
+    fetch_single_segment(SegmentRequest {
+        client: &ctx.client,
+        url: &seg.url,
+        byte_range: seg.byte_range,
+        key: seg.key.as_ref(),
+        key_cache: &ctx.key_cache,
+        scoped_headers,
+        bandwidth_limiter: ctx.bandwidth_limiter.as_deref(),
+        stop_rx: &ctx.stop_rx,
+        output_path: out_path,
+        max_retry_after_secs: ctx.max_retry_after_secs,
+    })
+    .await
+}

@@ -1,3 +1,5 @@
+import type { FormatProfile } from './types';
+
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
   const units = ['B', 'KB', 'MB', 'GB'];
@@ -56,6 +58,8 @@ export function stateLabel(state: string): string {
       return 'İndiriliyor';
     case 'rate_limited':
       return 'Nefes Alıyor';
+    case 'paused':
+      return 'Duraklatıldı';
     case 'muxing':
       return 'Birleştiriliyor';
     case 'verifying':
@@ -80,4 +84,17 @@ export function isActiveState(state: string): boolean {
     state === 'muxing' ||
     state === 'verifying'
   );
+}
+
+export function formatProfileLabel(profile: FormatProfile): string {
+  switch (profile) {
+    case 'mp4_universal':
+      return 'MP4 (Evrensel)';
+    case 'mkv_original':
+      return 'MKV (Orijinal)';
+    case 'audio_m4a':
+      return 'Ses (M4A)';
+    case 'audio_mp3':
+      return 'Ses (MP3)';
+  }
 }

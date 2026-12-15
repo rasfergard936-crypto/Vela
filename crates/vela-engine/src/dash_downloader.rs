@@ -1,0 +1,183 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use reqwest::Client;
+use tokio::sync::watch;
+use vela_core::manifest::parse_dash_manifest;
+use vela_core::types::{FormatProfile, OutputContainer};
+use vela_core::url::{SafeHttpUrl, ScopedHeaders};
+use vela_core::StreamKind;
+use vela_store::Store;
+
+use crate::checkpoint::CheckpointHandle;
+use crate::error::EngineError;
+use crate::http_client::{build_http_client, fetch_manifest_bytes_with_retry, HttpClientConfig};
+use crate::rate_control::{BandwidthLimiter, RegulatorConfig, StopSignal};
+use crate::regulator::HostRegulator;
+use crate::segment_worker::KeyCache;
+use crate::segmented::{
+    run_segmented_streams, DownloadProgress, DownloadReport, SegmentedRunOptions, StreamSpec,
+};
+
+#[derive(Debug, Clone)]
+pub struct DashInspection {
+    pub duration_secs: Option<f64>,
+    pub resolution: Option<(u32, u32)>,
+    pub has_audio: bool,
+    pub audio_copy_ok: bool,
+    pub container: OutputContainer,
+}
+
+pub struct DashEngine {
+    client: Client,
+    regulator: Arc<HostRegulator>,
+    bandwidth_limiter: Option<Arc<BandwidthLimiter>>,
+    scoped_headers: Option<ScopedHeaders>,
+    raw_headers: Vec<(String, String)>,
+    max_retry_after_secs: u64,
+}
+
+impl DashEngine {
+    pub fn new(
+        http_config: HttpClientConfig,
+        regulator_config: RegulatorConfig,
+    ) -> Result<Self, EngineError> {
+        Self::with_bandwidth(http_config, regulator_config, None, Vec::new())
+    }
+
+    pub fn with_bandwidth(
+        http_config: HttpClientConfig,
+        regulator_config: RegulatorConfig,
+        bandwidth_limiter: Option<Arc<BandwidthLimiter>>,
+        raw_headers: Vec<(String, String)>,
+    ) -> Result<Self, EngineError> {
+        let client = build_http_client(&http_config)?;
+        let max_retry_after_secs = regulator_config.max_retry_after.as_secs().max(1);
+        Ok(Self {
+            client,
+            regulator: Arc::new(HostRegulator::new(regulator_config)),
+            bandwidth_limiter,
+            scoped_headers: http_config.scoped_headers,
+            raw_headers,
+            max_retry_after_secs,
+        })
+    }
+
+    pub async fn inspect_dash_url(
+        &self,
+        url: &SafeHttpUrl,
+        profile: FormatProfile,
+    ) -> Result<DashInspection, EngineError> {
+        let bytes = self.fetch_mpd_bytes(url).await?;
+        let manifest = parse_dash_manifest(url, &bytes)?;
+        let sel = manifest.select_tracks(profile)?;
+        let resolution = sel.video.as_ref().and_then(|v| v.width.zip(v.height));
+        Ok(DashInspection {
+            duration_secs: manifest.duration.map(|d| d.as_secs_f64()),
+            resolution,
+            has_audio: sel.audio.is_some(),
+            audio_copy_ok: sel.audio_copy_ok,
+            container: profile.target_container(),
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_dash_url(
+        &self,
+        url: &SafeHttpUrl,
+        profile: FormatProfile,
+        output_dir: &Path,
+        progress_tx: &watch::Sender<DownloadProgress>,
+        stop_rx: watch::Receiver<StopSignal>,
+        store: Option<Arc<Store>>,
+        job_id: Option<String>,
+        initial_min_pct: Option<f64>,
+    ) -> Result<(DownloadReport, bool), EngineError> {
+        let bytes = self.fetch_mpd_bytes(url).await?;
+        let manifest = parse_dash_manifest(url, &bytes)?;
+        let sel = manifest.select_tracks(profile)?;
+        let audio_copy_ok = sel.audio_copy_ok;
+
+        let mut specs = Vec::new();
+        if let Some(video) = sel.video {
+            specs.push(self.build_spec(
+                StreamKind::Video,
+                video.playlist,
+                output_dir.join("video"),
+                url.as_str(),
+                &store,
+                &job_id,
+            ));
+        }
+        if let Some(audio) = sel.audio {
+            specs.push(self.build_spec(
+                StreamKind::Audio,
+                audio.playlist,
+                output_dir.join("audio"),
+                url.as_str(),
+                &store,
+                &job_id,
+            ));
+        }
+
+        let report = run_segmented_streams(
+            specs,
+            SegmentedRunOptions {
+                client: self.client.clone(),
+                regulator: Arc::clone(&self.regulator),
+                bandwidth_limiter: self.bandwidth_limiter.clone(),
+                key_cache: KeyCache::default(),
+                max_retry_after_secs: self.max_retry_after_secs,
+                mode_label: "dash",
+                initial_min_pct: initial_min_pct.unwrap_or(0.0),
+                progress_tx: progress_tx.clone(),
+                stop_rx,
+            },
+        )
+        .await?;
+        Ok((report, audio_copy_ok))
+    }
+
+    fn build_spec(
+        &self,
+        kind: StreamKind,
+        playlist: vela_core::manifest::MediaPlaylist,
+        output_dir: PathBuf,
+        source_url: &str,
+        store: &Option<Arc<Store>>,
+        job_id: &Option<String>,
+    ) -> StreamSpec {
+        let checkpoint = store
+            .as_ref()
+            .zip(job_id.as_ref())
+            .map(|(st, jid)| CheckpointHandle {
+                store: Arc::clone(st),
+                job_id: jid.clone(),
+                stream_id: format!("{jid}:{}", kind.as_str()),
+            });
+        StreamSpec {
+            kind,
+            manifest: playlist,
+            output_dir,
+            source_url: source_url.to_string(),
+            raw_headers: self.raw_headers.clone(),
+            scoped_headers: self.scoped_headers.clone(),
+            checkpoint,
+            pre_completed_segments: 0,
+            pre_completed_bytes: 0,
+        }
+    }
+
+    async fn fetch_mpd_bytes(&self, url: &SafeHttpUrl) -> Result<Vec<u8>, EngineError> {
+        fetch_manifest_bytes_with_retry(
+            &self.client,
+            url,
+            self.scoped_headers.as_ref(),
+            self.max_retry_after_secs,
+            None,
+        )
+        .await
+    }
+}
+
+use std::path::PathBuf;

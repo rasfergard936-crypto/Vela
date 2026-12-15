@@ -30,6 +30,33 @@ impl Store {
         Ok(())
     }
 
+    pub fn upsert_stream(&self, stream: &JobStreamRecord) -> Result<(), StoreError> {
+        let conn = self.lock_conn()?;
+        conn.execute(
+            "INSERT INTO job_streams (
+                id, job_id, kind, stream_url, headers_json,
+                total_segments, done_segments, bytes_done, temp_dir
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+               stream_url = excluded.stream_url,
+               headers_json = excluded.headers_json,
+               total_segments = excluded.total_segments,
+               temp_dir = excluded.temp_dir",
+            params![
+                stream.id,
+                stream.job_id,
+                stream.kind.as_str(),
+                stream.stream_url,
+                stream.headers_json,
+                u64_to_i64(stream.total_segments),
+                u64_to_i64(stream.done_segments),
+                u64_to_i64(stream.bytes_done),
+                stream.temp_dir,
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn list_streams_for_job(&self, job_id: &str) -> Result<Vec<JobStreamRecord>, StoreError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
@@ -48,18 +75,39 @@ impl Store {
     }
 
     pub fn insert_segments_batch(&self, segments: &[SegmentRecord]) -> Result<(), StoreError> {
+        self.insert_segments_inner(segments, false)
+    }
+
+    pub fn insert_segments_batch_ignore(
+        &self,
+        segments: &[SegmentRecord],
+    ) -> Result<(), StoreError> {
+        self.insert_segments_inner(segments, true)
+    }
+
+    fn insert_segments_inner(
+        &self,
+        segments: &[SegmentRecord],
+        ignore_existing: bool,
+    ) -> Result<(), StoreError> {
         if segments.is_empty() {
             return Ok(());
         }
+        let sql = if ignore_existing {
+            "INSERT OR IGNORE INTO segments (
+                stream_id, seq_index, url, byte_range, key_uri, iv_hex,
+                expected_bytes, actual_bytes, file_name, state, retries
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+        } else {
+            "INSERT INTO segments (
+                stream_id, seq_index, url, byte_range, key_uri, iv_hex,
+                expected_bytes, actual_bytes, file_name, state, retries
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+        };
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction()?;
         {
-            let mut stmt = tx.prepare(
-                "INSERT INTO segments (
-                    stream_id, seq_index, url, byte_range, key_uri, iv_hex,
-                    expected_bytes, actual_bytes, file_name, state, retries
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-            )?;
+            let mut stmt = tx.prepare(sql)?;
             for seg in segments {
                 stmt.execute(params![
                     seg.stream_id,
@@ -99,26 +147,79 @@ impl Store {
                 "segment {stream_id}:{seq_index}"
             )));
         }
-        tx.execute(
-            "UPDATE job_streams
-             SET done_segments = (SELECT COUNT(*) FROM segments WHERE stream_id = ?1 AND state = 'done'),
-                 bytes_done = (SELECT COALESCE(SUM(actual_bytes), 0) FROM segments WHERE stream_id = ?1 AND state = 'done')
-             WHERE id = ?1",
-            params![stream_id],
+        refresh_stream_totals(&tx, stream_id)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn mark_segment_failed(
+        &self,
+        stream_id: &str,
+        seq_index: u64,
+        retries: u32,
+    ) -> Result<(), StoreError> {
+        let conn = self.lock_conn()?;
+        let updated = conn.execute(
+            "UPDATE segments
+             SET state = 'failed', retries = ?3
+             WHERE stream_id = ?1 AND seq_index = ?2",
+            params![stream_id, u64_to_i64(seq_index), retries as i64],
         )?;
+        if updated == 0 {
+            return Err(StoreError::NotFound(format!(
+                "segment {stream_id}:{seq_index}"
+            )));
+        }
+        Ok(())
+    }
+
+    pub fn reset_segment_pending(&self, stream_id: &str, seq_index: u64) -> Result<(), StoreError> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction()?;
+        let updated = tx.execute(
+            "UPDATE segments
+             SET state = 'pending', actual_bytes = 0
+             WHERE stream_id = ?1 AND seq_index = ?2",
+            params![stream_id, u64_to_i64(seq_index)],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::NotFound(format!(
+                "segment {stream_id}:{seq_index}"
+            )));
+        }
+        refresh_stream_totals(&tx, stream_id)?;
         tx.commit()?;
         Ok(())
     }
 
     pub fn list_pending_segments(&self, stream_id: &str) -> Result<Vec<SegmentRecord>, StoreError> {
-        let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
+        self.query_segments(stream_id, true)
+    }
+
+    pub fn list_all_segments(&self, stream_id: &str) -> Result<Vec<SegmentRecord>, StoreError> {
+        self.query_segments(stream_id, false)
+    }
+
+    fn query_segments(
+        &self,
+        stream_id: &str,
+        only_pending: bool,
+    ) -> Result<Vec<SegmentRecord>, StoreError> {
+        let sql = if only_pending {
             "SELECT stream_id, seq_index, url, byte_range, key_uri, iv_hex,
                     expected_bytes, actual_bytes, file_name, state, retries
              FROM segments
              WHERE stream_id = ?1 AND state != 'done'
-             ORDER BY seq_index ASC",
-        )?;
+             ORDER BY seq_index ASC"
+        } else {
+            "SELECT stream_id, seq_index, url, byte_range, key_uri, iv_hex,
+                    expected_bytes, actual_bytes, file_name, state, retries
+             FROM segments
+             WHERE stream_id = ?1
+             ORDER BY seq_index ASC"
+        };
+        let conn = self.lock_conn()?;
+        let mut stmt = conn.prepare(sql)?;
         let rows = stmt.query_map(params![stream_id], row_to_segment)?;
         let mut out = Vec::new();
         for item in rows {
@@ -195,6 +296,20 @@ impl Store {
         .optional()
         .map_err(StoreError::from)
     }
+}
+
+fn refresh_stream_totals(
+    tx: &rusqlite::Transaction<'_>,
+    stream_id: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE job_streams
+         SET done_segments = (SELECT COUNT(*) FROM segments WHERE stream_id = ?1 AND state = 'done'),
+             bytes_done = (SELECT COALESCE(SUM(actual_bytes), 0) FROM segments WHERE stream_id = ?1 AND state = 'done')
+         WHERE id = ?1",
+        params![stream_id],
+    )?;
+    Ok(())
 }
 
 fn row_to_stream(row: &Row<'_>) -> rusqlite::Result<JobStreamRecord> {

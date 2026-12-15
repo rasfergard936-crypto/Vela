@@ -68,8 +68,40 @@ h1 {
   outline: none;
 }
 
-.omnibar input:focus {
+.omnibar input:focus,
+.control-item select:focus {
   border-color: var(--accent);
+}
+
+.controls-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.control-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.control-item select {
+  background: var(--bg-sidebar);
+  color: var(--text-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-family: var(--font-body);
+  outline: none;
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .btn {
@@ -190,7 +222,8 @@ h1 {
   color: var(--state-process);
 }
 
-.state-chip.rate_limited {
+.state-chip.rate_limited,
+.state-chip.paused {
   color: var(--state-warning);
 }
 

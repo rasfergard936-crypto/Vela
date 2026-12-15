@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use reqwest::Client;
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 use tokio::time::sleep;
 use vela_core::manifest::{ByteRange, SegmentKey};
 use vela_core::url::{SafeHttpUrl, ScopedHeaders};
@@ -12,6 +12,7 @@ use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 use crate::crypto::decrypt_aes128_cbc;
 use crate::error::EngineError;
 use crate::http_client::{get_with_scoped_redirects, parse_retry_after};
+use crate::rate_control::{check_stop, BandwidthLimiter, StopSignal};
 
 #[derive(Debug, Clone, Default)]
 pub struct KeyCache {
@@ -66,23 +67,29 @@ pub struct SegmentRequest<'a> {
     pub key: Option<&'a SegmentKey>,
     pub key_cache: &'a KeyCache,
     pub scoped_headers: Option<&'a ScopedHeaders>,
+    pub bandwidth_limiter: Option<&'a BandwidthLimiter>,
+    pub stop_rx: &'a watch::Receiver<StopSignal>,
     pub output_path: &'a Path,
     pub max_retry_after_secs: u64,
 }
 
 pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
+    if let Err(err) = check_stop(req.stop_rx) {
+        return SegmentOutcome::FatalError(err);
+    }
+
     let range = req.byte_range.map(|br| (br.offset, br.length));
-    let resp = match get_with_scoped_redirects(req.client, req.url, req.scoped_headers, range).await
-    {
-        Ok(r) => r,
-        Err(EngineError::Http(e)) => {
-            return SegmentOutcome::TransientError {
-                message: e.to_string(),
-                is_transport: true,
-            };
-        }
-        Err(other) => return SegmentOutcome::FatalError(other),
-    };
+    let mut resp =
+        match get_with_scoped_redirects(req.client, req.url, req.scoped_headers, range).await {
+            Ok(r) => r,
+            Err(EngineError::Http(e)) => {
+                return SegmentOutcome::TransientError {
+                    message: e.to_string(),
+                    is_transport: true,
+                };
+            }
+            Err(other) => return SegmentOutcome::FatalError(other),
+        };
 
     let status = resp.status();
     if status.as_u16() == 429 || status.as_u16() == 503 {
@@ -104,15 +111,30 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
 
     let http2 = resp.version() == reqwest::Version::HTTP_2;
     let expected_len = resp.content_length();
-    let body = match resp.bytes().await {
-        Ok(b) => b,
-        Err(e) => {
-            return SegmentOutcome::TransientError {
-                message: format!("stream read interrupted: {e}"),
-                is_transport: true,
-            };
+    let mut body = Vec::with_capacity(expected_len.map_or(0, |n| n.min(4 * 1024 * 1024) as usize));
+
+    loop {
+        if let Err(err) = check_stop(req.stop_rx) {
+            return SegmentOutcome::FatalError(err);
         }
-    };
+        match resp.chunk().await {
+            Ok(Some(chunk)) => {
+                if let Some(limiter) = req.bandwidth_limiter {
+                    if let Err(err) = limiter.consume(chunk.len() as u64, req.stop_rx).await {
+                        return SegmentOutcome::FatalError(err);
+                    }
+                }
+                body.extend_from_slice(&chunk);
+            }
+            Ok(None) => break,
+            Err(e) => {
+                return SegmentOutcome::TransientError {
+                    message: format!("stream read interrupted: {e}"),
+                    is_transport: true,
+                };
+            }
+        }
+    }
 
     if let Some(expected) = expected_len {
         if body.len() as u64 != expected {
@@ -145,7 +167,7 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
             Err(e) => return SegmentOutcome::FatalError(e),
         }
     } else {
-        body.to_vec()
+        body
     };
 
     let bytes_written = payload.len() as u64;
@@ -159,7 +181,7 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
     }
 }
 
-async fn write_atomic(target: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) async fn write_atomic(target: &Path, data: &[u8]) -> std::io::Result<()> {
     if let Some(parent) = target.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
@@ -181,7 +203,7 @@ async fn write_atomic(target: &Path, data: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-fn part_path_for(target: &Path) -> PathBuf {
+pub(crate) fn part_path_for(target: &Path) -> PathBuf {
     let mut os = target.as_os_str().to_os_string();
     os.push(".part");
     PathBuf::from(os)

@@ -1,5 +1,5 @@
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::error::CoreError;
 
@@ -46,6 +46,24 @@ impl fmt::Display for SanitizedFilename {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SafeDownloadDir(PathBuf);
+
+impl SafeDownloadDir {
+    pub fn parse(path: &Path, forbidden_prefixes: &[&Path]) -> Result<Self, CoreError> {
+        validate_download_dir_rules(path, forbidden_prefixes)?;
+        Ok(Self(path.to_path_buf()))
+    }
+
+    pub fn as_path(&self) -> &Path {
+        &self.0
+    }
+
+    pub fn into_path_buf(self) -> PathBuf {
+        self.0
+    }
+}
+
 pub fn validate_download_dir_rules(
     path: &Path,
     forbidden_prefixes: &[&Path],
@@ -57,10 +75,15 @@ pub fn validate_download_dir_rules(
             "download directory path cannot be empty".to_string(),
         ));
     }
+    if trimmed.chars().any(|c| c.is_control()) {
+        return Err(CoreError::InvalidPath(
+            "download directory path contains control characters".to_string(),
+        ));
+    }
 
     if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
         return Err(CoreError::InvalidPath(
-            "UNC network paths are not allowed".to_string(),
+            "UNC or extended device paths are not allowed".to_string(),
         ));
     }
 
@@ -77,6 +100,8 @@ pub fn validate_download_dir_rules(
         ));
     }
 
+    validate_path_segments(&norm)?;
+
     for prefix in forbidden_prefixes {
         let prefix_raw = prefix.to_string_lossy();
         let norm_prefix = normalize_windows_path(prefix_raw.trim());
@@ -91,6 +116,32 @@ pub fn validate_download_dir_rules(
         }
     }
 
+    Ok(())
+}
+
+fn validate_path_segments(norm: &str) -> Result<(), CoreError> {
+    // Skip drive prefix "x:/"
+    let rest = norm.get(3..).unwrap_or("");
+    for segment in rest.split('/').filter(|s| !s.is_empty()) {
+        if segment == "." || segment == ".." {
+            return Err(CoreError::InvalidPath(
+                "relative dot segments are not allowed in download directory".to_string(),
+            ));
+        }
+        if segment
+            .chars()
+            .any(|c| matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
+        {
+            return Err(CoreError::InvalidPath(format!(
+                "forbidden character in directory segment `{segment}`"
+            )));
+        }
+        if is_windows_reserved_name(segment) {
+            return Err(CoreError::InvalidPath(format!(
+                "forbidden Windows device name in directory path: `{segment}`"
+            )));
+        }
+    }
     Ok(())
 }
 

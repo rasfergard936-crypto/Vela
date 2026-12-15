@@ -1,9 +1,9 @@
 use std::path::{Path, PathBuf};
 
 use vela_core::error::CoreError;
-use vela_core::path::{validate_download_dir_rules, SanitizedFilename};
+use vela_core::path::{validate_download_dir_rules, SafeDownloadDir, SanitizedFilename};
 
-pub fn validate_safe_output_dir(dir: &Path) -> Result<(), CoreError> {
+pub fn parse_safe_output_dir(dir: &Path) -> Result<SafeDownloadDir, CoreError> {
     let mut owned = Vec::new();
     for var in ["SystemRoot", "ProgramFiles", "ProgramFiles(x86)"] {
         if let Some(val) = std::env::var_os(var) {
@@ -24,7 +24,13 @@ pub fn validate_safe_output_dir(dir: &Path) -> Result<(), CoreError> {
         );
     }
     let refs: Vec<&Path> = owned.iter().map(PathBuf::as_path).collect();
-    validate_download_dir_rules(dir, &refs)
+    SafeDownloadDir::parse(dir, &refs)
+}
+
+pub fn validate_safe_output_dir(dir: &Path) -> Result<(), CoreError> {
+    let _ = parse_safe_output_dir(dir)?;
+    let _ = validate_download_dir_rules;
+    Ok(())
 }
 
 pub fn allocate_unique_output_path(

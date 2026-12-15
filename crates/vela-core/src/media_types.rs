@@ -3,12 +3,14 @@ use std::collections::HashMap;
 use serde::Deserialize;
 
 use crate::path::SanitizedFilename;
-use crate::types::{EngineKind, OutputContainer};
+use crate::types::{EngineKind, FormatProfile, OutputContainer};
 use crate::url::{SafeHttpUrl, ScopedHeaders};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RawMediaInfo {
     pub title: Option<String>,
+    #[serde(default)]
+    pub webpage_url: Option<String>,
     pub duration: Option<f64>,
     pub thumbnail: Option<String>,
     pub url: Option<String>,
@@ -32,6 +34,8 @@ pub struct RawFormat {
     #[serde(default)]
     pub format_id: String,
     pub url: Option<String>,
+    #[serde(default)]
+    pub manifest_url: Option<String>,
     pub protocol: Option<String>,
     pub ext: Option<String>,
     pub vcodec: Option<String>,
@@ -55,6 +59,8 @@ pub struct ResolvedMedia {
     pub summary: String,
     pub engine_kind: EngineKind,
     pub container: OutputContainer,
+    pub format_profile: FormatProfile,
+    pub audio_copy_ok: bool,
     pub plan: SelectedStreamPlan,
 }
 
@@ -70,6 +76,11 @@ pub enum SelectedStreamPlan {
         video_headers: Vec<(String, String)>,
         audio_headers: Vec<(String, String)>,
     },
+    DashManifest {
+        url: SafeHttpUrl,
+        headers: Vec<(String, String)>,
+        format_profile: FormatProfile,
+    },
     DirectSeparate {
         video_url: SafeHttpUrl,
         audio_url: Option<SafeHttpUrl>,
@@ -77,6 +88,21 @@ pub enum SelectedStreamPlan {
         audio_headers: Vec<(String, String)>,
         expected_video_bytes: Option<u64>,
         expected_audio_bytes: Option<u64>,
+    },
+    AudioOnlyDirect {
+        audio_url: SafeHttpUrl,
+        audio_headers: Vec<(String, String)>,
+        expected_audio_bytes: Option<u64>,
+        source_is_aac: bool,
+    },
+    AudioOnlyHls {
+        audio_url: SafeHttpUrl,
+        audio_headers: Vec<(String, String)>,
+        source_is_aac: bool,
+    },
+    YtdlpFallback {
+        source_url: SafeHttpUrl,
+        format_profile: FormatProfile,
     },
 }
 
@@ -86,7 +112,10 @@ pub fn scoped_headers_from_pairs(
 ) -> ScopedHeaders {
     let mut scoped = ScopedHeaders::new(origin_url.origin());
     for (name, value) in headers {
-        if name.eq_ignore_ascii_case("authorization") || name.eq_ignore_ascii_case("cookie") {
+        if name.eq_ignore_ascii_case("authorization")
+            || name.eq_ignore_ascii_case("cookie")
+            || name.eq_ignore_ascii_case("proxy-authorization")
+        {
             scoped = scoped.with_sensitive(name.clone(), value.clone());
         } else {
             scoped = scoped.with_public(name.clone(), value.clone());

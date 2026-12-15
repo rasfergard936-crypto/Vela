@@ -2,9 +2,12 @@
 mod imp {
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
+    use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::RawHandle;
+    use std::path::Path;
 
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     use windows_sys::Win32::System::JobObjects::{
         AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
         SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -116,6 +119,44 @@ mod imp {
             }
         }
     }
+
+    pub fn available_disk_space_bytes(path: &Path) -> Result<u64, ToolError> {
+        let probe = path
+            .ancestors()
+            .find(|p| !p.as_os_str().is_empty() && p.exists())
+            .ok_or_else(|| {
+                ToolError::Io(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    format!("no existing ancestor directory for {}", path.display()),
+                ))
+            })?;
+
+        let wide: Vec<u16> = probe
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut free_available: u64 = 0;
+
+        // SAFETY: `wide` is null-terminated UTF-16 and `free_available` is a valid mutable `u64`.
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(
+                wide.as_ptr(),
+                &raw mut free_available,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            // SAFETY: `GetLastError` reads the calling thread's Win32 error code.
+            let code = unsafe { GetLastError() };
+            return Err(ToolError::Win32(format!(
+                "GetDiskFreeSpaceExW({}) failed with error {code}",
+                probe.display()
+            )));
+        }
+        Ok(free_available)
+    }
 }
 
-pub use imp::{ProcessJob, CREATE_NO_WINDOW};
+pub use imp::{available_disk_space_bytes, ProcessJob, CREATE_NO_WINDOW};

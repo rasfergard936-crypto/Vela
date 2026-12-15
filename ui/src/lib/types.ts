@@ -1,5 +1,14 @@
 export type EngineKind = 'native_hls' | 'native_dash' | 'native_direct' | 'ytdlp_fallback';
 
+export type FormatProfile = 'mp4_universal' | 'mkv_original' | 'audio_m4a' | 'audio_mp3';
+
+export type SpeedProfile = 'smart' | 'fast' | 'gentle';
+
+export interface TransferSettingsDto {
+  speed_profile: SpeedProfile;
+  max_bandwidth_mbps: number | null;
+}
+
 export interface ToolStatusDto {
   bin_dir: string;
   yt_dlp_ready: boolean;
@@ -23,6 +32,7 @@ export interface ResolvedMediaDto {
   thumbnail_url: string | null;
   summary: string;
   container: string;
+  format_profile: FormatProfile;
   engine_kind: EngineKind;
   default_output_dir: string;
 }
@@ -48,6 +58,7 @@ export interface JobSummaryDto {
   id: string;
   title: string;
   source_url: string;
+  format_profile: FormatProfile;
   engine_kind: EngineKind;
   state: string;
   progress_pct: number;

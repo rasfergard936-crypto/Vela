@@ -1,0 +1,179 @@
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use reqwest::Response;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::watch;
+use vela_core::url::{SafeHttpUrl, ScopedHeaders};
+use vela_core::StreamKind;
+
+use crate::direct_range::{DirectProgressSink, RangeRunCtx};
+use crate::error::EngineError;
+use crate::http_client::get_with_scoped_redirects_resolved;
+use crate::rate_control::{check_stop, StopSignal};
+use crate::segment_worker::part_path_for;
+
+const EMIT_CHUNK_THRESHOLD: u64 = 32 * 1024;
+
+pub(crate) async fn download_single_unranged<P: DirectProgressSink>(
+    ctx: &RangeRunCtx<P>,
+    kind: StreamKind,
+    url: &SafeHttpUrl,
+    scoped_headers: Option<&ScopedHeaders>,
+    output_path: &Path,
+    expected_bytes: Option<u64>,
+) -> Result<u64, EngineError> {
+    let _slot = ctx
+        .regulator
+        .acquire_slot_cancellable(url.host(), kind, &ctx.stop_rx)
+        .await?;
+    let (resp, _) =
+        get_with_scoped_redirects_resolved(&ctx.client, url, scoped_headers, None).await?;
+    if !resp.status().is_success() {
+        return Err(EngineError::HttpStatus {
+            status: resp.status().as_u16(),
+            url: url.to_string(),
+        });
+    }
+    let total_est = resp.content_length().or(expected_bytes);
+    let bytes = stream_response_to_path(
+        resp,
+        output_path,
+        total_est,
+        total_est.unwrap_or(0),
+        kind,
+        ctx,
+    )
+    .await?;
+    ctx.regulator.on_success(url.host(), kind).await;
+    ctx.progress.on_finished(kind, bytes).await;
+    Ok(bytes)
+}
+
+pub(crate) async fn stream_response_to_path<P: DirectProgressSink>(
+    mut resp: Response,
+    output_path: &Path,
+    expected_len: Option<u64>,
+    total_for_progress: u64,
+    kind: StreamKind,
+    ctx: &RangeRunCtx<P>,
+) -> Result<u64, EngineError> {
+    if let Some(parent) = output_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let part = part_path_for(output_path);
+    let mut file = tokio::fs::File::create(&part).await?;
+    let mut downloaded = 0u64;
+    let mut pending_emit = 0u64;
+    let total_opt = (total_for_progress > 0)
+        .then_some(total_for_progress)
+        .or(expected_len);
+
+    while let Some(chunk) = resp.chunk().await? {
+        if let Err(err) = check_stop(&ctx.stop_rx) {
+            drop(file);
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(err);
+        }
+        let len = chunk.len() as u64;
+        if let Some(ref lim) = ctx.bandwidth_limiter {
+            if let Err(err) = lim.consume(len, &ctx.stop_rx).await {
+                drop(file);
+                let _ = tokio::fs::remove_file(&part).await;
+                return Err(err);
+            }
+        }
+        file.write_all(&chunk).await?;
+        downloaded = downloaded.saturating_add(len);
+        pending_emit = pending_emit.saturating_add(len);
+        if pending_emit >= EMIT_CHUNK_THRESHOLD {
+            ctx.progress
+                .on_bytes_delta(kind, pending_emit, total_opt)
+                .await;
+            pending_emit = 0;
+        }
+    }
+    if pending_emit > 0 {
+        ctx.progress
+            .on_bytes_delta(kind, pending_emit, total_opt)
+            .await;
+    }
+
+    file.flush().await?;
+    drop(file);
+    if let Some(exp) = expected_len {
+        if downloaded != exp {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(EngineError::ContentLengthMismatch {
+                url: output_path.to_string_lossy().into_owned(),
+                expected: exp,
+                actual: downloaded,
+            });
+        }
+    }
+    rename_with_av_retry(&part, output_path).await?;
+    Ok(downloaded)
+}
+
+pub(crate) async fn assemble_chunks(
+    files: &[PathBuf],
+    output_path: &Path,
+) -> Result<u64, EngineError> {
+    if let Some(parent) = output_path.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let part = part_path_for(output_path);
+    let mut out = tokio::fs::File::create(&part).await?;
+    let mut total = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    for f in files {
+        let mut src = tokio::fs::File::open(f).await?;
+        loop {
+            let n = src.read(&mut buf).await?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n]).await?;
+            total = total.saturating_add(n as u64);
+        }
+    }
+    out.flush().await?;
+    drop(out);
+    rename_with_av_retry(&part, output_path).await?;
+    Ok(total)
+}
+
+pub(crate) async fn rename_with_av_retry(from: &Path, to: &Path) -> std::io::Result<()> {
+    for attempt in 0..6u32 {
+        match tokio::fs::rename(from, to).await {
+            Ok(()) => return Ok(()),
+            Err(e)
+                if attempt < 5
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
+                    ) =>
+            {
+                tokio::time::sleep(Duration::from_millis(15 * u64::from(attempt + 1))).await;
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn cancellable_sleep(
+    delay: Duration,
+    stop_rx: &watch::Receiver<StopSignal>,
+) -> Result<(), EngineError> {
+    let mut sub = stop_rx.clone();
+    tokio::select! {
+        _ = tokio::time::sleep(delay) => check_stop(&sub),
+        changed = sub.changed() => {
+            if changed.is_ok() {
+                check_stop(&sub)?;
+            }
+            Ok(())
+        }
+    }
+}
