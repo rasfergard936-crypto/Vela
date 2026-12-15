@@ -64,7 +64,7 @@
   }
 </script>
 
-<div class="title-wrap">
+<div class="title-wrap" class:editing>
   {#if editing}
     <input
       bind:this={inputEl}
@@ -98,18 +98,26 @@
 <style>
   .title-wrap {
     min-width: 0;
+    max-width: 100%;
     display: flex;
     flex-direction: column;
+    align-items: flex-start;
     gap: 3px;
+  }
+
+  .title-wrap.editing {
+    flex: 1 1 auto;
+    align-items: stretch;
   }
 
   .title-btn {
     display: inline-flex;
     align-items: center;
     gap: 6px;
+    min-width: 0;
     max-width: 100%;
-    padding: 2px 4px;
-    margin: -2px -4px;
+    padding: 2px 5px;
+    margin: 0;
     border-radius: 5px;
     border: 1px solid transparent;
     background: transparent;
@@ -126,12 +134,14 @@
 
   .title-text,
   .title-static {
+    min-width: 0;
     white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
   }
 
   .title-static {
+    max-width: 100%;
     font-size: 13.5px;
     font-weight: 600;
     color: var(--text-primary);

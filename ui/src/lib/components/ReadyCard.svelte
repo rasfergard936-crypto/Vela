@@ -33,10 +33,12 @@
     </button>
 
     <div class="center">
-      <InlineTitle
-        title={item.sanitized_title || item.title}
-        onCommit={(nextTitle) => onRename(item.token, nextTitle)}
-      />
+      <div class="title-row">
+        <InlineTitle
+          title={item.sanitized_title || item.title}
+          onCommit={(nextTitle) => onRename(item.token, nextTitle)}
+        />
+      </div>
 
       <button
         type="button"
@@ -112,6 +114,12 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+
+  .title-row {
+    display: flex;
+    align-items: center;
+    min-width: 0;
   }
 
   .meta-toggle {
