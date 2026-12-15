@@ -1,10 +1,10 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 use tauri::{AppHandle, Emitter, State};
-use tokio::sync::watch;
 use uuid::Uuid;
 use vela_core::state::{transition, JobEvent};
-use vela_core::types::{FormatProfile, TransferOptions};
+use vela_core::types::FormatProfile;
 use vela_core::url::SafeHttpUrl;
 use vela_engine::http_client::HttpClientConfig;
 use vela_engine::output_path::validate_safe_output_dir;
@@ -12,68 +12,12 @@ use vela_engine::pipeline::JobProgressEvent;
 use vela_engine::rate_control::StopSignal;
 use vela_engine::resolver::resolve_media_url_with_profile;
 use vela_store::models::NewJobRecord;
-use vela_tools::installer::{ensure_tools_installed as run_installer, ToolInstallProgress};
 use vela_tools::paths::open_in_explorer;
 
-use crate::job_runner::{
-    load_transfer_settings, save_transfer_settings, spawn_new_job, spawn_resumed_job,
-};
-use crate::state::{
-    AppState, JobSummaryDto, ResolvedEntry, ResolvedMediaDto, ToolInstallProgressDto,
-    ToolStatusDto, TransferSettingsDto,
-};
-
-#[tauri::command]
-pub async fn get_tool_status(state: State<'_, AppState>) -> Result<ToolStatusDto, String> {
-    Ok(state.tools.status().into())
-}
-
-#[tauri::command]
-pub async fn ensure_tools_installed(
-    app: AppHandle,
-    state: State<'_, AppState>,
-) -> Result<ToolStatusDto, String> {
-    tracing::info!("ensuring external tools are installed");
-    let (tx, mut rx) = watch::channel(ToolInstallProgress::default());
-    let app_clone = app.clone();
-    let forwarder = tokio::spawn(async move {
-        while rx.changed().await.is_ok() {
-            let snap = rx.borrow().clone();
-            let _ = app_clone.emit(
-                "vela://tool-progress",
-                ToolInstallProgressDto {
-                    step: snap.step,
-                    percent: snap.percent,
-                    done: snap.done,
-                },
-            );
-        }
-    });
-
-    let status = run_installer(&state.tools, Some(&tx)).await.map_err(|e| {
-        tracing::error!(error = %e, "tool installation failed");
-        e.to_string()
-    })?;
-    drop(tx);
-    let _ = forwarder.await;
-    Ok(status.into())
-}
-
-#[tauri::command]
-pub async fn get_transfer_settings(
-    state: State<'_, AppState>,
-) -> Result<TransferSettingsDto, String> {
-    Ok(load_transfer_settings(&state.store))
-}
-
-#[tauri::command]
-pub async fn update_transfer_settings(
-    state: State<'_, AppState>,
-    settings: TransferSettingsDto,
-) -> Result<TransferSettingsDto, String> {
-    save_transfer_settings(&state.store, &settings)?;
-    Ok(load_transfer_settings(&state.store))
-}
+use crate::job_runner::{spawn_new_job, spawn_resumed_job};
+use crate::rename::{apply_resolved_rename, rename_persisted_job};
+use crate::settings::{load_app_settings, transfer_options_from_settings};
+use crate::state::{AppState, JobSummaryDto, ResolvedEntry, ResolvedMediaDto};
 
 #[tauri::command]
 pub async fn resolve_url(
@@ -81,7 +25,8 @@ pub async fn resolve_url(
     url: String,
     format_profile: Option<FormatProfile>,
 ) -> Result<ResolvedMediaDto, String> {
-    let profile = format_profile.unwrap_or(FormatProfile::Mp4Universal);
+    let settings = load_app_settings(&state.store, &state.default_output_dir);
+    let profile = format_profile.unwrap_or(settings.default_format_profile);
     let safe_url = SafeHttpUrl::parse(&url).map_err(|e| format!("Geçersiz URL: {e}"))?;
     let media = resolve_media_url_with_profile(
         &safe_url,
@@ -105,7 +50,7 @@ pub async fn resolve_url(
         container: media.container.extension().to_string(),
         format_profile: media.format_profile,
         engine_kind: media.engine_kind,
-        default_output_dir: state.default_output_dir.to_string_lossy().into_owned(),
+        default_output_dir: settings.download_dir,
     };
 
     state.resolved_cache.lock().await.insert(
@@ -119,6 +64,46 @@ pub async fn resolve_url(
 }
 
 #[tauri::command]
+pub async fn rename_resolved_media(
+    state: State<'_, AppState>,
+    token: String,
+    new_title: String,
+) -> Result<ResolvedMediaDto, String> {
+    let settings = load_app_settings(&state.store, &state.default_output_dir);
+    let mut cache = state.resolved_cache.lock().await;
+    let entry = cache
+        .get_mut(&token)
+        .ok_or_else(|| "Çözümlenen bağlantı süresi doldu; lütfen tekrar çözümleyin.".to_string())?;
+    let clean = apply_resolved_rename(entry, &new_title)?;
+    Ok(ResolvedMediaDto {
+        token,
+        source_url: entry.source_url.clone(),
+        title: entry.media.title.clone(),
+        sanitized_title: clean.as_str().to_string(),
+        duration_secs: entry.media.duration_secs,
+        thumbnail_url: entry
+            .media
+            .thumbnail_url
+            .as_ref()
+            .map(|u| u.as_str().to_string()),
+        summary: entry.media.summary.clone(),
+        container: entry.media.container.extension().to_string(),
+        format_profile: entry.media.format_profile,
+        engine_kind: entry.media.engine_kind,
+        default_output_dir: settings.download_dir,
+    })
+}
+
+#[tauri::command]
+pub async fn remove_resolved_media(
+    state: State<'_, AppState>,
+    token: String,
+) -> Result<(), String> {
+    state.resolved_cache.lock().await.remove(&token);
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn start_download(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -127,7 +112,11 @@ pub async fn start_download(
     if !state.tools.status().all_ready() {
         return Err("Önce gerekli araçları (yt-dlp / FFmpeg) kurun.".to_string());
     }
-    validate_safe_output_dir(&state.default_output_dir).map_err(|e| e.to_string())?;
+    let settings = load_app_settings(&state.store, &state.default_output_dir);
+    let output_dir = PathBuf::from(&settings.download_dir);
+    validate_safe_output_dir(&output_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&output_dir)
+        .map_err(|e| format!("İndirme klasörü oluşturulamadı: {e}"))?;
 
     let entry = state
         .resolved_cache
@@ -148,7 +137,7 @@ pub async fn start_download(
                 .thumbnail_url
                 .as_ref()
                 .map(|u| u.as_str().to_string()),
-            output_dir: state.default_output_dir.to_string_lossy().into_owned(),
+            output_dir: settings.download_dir.clone(),
             format_profile: entry.media.format_profile,
             quality_target: "best".to_string(),
             engine_kind: entry.media.engine_kind,
@@ -164,13 +153,13 @@ pub async fn start_download(
         "starting download job"
     );
 
-    let settings = load_transfer_settings(&state.store);
     spawn_new_job(
         app,
         &state,
         job_id.clone(),
         entry,
-        TransferOptions::from(&settings),
+        output_dir,
+        transfer_options_from_settings(&settings),
     )
     .await;
     Ok(job_id)
@@ -198,8 +187,14 @@ pub async fn resume_download(
         return Ok(());
     }
     tracing::info!(job_id = %job_id, "resume requested");
-    let settings = load_transfer_settings(&state.store);
-    spawn_resumed_job(app, &state, job_id, TransferOptions::from(&settings)).await;
+    let settings = load_app_settings(&state.store, &state.default_output_dir);
+    spawn_resumed_job(
+        app,
+        &state,
+        job_id,
+        transfer_options_from_settings(&settings),
+    )
+    .await;
     Ok(())
 }
 
@@ -225,14 +220,21 @@ pub async fn cancel_download(
                 JobProgressEvent {
                     job_id,
                     title: job.title,
+                    format_profile: job.format_profile,
                     engine_kind: job.engine_kind,
+                    thumbnail_url: job.thumbnail_url,
+                    duration_sec: job.duration_sec,
+                    summary: String::new(),
+                    output_dir: job.output_dir,
                     state: cancelled.label().to_string(),
                     percent: 0.0,
                     speed_bps: 0.0,
+                    eta_secs: None,
                     video_done: 0,
                     video_total: 0,
                     audio_done: 0,
                     audio_total: 0,
+                    rate_limit_hits: 0,
                     downloaded_bytes: 0,
                     total_bytes_est: None,
                     output_path: None,
@@ -245,6 +247,22 @@ pub async fn cancel_download(
 }
 
 #[tauri::command]
+pub async fn rename_job_title(
+    state: State<'_, AppState>,
+    job_id: String,
+    new_title: String,
+) -> Result<JobSummaryDto, String> {
+    let active_ids: HashSet<String> = state.active_controls.lock().await.keys().cloned().collect();
+    let updated = rename_persisted_job(&state.store, &active_ids, &job_id, &new_title)?;
+    let summaries = state
+        .store
+        .list_stream_summaries_for_jobs(std::slice::from_ref(&updated.id))
+        .unwrap_or_default();
+    let summary = summaries.get(&updated.id).copied().unwrap_or_default();
+    Ok(JobSummaryDto::from_record_with_streams(updated, summary))
+}
+
+#[tauri::command]
 pub async fn show_in_folder(path: String) -> Result<(), String> {
     let target = PathBuf::from(path);
     open_in_explorer(&target).map_err(|e| e.to_string())
@@ -252,6 +270,17 @@ pub async fn show_in_folder(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn list_recent_jobs(state: State<'_, AppState>) -> Result<Vec<JobSummaryDto>, String> {
-    let records = state.store.list_jobs(20).map_err(|e| e.to_string())?;
-    Ok(records.into_iter().map(JobSummaryDto::from).collect())
+    let records = state.store.list_jobs(200).map_err(|e| e.to_string())?;
+    let ids: Vec<String> = records.iter().map(|r| r.id.clone()).collect();
+    let summaries = state
+        .store
+        .list_stream_summaries_for_jobs(&ids)
+        .unwrap_or_default();
+    Ok(records
+        .into_iter()
+        .map(|r| {
+            let s = summaries.get(&r.id).copied().unwrap_or_default();
+            JobSummaryDto::from_record_with_streams(r, s)
+        })
+        .collect())
 }

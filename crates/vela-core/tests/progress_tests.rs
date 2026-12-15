@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use vela_core::progress::{MonotonicProgressTracker, SlidingWindowSpeed};
+use vela_core::progress::{
+    estimate_eta_from_progress, estimate_eta_secs, MonotonicProgressTracker, SlidingWindowSpeed,
+};
 
 #[test]
 fn weighted_video_and_audio_progress_maps_to_0_96_range() {
@@ -121,4 +123,43 @@ fn monotonic_tracker_windowed_download_keeps_monotonic_percent_and_resets_window
     assert_eq!(tracker.current_percent(), 0.0);
     let s3 = tracker.update_download_windowed(0, 0, 0, Duration::from_secs(1));
     assert_eq!(s3.smoothed_bytes_per_sec, 0.0);
+}
+
+#[test]
+fn estimate_eta_secs_handles_known_totals_and_edge_cases() {
+    assert_eq!(
+        estimate_eta_secs(500, Some(1500), 500.0),
+        Some(2),
+        "1000 bytes at 500 B/s = 2s"
+    );
+    assert_eq!(
+        estimate_eta_secs(500, Some(1501), 500.0),
+        Some(3),
+        "rounds up fractional seconds"
+    );
+    assert_eq!(estimate_eta_secs(1500, Some(1500), 500.0), Some(0));
+    assert_eq!(estimate_eta_secs(2000, Some(1500), 500.0), Some(0));
+    assert_eq!(estimate_eta_secs(500, None, 500.0), None);
+    assert_eq!(estimate_eta_secs(500, Some(0), 500.0), None);
+    assert_eq!(estimate_eta_secs(500, Some(1500), 0.0), None);
+    assert_eq!(estimate_eta_secs(500, Some(1500), f64::NAN), None);
+    assert_eq!(estimate_eta_secs(500, Some(1500), f64::INFINITY), None);
+    assert_eq!(estimate_eta_secs(0, Some(10_000_000_000), 1.0), None);
+}
+
+#[test]
+fn estimate_eta_from_progress_uses_total_or_falls_back_to_download_span_percent() {
+    assert_eq!(
+        estimate_eta_from_progress(1_000, Some(5_000), 20.0, 1_000.0),
+        Some(4)
+    );
+    // HLS/DASH without total_bytes_est: 48% of 96% download span = 50% done -> 1000 remaining
+    assert_eq!(
+        estimate_eta_from_progress(1_000, None, 48.0, 500.0),
+        Some(2)
+    );
+    // Too early (<= 1.0%) or past download span (>= 96.0%) -> None
+    assert_eq!(estimate_eta_from_progress(100, None, 0.5, 500.0), None);
+    assert_eq!(estimate_eta_from_progress(100, None, 96.0, 500.0), None);
+    assert_eq!(estimate_eta_from_progress(100, None, 48.0, 0.5), None);
 }

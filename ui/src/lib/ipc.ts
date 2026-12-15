@@ -1,13 +1,16 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
+  AppSettingsDto,
   FormatProfile,
   JobProgressEvent,
   JobSummaryDto,
   ResolvedMediaDto,
   ToolInstallProgressDto,
   ToolStatusDto,
-  TransferSettingsDto
+  TransferSettingsDto,
+  YtdlpUpdateProgressDto,
+  YtdlpUpdateResultDto
 } from './types';
 
 export function getToolStatus(): Promise<ToolStatusDto> {
@@ -16,6 +19,26 @@ export function getToolStatus(): Promise<ToolStatusDto> {
 
 export function ensureToolsInstalled(): Promise<ToolStatusDto> {
   return invoke<ToolStatusDto>('ensure_tools_installed');
+}
+
+export function updateYtdlp(): Promise<YtdlpUpdateResultDto> {
+  return invoke<YtdlpUpdateResultDto>('update_ytdlp');
+}
+
+export function getAppSettings(): Promise<AppSettingsDto> {
+  return invoke<AppSettingsDto>('get_app_settings');
+}
+
+export function updateAppSettings(settings: AppSettingsDto): Promise<AppSettingsDto> {
+  return invoke<AppSettingsDto>('update_app_settings', { settings });
+}
+
+export function pickDownloadDir(): Promise<string | null> {
+  return invoke<string | null>('pick_download_dir');
+}
+
+export function openLogsFolder(): Promise<void> {
+  return invoke<void>('open_logs_folder');
 }
 
 export function getTransferSettings(): Promise<TransferSettingsDto> {
@@ -28,8 +51,22 @@ export function updateTransferSettings(
   return invoke<TransferSettingsDto>('update_transfer_settings', { settings });
 }
 
-export function resolveUrl(url: string, formatProfile: FormatProfile): Promise<ResolvedMediaDto> {
+export function resolveUrl(
+  url: string,
+  formatProfile?: FormatProfile
+): Promise<ResolvedMediaDto> {
   return invoke<ResolvedMediaDto>('resolve_url', { url, formatProfile });
+}
+
+export function renameResolvedMedia(
+  token: string,
+  newTitle: string
+): Promise<ResolvedMediaDto> {
+  return invoke<ResolvedMediaDto>('rename_resolved_media', { token, newTitle });
+}
+
+export function removeResolvedMedia(token: string): Promise<void> {
+  return invoke<void>('remove_resolved_media', { token });
 }
 
 export function startDownload(token: string): Promise<string> {
@@ -46,6 +83,10 @@ export function resumeDownload(jobId: string): Promise<void> {
 
 export function cancelDownload(jobId: string): Promise<void> {
   return invoke<void>('cancel_download', { jobId });
+}
+
+export function renameJobTitle(jobId: string, newTitle: string): Promise<JobSummaryDto> {
+  return invoke<JobSummaryDto>('rename_job_title', { jobId, newTitle });
 }
 
 export function showInFolder(path: string): Promise<void> {
@@ -66,4 +107,12 @@ export function onToolInstallProgress(
   handler: (event: ToolInstallProgressDto) => void
 ): Promise<UnlistenFn> {
   return listen<ToolInstallProgressDto>('vela://tool-progress', (e) => handler(e.payload));
+}
+
+export function onYtdlpUpdateProgress(
+  handler: (event: YtdlpUpdateProgressDto) => void
+): Promise<UnlistenFn> {
+  return listen<YtdlpUpdateProgressDto>('vela://ytdlp-update-progress', (e) =>
+    handler(e.payload)
+  );
 }

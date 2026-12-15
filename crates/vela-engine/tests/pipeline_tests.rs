@@ -230,6 +230,8 @@ async fn headless_hls_pipeline_emits_real_bytes_muxes_verifies_and_persists() {
     let mut prev = 0.0_f64;
     for ev in &recorded {
         assert_eq!(ev.engine_kind, EngineKind::NativeHls);
+        assert_eq!(ev.format_profile, FormatProfile::Mp4Universal);
+        assert_eq!(ev.output_dir, out_dir.to_string_lossy().as_ref());
         assert!(
             ev.percent + f64::EPSILON >= prev,
             "backward jump: {prev} -> {}",
@@ -237,6 +239,11 @@ async fn headless_hls_pipeline_emits_real_bytes_muxes_verifies_and_persists() {
         );
         prev = ev.percent;
     }
+    let last_ev = recorded.last().expect("final event");
+    assert_eq!(last_ev.state, "completed");
+    assert_eq!(last_ev.eta_secs, None);
+    assert!(last_ev.video_total >= 1);
+    assert_eq!(last_ev.video_done, last_ev.video_total);
 }
 
 #[tokio::test]
@@ -358,6 +365,12 @@ async fn headless_direct_pipeline_emits_downloaded_and_total_bytes_est() {
     assert!(recorded.iter().any(|ev| {
         ev.state == "downloading" && ev.downloaded_bytes > 0 && ev.total_bytes_est == Some(mp4_len)
     }));
+    let completed_ev = recorded.last().expect("completed event");
+    assert_eq!(completed_ev.state, "completed");
+    assert_eq!(completed_ev.eta_secs, None);
+    assert_eq!(completed_ev.rate_limit_hits, 0);
+    assert_eq!(completed_ev.summary, "Doğrudan · MP4 · HTTPS");
+    assert_eq!(completed_ev.duration_sec, Some(1.0));
 }
 
 #[tokio::test]

@@ -4,9 +4,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FormatProfile {
+    #[default]
     Mp4Universal,
     MkvOriginal,
     AudioMp3,
@@ -191,5 +192,36 @@ impl TransferOptions {
         self.max_bandwidth_mbps
             .filter(|&mbps| mbps > 0)
             .map(|mbps| u64::from(mbps) * 1_048_576)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    Obsidian,
+    Paper,
+}
+
+impl ThemeMode {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Obsidian => "obsidian",
+            Self::Paper => "paper",
+        }
+    }
+}
+
+impl FromStr for ThemeMode {
+    type Err = CoreError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "obsidian" => Ok(Self::Obsidian),
+            "paper" => Ok(Self::Paper),
+            other => Err(CoreError::InvalidStateData(format!(
+                "unknown theme mode: {other}"
+            ))),
+        }
     }
 }

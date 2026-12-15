@@ -1,35 +1,32 @@
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use tauri::{AppHandle, Emitter};
-use tokio::sync::{mpsc, watch};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::{mpsc, watch, Mutex};
 use vela_core::types::TransferOptions;
 use vela_engine::http_client::HttpClientConfig;
 use vela_engine::pipeline::{
     execute_job_pipeline, resume_job_pipeline, JobProgressEvent, PipelineContext,
 };
 use vela_engine::rate_control::StopSignal;
-use vela_store::Store;
 
-use crate::state::{AppState, ResolvedEntry, TransferSettingsDto};
+use crate::desktop::maybe_send_job_toast;
+use crate::state::{AppState, ResolvedEntry};
 
-const TRANSFER_SETTINGS_KEY: &str = "transfer_settings";
-
-pub fn load_transfer_settings(store: &Store) -> TransferSettingsDto {
-    match store.get_setting(TRANSFER_SETTINGS_KEY) {
-        Ok(Some(val)) => serde_json::from_value(val).unwrap_or_default(),
-        _ => TransferSettingsDto::default(),
-    }
+struct ActiveJobCleanup {
+    job_id: String,
+    controls: Arc<Mutex<HashMap<String, watch::Sender<StopSignal>>>>,
+    active_count: Arc<AtomicUsize>,
 }
 
-pub fn save_transfer_settings(store: &Store, settings: &TransferSettingsDto) -> Result<(), String> {
-    let clean = TransferSettingsDto {
-        speed_profile: settings.speed_profile,
-        max_bandwidth_mbps: settings.max_bandwidth_mbps.filter(|&v| v > 0),
-    };
-    let val = serde_json::to_value(clean).map_err(|e| e.to_string())?;
-    store
-        .set_setting(TRANSFER_SETTINGS_KEY, &val)
-        .map_err(|e| e.to_string())
+impl ActiveJobCleanup {
+    async fn release(self) {
+        let mut guard = self.controls.lock().await;
+        guard.remove(&self.job_id);
+        self.active_count.store(guard.len(), Ordering::SeqCst);
+    }
 }
 
 pub async fn spawn_new_job(
@@ -37,19 +34,16 @@ pub async fn spawn_new_job(
     state: &AppState,
     job_id: String,
     entry: ResolvedEntry,
+    output_dir: PathBuf,
     transfer_options: TransferOptions,
 ) {
     let (stop_tx, stop_rx) = watch::channel(StopSignal::Running);
-    state
-        .active_controls
-        .lock()
-        .await
-        .insert(job_id.clone(), stop_tx);
+    state.register_active_job(job_id.clone(), stop_tx).await;
 
     let ctx = PipelineContext {
         job_id: job_id.clone(),
         media: entry.media,
-        output_dir: state.default_output_dir.clone(),
+        output_dir,
         store: Arc::clone(&state.store),
         tools: state.tools.clone(),
         process_job: Arc::clone(&state.process_job),
@@ -60,19 +54,17 @@ pub async fn spawn_new_job(
         resume_plan: None,
     };
 
-    let controls = Arc::clone(&state.active_controls);
-    let (event_tx, mut event_rx) = mpsc::channel::<JobProgressEvent>(256);
-    let app_clone = app.clone();
-    let forwarder = tokio::spawn(async move {
-        while let Some(ev) = event_rx.recv().await {
-            let _ = app_clone.emit("vela://job-progress", ev);
-        }
-    });
+    let cleanup = ActiveJobCleanup {
+        job_id,
+        controls: state.active_controls_handle(),
+        active_count: state.active_count_handle(),
+    };
+    let forwarder = spawn_progress_forwarder(app);
 
     tokio::spawn(async move {
-        execute_job_pipeline(ctx, event_tx).await;
-        let _ = forwarder.await;
-        controls.lock().await.remove(&job_id);
+        execute_job_pipeline(ctx, forwarder.tx).await;
+        let _ = forwarder.task.await;
+        cleanup.release().await;
     });
 }
 
@@ -83,26 +75,18 @@ pub async fn spawn_resumed_job(
     transfer_options: TransferOptions,
 ) {
     let (stop_tx, stop_rx) = watch::channel(StopSignal::Running);
-    state
-        .active_controls
-        .lock()
-        .await
-        .insert(job_id.clone(), stop_tx);
+    state.register_active_job(job_id.clone(), stop_tx).await;
 
     let store = Arc::clone(&state.store);
     let tools = state.tools.clone();
     let process_job = Arc::clone(&state.process_job);
-    let controls = Arc::clone(&state.active_controls);
+    let cleanup = ActiveJobCleanup {
+        job_id: job_id.clone(),
+        controls: state.active_controls_handle(),
+        active_count: state.active_count_handle(),
+    };
+    let forwarder = spawn_progress_forwarder(app);
 
-    let (event_tx, mut event_rx) = mpsc::channel::<JobProgressEvent>(256);
-    let app_clone = app.clone();
-    let forwarder = tokio::spawn(async move {
-        while let Some(ev) = event_rx.recv().await {
-            let _ = app_clone.emit("vela://job-progress", ev);
-        }
-    });
-
-    let jid_for_cleanup = job_id.clone();
     tokio::spawn(async move {
         if let Err(err) = resume_job_pipeline(
             job_id.clone(),
@@ -112,13 +96,35 @@ pub async fn spawn_resumed_job(
             HttpClientConfig::default(),
             transfer_options,
             stop_rx,
-            event_tx,
+            forwarder.tx,
         )
         .await
         {
             tracing::error!(job_id = %job_id, error = %err, "failed to resume download job");
         }
-        let _ = forwarder.await;
-        controls.lock().await.remove(&jid_for_cleanup);
+        let _ = forwarder.task.await;
+        cleanup.release().await;
     });
+}
+
+struct ProgressForwarder {
+    tx: mpsc::Sender<JobProgressEvent>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+fn spawn_progress_forwarder(app: AppHandle) -> ProgressForwarder {
+    let (tx, mut rx) = mpsc::channel::<JobProgressEvent>(256);
+    let task = tokio::spawn(async move {
+        let mut notified_terminal = false;
+        while let Some(ev) = rx.recv().await {
+            let is_terminal_toast = matches!(ev.state.as_str(), "completed" | "failed");
+            if is_terminal_toast && !notified_terminal {
+                notified_terminal = true;
+                let st = app.state::<AppState>();
+                maybe_send_job_toast(&app, &st, &ev);
+            }
+            let _ = app.emit("vela://job-progress", ev);
+        }
+    });
+    ProgressForwarder { tx, task }
 }

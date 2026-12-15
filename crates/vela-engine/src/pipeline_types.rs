@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use vela_core::error::ErrorCode;
 use vela_core::media_select::{ResolvedMedia, SelectedStreamPlan};
-use vela_core::types::{EngineKind, TransferOptions};
+use vela_core::types::{EngineKind, FormatProfile, TransferOptions};
 use vela_store::Store;
 use vela_tools::error::ToolError;
 use vela_tools::muxer::{MuxInput, MuxRequest};
@@ -13,6 +13,7 @@ use vela_tools::paths::ToolPaths;
 use vela_tools::win_job::ProcessJob;
 
 use crate::error::EngineError;
+use crate::hls_downloader::DownloadProgress;
 use crate::http_client::HttpClientConfig;
 use crate::output_path::allocate_unique_output_path;
 use crate::rate_control::StopSignal;
@@ -22,18 +23,46 @@ use crate::recovery::ResumedJobPlan;
 pub struct JobProgressEvent {
     pub job_id: String,
     pub title: String,
+    pub format_profile: FormatProfile,
     pub engine_kind: EngineKind,
+    pub thumbnail_url: Option<String>,
+    pub duration_sec: Option<f64>,
+    pub summary: String,
+    pub output_dir: String,
     pub state: String,
     pub percent: f64,
     pub speed_bps: f64,
+    pub eta_secs: Option<u64>,
     pub video_done: usize,
     pub video_total: usize,
     pub audio_done: usize,
     pub audio_total: usize,
+    pub rate_limit_hits: u64,
     pub downloaded_bytes: u64,
     pub total_bytes_est: Option<u64>,
     pub output_path: Option<String>,
     pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct StageMetrics {
+    pub video_done: usize,
+    pub video_total: usize,
+    pub audio_done: usize,
+    pub audio_total: usize,
+    pub rate_limit_hits: u64,
+}
+
+impl From<&DownloadProgress> for StageMetrics {
+    fn from(snap: &DownloadProgress) -> Self {
+        Self {
+            video_done: snap.video_done,
+            video_total: snap.video_total,
+            audio_done: snap.audio_done,
+            audio_total: snap.audio_total,
+            rate_limit_hits: snap.rate_limit_hits,
+        }
+    }
 }
 
 pub struct PipelineContext {

@@ -1,14 +1,23 @@
 #![forbid(unsafe_code)]
 
 pub mod commands;
+pub mod commands_settings;
+pub mod desktop;
 pub mod job_runner;
 pub mod logging;
+pub mod rename;
+pub mod settings;
 pub mod state;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use desktop::{
+    apply_window_theme, decide_window_close_action, reveal_main_window, setup_tray, CloseAction,
+};
+use settings::load_app_settings;
 use state::AppState;
+use tauri::{Manager, WindowEvent};
 use vela_engine::recovery::recover_interrupted_jobs;
 use vela_store::Store;
 use vela_tools::paths::ToolPaths;
@@ -22,8 +31,9 @@ pub fn run() {
             return;
         }
     };
+    let log_dir = vela_data_dir.join("logs");
 
-    match logging::init_logging(&vela_data_dir.join("logs")) {
+    match logging::init_logging(&log_dir) {
         Ok(log_path) => {
             tracing::info!(
                 version = env!("CARGO_PKG_VERSION"),
@@ -36,7 +46,7 @@ pub fn run() {
         }
     }
 
-    let app_state = match build_app_state(&vela_data_dir) {
+    let app_state = match build_app_state(&vela_data_dir, &log_dir) {
         Ok(s) => s,
         Err(err) => {
             tracing::error!(error = %err, "Vela initialization failed");
@@ -46,17 +56,56 @@ pub fn run() {
     };
 
     let res = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            tracing::info!("second instance focused existing window");
+            reveal_main_window(app);
+        }))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
+        .setup(|app| {
+            if let Err(err) = setup_tray(app.handle()) {
+                tracing::warn!(error = %err, "tray setup failed");
+            }
+            let st = app.state::<AppState>();
+            let initial_settings = load_app_settings(&st.store, &st.default_output_dir);
+            apply_window_theme(app.handle(), initial_settings.theme);
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                let st = app.state::<AppState>();
+                if decide_window_close_action(st.active_job_count(), st.is_quitting())
+                    == CloseAction::HideToTray
+                {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    tracing::info!(
+                        active_jobs = st.active_job_count(),
+                        "main window minimized to tray while downloads active"
+                    );
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
-            commands::get_tool_status,
-            commands::ensure_tools_installed,
-            commands::get_transfer_settings,
-            commands::update_transfer_settings,
+            commands_settings::get_tool_status,
+            commands_settings::ensure_tools_installed,
+            commands_settings::update_ytdlp,
+            commands_settings::get_app_settings,
+            commands_settings::update_app_settings,
+            commands_settings::get_transfer_settings,
+            commands_settings::update_transfer_settings,
+            commands_settings::pick_download_dir,
+            commands_settings::open_logs_folder,
             commands::resolve_url,
+            commands::rename_resolved_media,
+            commands::remove_resolved_media,
             commands::start_download,
             commands::pause_download,
             commands::resume_download,
             commands::cancel_download,
+            commands::rename_job_title,
             commands::show_in_folder,
             commands::list_recent_jobs,
         ])
@@ -74,7 +123,7 @@ fn resolve_vela_data_dir() -> Result<PathBuf, String> {
     Ok(PathBuf::from(local_app_data).join("Vela"))
 }
 
-fn build_app_state(vela_data_dir: &Path) -> Result<AppState, String> {
+fn build_app_state(vela_data_dir: &Path, log_dir: &Path) -> Result<AppState, String> {
     let db_path = vela_data_dir.join("vela.db");
     let tools = ToolPaths::from_bin_dir(vela_data_dir.join("bin"));
 
@@ -93,7 +142,13 @@ fn build_app_state(vela_data_dir: &Path) -> Result<AppState, String> {
     let default_output_dir = default_downloads_dir();
     let _ = std::fs::create_dir_all(&default_output_dir);
 
-    Ok(AppState::new(store, tools, process_job, default_output_dir))
+    Ok(AppState::new(
+        store,
+        tools,
+        process_job,
+        default_output_dir,
+        log_dir.to_path_buf(),
+    ))
 }
 
 fn default_downloads_dir() -> PathBuf {

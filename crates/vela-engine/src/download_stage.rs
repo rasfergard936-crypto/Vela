@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use tokio::sync::{mpsc, watch};
 use vela_core::media_select::{scoped_headers_from_pairs, SelectedStreamPlan};
+use vela_core::progress::estimate_eta_from_progress;
 use vela_core::state::JobState;
 use vela_core::types::FormatProfile;
 use vela_core::StreamKind;
@@ -31,7 +32,16 @@ pub(crate) async fn run_download_stage(
     });
     let ctx_id = ctx.job_id.clone();
     let ctx_title = ctx.media.title.clone();
+    let ctx_profile = ctx.media.format_profile;
     let ctx_engine = ctx.media.engine_kind;
+    let ctx_thumb = ctx
+        .media
+        .thumbnail_url
+        .as_ref()
+        .map(|u| u.as_str().to_string());
+    let ctx_dur = ctx.media.duration_secs;
+    let ctx_summary = ctx.media.summary.clone();
+    let ctx_out_dir = ctx.output_dir.to_string_lossy().into_owned();
     let tx_clone = event_tx.clone();
     let store_clone = Arc::clone(&ctx.store);
 
@@ -39,18 +49,35 @@ pub(crate) async fn run_download_stage(
         let mut last_persisted_pct = -1.0_f64;
         while progress_rx.changed().await.is_ok() {
             let snap = progress_rx.borrow().clone();
+            let eta_secs = if matches!(snap.state_label, "downloading" | "rate_limited") {
+                estimate_eta_from_progress(
+                    snap.downloaded_bytes,
+                    snap.total_bytes_est,
+                    snap.percent,
+                    snap.smoothed_bytes_per_sec,
+                )
+            } else {
+                None
+            };
             let _ = tx_clone
                 .send(JobProgressEvent {
                     job_id: ctx_id.clone(),
                     title: ctx_title.clone(),
+                    format_profile: ctx_profile,
                     engine_kind: ctx_engine,
+                    thumbnail_url: ctx_thumb.clone(),
+                    duration_sec: ctx_dur,
+                    summary: ctx_summary.clone(),
+                    output_dir: ctx_out_dir.clone(),
                     state: snap.state_label.to_string(),
                     percent: snap.percent,
                     speed_bps: snap.smoothed_bytes_per_sec,
+                    eta_secs,
                     video_done: snap.video_done,
                     video_total: snap.video_total,
                     audio_done: snap.audio_done,
                     audio_total: snap.audio_total,
+                    rate_limit_hits: snap.rate_limit_hits,
                     downloaded_bytes: snap.downloaded_bytes,
                     total_bytes_est: snap.total_bytes_est,
                     output_path: None,

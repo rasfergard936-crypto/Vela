@@ -11,6 +11,7 @@ use crate::output_path::{allocate_unique_output_path, parse_safe_output_dir};
 pub use crate::pipeline_resume::resume_job_pipeline;
 use crate::pipeline_types::{
     build_mux_request, estimate_media_bytes, map_engine_error, map_tool_error, FetchedMedia,
+    StageMetrics,
 };
 pub use crate::pipeline_types::{JobProgressEvent, PipelineContext};
 use crate::preflight::check_output_dir_disk_space;
@@ -62,6 +63,7 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
         0,
         est_bytes,
         ctx.initial_progress_pct,
+        StageMetrics::default(),
         None,
         None,
         &event_tx,
@@ -76,14 +78,36 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
                 let est = snap.total_bytes_est.unwrap_or(dl).max(dl);
                 let pct = snap.percent.max(ctx.initial_progress_pct);
                 tracing::info!(job_id = %ctx.job_id, downloaded_bytes = dl, percent = pct, "job paused with checkpoint preserved");
-                persist_and_emit(&ctx, &paused, dl, Some(est), pct, None, None, &event_tx).await;
+                persist_and_emit(
+                    &ctx,
+                    &paused,
+                    dl,
+                    Some(est),
+                    pct,
+                    StageMetrics::from(&snap),
+                    None,
+                    None,
+                    &event_tx,
+                )
+                .await;
             }
             return;
         }
         Err(crate::error::EngineError::Cancelled) => {
             if let Ok(cancelled) = transition(state, JobEvent::CancelRequested) {
                 tracing::warn!(job_id = %ctx.job_id, "job cancelled by user");
-                persist_and_emit(&ctx, &cancelled, 0, None, 0.0, None, None, &event_tx).await;
+                persist_and_emit(
+                    &ctx,
+                    &cancelled,
+                    0,
+                    None,
+                    0.0,
+                    StageMetrics::default(),
+                    None,
+                    None,
+                    &event_tx,
+                )
+                .await;
             }
             let _ = tokio::fs::remove_dir_all(&work_dir).await;
             return;
@@ -105,6 +129,7 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
         }
     };
 
+    let stage_metrics = StageMetrics::from(&last_snap);
     let expect_video = !ctx.media.container.is_audio_only();
     let mut tracker = MonotonicProgressTracker::new(1, 1);
     tracker.seed_initial(1, 1, last_snap.percent.max(96.0));
@@ -121,6 +146,7 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
                 total_bytes,
                 Some(total_bytes),
                 mux_snap.percent,
+                stage_metrics,
                 None,
                 None,
                 &event_tx,
@@ -147,6 +173,7 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
                 dl_bytes,
                 Some(dl_bytes),
                 mux_snap.percent,
+                stage_metrics,
                 None,
                 None,
                 &event_tx,
@@ -192,6 +219,7 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
         downloaded_bytes,
         Some(downloaded_bytes),
         ver_snap.percent,
+        stage_metrics,
         None,
         None,
         &event_tx,
@@ -241,6 +269,7 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
             verified.file_bytes,
             Some(verified.file_bytes),
             done_snap.percent,
+            stage_metrics,
             Some(out_str),
             None,
             &event_tx,
@@ -256,6 +285,7 @@ async fn persist_and_emit(
     downloaded_bytes: u64,
     total_bytes_est: Option<u64>,
     percent: f64,
+    metrics: StageMetrics,
     output_path: Option<String>,
     error_message: Option<String>,
     event_tx: &mpsc::Sender<JobProgressEvent>,
@@ -280,14 +310,25 @@ async fn persist_and_emit(
         .send(JobProgressEvent {
             job_id: ctx.job_id.clone(),
             title: ctx.media.title.clone(),
+            format_profile: ctx.media.format_profile,
             engine_kind: ctx.media.engine_kind,
+            thumbnail_url: ctx
+                .media
+                .thumbnail_url
+                .as_ref()
+                .map(|u| u.as_str().to_string()),
+            duration_sec: ctx.media.duration_secs,
+            summary: ctx.media.summary.clone(),
+            output_dir: ctx.output_dir.to_string_lossy().into_owned(),
             state: state.label().to_string(),
             percent,
             speed_bps: 0.0,
-            video_done: 0,
-            video_total: 0,
-            audio_done: 0,
-            audio_total: 0,
+            eta_secs: None,
+            video_done: metrics.video_done,
+            video_total: metrics.video_total,
+            audio_done: metrics.audio_done,
+            audio_total: metrics.audio_total,
+            rate_limit_hits: metrics.rate_limit_hits,
             downloaded_bytes,
             total_bytes_est,
             output_path,
@@ -315,5 +356,16 @@ async fn fail_job(
         code,
         user_message: message.clone(),
     });
-    persist_and_emit(ctx, &failed, 0, None, 0.0, None, Some(message), event_tx).await;
+    persist_and_emit(
+        ctx,
+        &failed,
+        0,
+        None,
+        0.0,
+        StageMetrics::default(),
+        None,
+        Some(message),
+        event_tx,
+    )
+    .await;
 }

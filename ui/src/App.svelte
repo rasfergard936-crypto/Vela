@@ -1,108 +1,157 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
   import type { UnlistenFn } from '@tauri-apps/api/event';
-  import TransferControls from './lib/TransferControls.svelte';
+  import ArchiveView from './lib/components/ArchiveView.svelte';
+  import DownloadsView from './lib/components/DownloadsView.svelte';
+  import Omnibar from './lib/components/Omnibar.svelte';
+  import ReadyView from './lib/components/ReadyView.svelte';
+  import SettingsModal from './lib/components/SettingsModal.svelte';
+  import Sidebar from './lib/components/Sidebar.svelte';
   import {
     cancelDownload,
     ensureToolsInstalled,
+    getAppSettings,
     getToolStatus,
-    getTransferSettings,
     listRecentJobs,
     onJobProgress,
     onToolInstallProgress,
+    onYtdlpUpdateProgress,
+    openLogsFolder,
     pauseDownload,
+    pickDownloadDir,
+    removeResolvedMedia,
+    renameJobTitle,
+    renameResolvedMedia,
     resolveUrl,
     resumeDownload,
     showInFolder,
     startDownload,
-    updateTransferSettings
+    updateAppSettings,
+    updateYtdlp
   } from './lib/ipc';
   import {
-    formatBytes,
-    formatBytesProgress,
-    formatDuration,
-    formatProfileLabel,
-    formatSpeed,
-    isActiveState,
-    stateLabel
-  } from './lib/format';
+    countActiveDownloads,
+    createQueuedJobEvent,
+    filterArchive,
+    mergeJobViews,
+    partitionDownloads,
+    sumActiveSpeedBps
+  } from './lib/jobState';
   import type {
+    ActiveTab,
+    AppSettingsDto,
+    ArchiveStatusFilter,
     FormatProfile,
     JobProgressEvent,
     JobSummaryDto,
     ResolvedMediaDto,
-    SpeedProfile,
     ToolInstallProgressDto,
-    ToolStatusDto
+    ToolStatusDto,
+    YtdlpUpdateProgressDto,
+    YtdlpUpdateResultDto
   } from './lib/types';
 
+  let activeTab = $state<ActiveTab>('downloads');
   let urlInput = $state('');
   let formatProfile = $state<FormatProfile>('mp4_universal');
-  let speedProfile = $state<SpeedProfile>('smart');
-  let maxBandwidthMbps = $state<number | null>(null);
   let resolving = $state(false);
   let installingTools = $state(false);
+  let updatingYtdlp = $state(false);
+  let settingsOpen = $state(false);
   let errorMsg = $state<string | null>(null);
+
   let toolStatus = $state<ToolStatusDto | null>(null);
   let toolInstallNote = $state<ToolInstallProgressDto | null>(null);
-  let resolved = $state<ResolvedMediaDto | null>(null);
-  let activeJob = $state<JobProgressEvent | null>(null);
-  let recentJobs = $state<JobSummaryDto[]>([]);
+  let ytdlpProgress = $state<YtdlpUpdateProgressDto | null>(null);
+  let ytdlpResult = $state<YtdlpUpdateResultDto | null>(null);
+  let ytdlpError = $state<string | null>(null);
 
-  const visibleRecentJobs = $derived(
-    activeJob ? recentJobs.filter((j) => j.id !== activeJob?.job_id) : recentJobs
+  let appSettings = $state<AppSettingsDto>({
+    download_dir: '',
+    default_format_profile: 'mp4_universal',
+    speed_profile: 'smart',
+    max_bandwidth_mbps: null,
+    theme: 'obsidian',
+    notifications_enabled: true
+  });
+
+  let readyItems = $state<ResolvedMediaDto[]>([]);
+  let recentJobs = $state<JobSummaryDto[]>([]);
+  let liveMap = $state<Record<string, JobProgressEvent>>({});
+
+  let archiveSearch = $state('');
+  let archiveFormatFilter = $state<FormatProfile | 'all'>('all');
+  let archiveStatusFilter = $state<ArchiveStatusFilter>('completed');
+
+  const mergedViews = $derived(mergeJobViews(recentJobs, liveMap));
+  const downloadViews = $derived(partitionDownloads(mergedViews));
+  const archiveTotalCompleted = $derived(
+    mergedViews.filter((v) => v.state === 'completed').length
   );
+  const archiveFilteredViews = $derived(
+    filterArchive(mergedViews, archiveSearch, archiveFormatFilter, archiveStatusFilter)
+  );
+  const activeDownloadsCount = $derived(countActiveDownloads(mergedViews));
+  const totalSpeedBps = $derived(sumActiveSpeedBps(mergedViews));
 
   let unlistenJob: UnlistenFn | null = null;
   let unlistenTool: UnlistenFn | null = null;
+  let unlistenYtdlp: UnlistenFn | null = null;
+
+  function applyTheme(theme: AppSettingsDto['theme']) {
+    document.documentElement.setAttribute('data-theme', theme);
+  }
 
   onMount(async () => {
     unlistenJob = await onJobProgress((ev) => {
-      activeJob = ev;
-      if (!isActiveState(ev.state)) {
+      liveMap = { ...liveMap, [ev.job_id]: ev };
+      if (ev.state === 'completed' || ev.state === 'failed' || ev.state === 'cancelled') {
         void refreshJobs();
       }
     });
     unlistenTool = await onToolInstallProgress((ev) => {
       toolInstallNote = ev;
     });
+    unlistenYtdlp = await onYtdlpUpdateProgress((ev) => {
+      ytdlpProgress = ev;
+    });
+
     try {
-      const [tools, settings] = await Promise.all([getToolStatus(), getTransferSettings()]);
+      const [tools, settings] = await Promise.all([getToolStatus(), getAppSettings()]);
       toolStatus = tools;
-      speedProfile = settings.speed_profile;
-      maxBandwidthMbps = settings.max_bandwidth_mbps;
+      appSettings = settings;
+      formatProfile = settings.default_format_profile;
+      applyTheme(settings.theme);
     } catch (err) {
       errorMsg = String(err);
     }
     await refreshJobs();
+    if (downloadViews.length === 0 && archiveTotalCompleted > 0) {
+      activeTab = 'archive';
+    } else if (downloadViews.length === 0 && readyItems.length === 0) {
+      activeTab = 'ready';
+    }
   });
 
   onDestroy(() => {
     unlistenJob?.();
     unlistenTool?.();
+    unlistenYtdlp?.();
   });
 
   async function refreshJobs() {
     try {
       recentJobs = await listRecentJobs();
     } catch {
-      // ignore initial read failure
+      // ignore transient read failure
     }
   }
 
-  async function handleSettingsChange(speed: SpeedProfile, maxMbps: number | null) {
-    speedProfile = speed;
-    maxBandwidthMbps = maxMbps;
-    try {
-      const saved = await updateTransferSettings({
-        speed_profile: speed,
-        max_bandwidth_mbps: maxMbps
-      });
-      speedProfile = saved.speed_profile;
-      maxBandwidthMbps = saved.max_bandwidth_mbps;
-    } catch (err) {
-      errorMsg = String(err);
-    }
+  async function handleSaveSettings(next: AppSettingsDto) {
+    const saved = await updateAppSettings(next);
+    appSettings = saved;
+    formatProfile = saved.default_format_profile;
+    applyTheme(saved.theme);
   }
 
   async function handleInstallTools() {
@@ -117,15 +166,29 @@
     }
   }
 
-  async function handleResolve(e?: SubmitEvent) {
-    e?.preventDefault();
-    const target = urlInput.trim();
+  async function handleUpdateYtdlp() {
+    updatingYtdlp = true;
+    ytdlpError = null;
+    ytdlpResult = null;
+    try {
+      ytdlpResult = await updateYtdlp();
+    } catch (err) {
+      ytdlpError = String(err);
+    } finally {
+      updatingYtdlp = false;
+    }
+  }
+
+  async function handleResolve(overrideUrl?: string) {
+    const target = (overrideUrl ?? urlInput).trim();
     if (!target || resolving) return;
     resolving = true;
     errorMsg = null;
-    resolved = null;
     try {
-      resolved = await resolveUrl(target, formatProfile);
+      const item = await resolveUrl(target, formatProfile);
+      readyItems = [item, ...readyItems];
+      urlInput = '';
+      activeTab = 'ready';
     } catch (err) {
       errorMsg = String(err);
     } finally {
@@ -133,32 +196,43 @@
     }
   }
 
-  async function handleStartDownload() {
-    if (!resolved) return;
-    errorMsg = null;
-    const picked = resolved;
+  async function handleRenameReady(token: string, newTitle: string) {
+    const updated = await renameResolvedMedia(token, newTitle);
+    readyItems = readyItems.map((item) => (item.token === token ? updated : item));
+  }
+
+  async function handleRemoveReady(token: string) {
+    readyItems = readyItems.filter((item) => item.token !== token);
     try {
-      const jobId = await startDownload(picked.token);
-      activeJob = {
-        job_id: jobId,
-        title: picked.title,
-        engine_kind: picked.engine_kind,
-        state: 'queued',
-        percent: 0,
-        speed_bps: 0,
-        video_done: 0,
-        video_total: 0,
-        audio_done: 0,
-        audio_total: 0,
-        downloaded_bytes: 0,
-        total_bytes_est: null,
-        output_path: null,
-        error_message: null
-      };
-      resolved = null;
+      await removeResolvedMedia(token);
+    } catch {
+      // ignore if already expired
+    }
+  }
+
+  async function handleStartDownload(token: string) {
+    const picked = readyItems.find((r) => r.token === token);
+    if (!picked) return;
+    errorMsg = null;
+    try {
+      const jobId = await startDownload(token);
+      readyItems = readyItems.filter((r) => r.token !== token);
+      liveMap = { ...liveMap, [jobId]: createQueuedJobEvent(picked, jobId) };
+      activeTab = 'downloads';
       void refreshJobs();
     } catch (err) {
       errorMsg = String(err);
+    }
+  }
+
+  async function handleRenameJob(jobId: string, newTitle: string) {
+    const updated = await renameJobTitle(jobId, newTitle);
+    recentJobs = recentJobs.map((j) => (j.id === jobId ? updated : j));
+    if (liveMap[jobId]) {
+      liveMap = {
+        ...liveMap,
+        [jobId]: { ...liveMap[jobId], title: updated.title, output_path: updated.output_path }
+      };
     }
   }
 
@@ -175,6 +249,7 @@
     errorMsg = null;
     try {
       await resumeDownload(jobId);
+      activeTab = 'downloads';
     } catch (err) {
       errorMsg = String(err);
     }
@@ -199,146 +274,94 @@
   }
 </script>
 
-<main class="shell">
-  <header class="topbar">
-    <div class="brand">
-      <span class="dot"></span>
-      <h1>Vela</h1>
-      <span class="subtitle">Faz 2</span>
-    </div>
-
-    <div class="tool-badge">
-      {#if toolStatus?.all_ready}
-        <span class="pill ok">Araçlar Hazır</span>
-      {:else}
-        <button class="btn ghost" disabled={installingTools} onclick={handleInstallTools}>
-          {installingTools ? toolInstallNote?.step ?? 'Kuruluyor...' : 'Araçları Kur'}
-        </button>
-      {/if}
-    </div>
-  </header>
-
-  <form class="omnibar" onsubmit={handleResolve}>
-    <input
-      type="url"
-      placeholder="Video veya .m3u8 / .mpd / .mp4 URL'si yapıştırın..."
-      bind:value={urlInput}
-      disabled={resolving}
-    />
-    <button class="btn primary" type="submit" disabled={resolving || !urlInput.trim()}>
-      {resolving ? 'Çözümleniyor...' : 'Çözümle'}
-    </button>
-  </form>
-
-  <TransferControls
-    {formatProfile}
-    {speedProfile}
-    {maxBandwidthMbps}
-    onFormatChange={(p) => (formatProfile = p)}
-    onSettingsChange={handleSettingsChange}
+<div class="studio-shell">
+  <Sidebar
+    {activeTab}
+    readyCount={readyItems.length}
+    downloadsCount={downloadViews.length}
+    {activeDownloadsCount}
+    archiveCount={archiveTotalCompleted}
+    {totalSpeedBps}
+    {toolStatus}
+    {installingTools}
+    {toolInstallNote}
+    onSelectTab={(tab) => (activeTab = tab)}
+    onInstallTools={handleInstallTools}
+    onOpenSettings={() => (settingsOpen = true)}
   />
 
-  {#if errorMsg}
-    <section class="banner error">{errorMsg}</section>
-  {/if}
+  <main class="workspace">
+    <Omnibar
+      {urlInput}
+      {formatProfile}
+      {resolving}
+      {errorMsg}
+      onUrlChange={(val) => (urlInput = val)}
+      onFormatChange={(p) => (formatProfile = p)}
+      onResolve={handleResolve}
+      onDismissError={() => (errorMsg = null)}
+    />
 
-  {#if resolved}
-    <section class="card preview">
-      <div class="meta">
-        <h2>{resolved.title}</h2>
-        <p class="muted tabular">
-          {resolved.summary} · {formatProfileLabel(resolved.format_profile)} · Süre: {formatDuration(resolved.duration_secs)}
-        </p>
-        <p class="path">Kayıt: <code>{resolved.default_output_dir}</code></p>
-      </div>
-      <button class="btn primary" onclick={handleStartDownload}>İndir</button>
-    </section>
-  {/if}
-
-  {#if activeJob}
-    <section class="card active">
-      <div class="row-top">
-        <div>
-          <h3>{activeJob.title}</h3>
-          <span class="state-chip {activeJob.state}">{stateLabel(activeJob.state)}</span>
+    <section class="workspace-body">
+      {#if activeTab === 'ready'}
+        <div class="section-header">
+          <h2>Hazır Medyalar</h2>
+          <span class="section-count tabular">{readyItems.length} öğe</span>
         </div>
-        <div class="stats tabular">
-          <span class="pct">%{activeJob.percent.toFixed(1)}</span>
-          {#if activeJob.state === 'downloading' || activeJob.state === 'rate_limited'}
-            <span class="muted">{formatSpeed(activeJob.speed_bps)}</span>
-          {/if}
+        <ReadyView
+          items={readyItems}
+          onStart={handleStartDownload}
+          onRemove={handleRemoveReady}
+          onRename={handleRenameReady}
+        />
+      {:else if activeTab === 'downloads'}
+        <div class="section-header">
+          <h2>İndirmeler</h2>
+          <span class="section-count tabular">{downloadViews.length} görev</span>
         </div>
-      </div>
-
-      <div class="track">
-        <div class="fill" style="width: {Math.min(100, Math.max(0, activeJob.percent))}%"></div>
-      </div>
-
-      <div class="row-bottom">
-        <span class="muted tabular">
-          {#if (activeJob.engine_kind === 'native_hls' || activeJob.engine_kind === 'native_dash') && (activeJob.video_total > 0 || activeJob.audio_total > 0)}
-            Video: {activeJob.video_done}/{activeJob.video_total}
-            {#if activeJob.audio_total > 0}
-              · Ses: {activeJob.audio_done}/{activeJob.audio_total}
-            {/if}
-            · {formatBytesProgress(activeJob.downloaded_bytes, activeJob.total_bytes_est)}
-          {:else if activeJob.state === 'completed'}
-            {formatBytes(activeJob.downloaded_bytes)}
-          {:else}
-            {formatBytesProgress(activeJob.downloaded_bytes, activeJob.total_bytes_est)}
-          {/if}
-        </span>
-        <div class="actions">
-          {#if activeJob.state === 'downloading' || activeJob.state === 'rate_limited'}
-            <button class="btn ghost" onclick={() => handlePause(activeJob!.job_id)}>Duraklat</button>
-            <button class="btn ghost" onclick={() => handleCancel(activeJob!.job_id)}>İptal</button>
-          {:else if isActiveState(activeJob.state)}
-            <button class="btn ghost" onclick={() => handleCancel(activeJob!.job_id)}>İptal</button>
-          {:else if activeJob.state === 'paused'}
-            <button class="btn primary" onclick={() => handleResume(activeJob!.job_id)}>Devam Et</button>
-            <button class="btn ghost" onclick={() => handleCancel(activeJob!.job_id)}>İptal</button>
-          {:else if activeJob.state === 'completed' && activeJob.output_path}
-            <button class="btn primary" onclick={() => handleShowFolder(activeJob?.output_path ?? null)}>
-              Klasörde Göster
-            </button>
-          {/if}
+        <DownloadsView
+          items={downloadViews}
+          onPause={handlePause}
+          onResume={handleResume}
+          onCancel={handleCancel}
+          onShowFolder={handleShowFolder}
+          onRename={handleRenameJob}
+        />
+      {:else}
+        <div class="section-header">
+          <h2>Arşiv</h2>
+          <span class="section-count tabular">{archiveFilteredViews.length} kayıt</span>
         </div>
-      </div>
-
-      {#if activeJob.error_message}
-        <p class="err-inline">{activeJob.error_message}</p>
+        <ArchiveView
+          items={archiveFilteredViews}
+          searchQuery={archiveSearch}
+          formatFilter={archiveFormatFilter}
+          statusFilter={archiveStatusFilter}
+          onSearchChange={(q) => (archiveSearch = q)}
+          onFormatFilterChange={(f) => (archiveFormatFilter = f)}
+          onStatusFilterChange={(s) => (archiveStatusFilter = s)}
+          onPause={handlePause}
+          onResume={handleResume}
+          onCancel={handleCancel}
+          onShowFolder={handleShowFolder}
+          onRename={handleRenameJob}
+        />
       {/if}
     </section>
-  {/if}
+  </main>
 
-  {#if visibleRecentJobs.length > 0}
-    <section class="recent">
-      <h4>Son İndirmeler</h4>
-      <div class="list">
-        {#each visibleRecentJobs as job (job.id)}
-          <div class="recent-item">
-            <div class="recent-info">
-              <span class="recent-title">{job.title}</span>
-              <span class="muted tabular">
-                {stateLabel(job.state)} · {formatProfileLabel(job.format_profile)} · %{job.progress_pct.toFixed(0)} · {formatBytes(job.downloaded_bytes)}
-              </span>
-              {#if job.state === 'failed' && job.error_message}
-                <span class="err-inline">{job.error_message}</span>
-              {/if}
-            </div>
-            <div class="actions">
-              {#if job.state === 'paused'}
-                <button class="btn primary small" onclick={() => handleResume(job.id)}>Devam Et</button>
-                <button class="btn ghost small" onclick={() => handleCancel(job.id)}>İptal</button>
-              {:else if job.state === 'completed' && job.output_path}
-                <button class="btn ghost small" onclick={() => handleShowFolder(job.output_path)}>
-                  Klasörde Göster
-                </button>
-              {/if}
-            </div>
-          </div>
-        {/each}
-      </div>
-    </section>
-  {/if}
-</main>
+  <SettingsModal
+    open={settingsOpen}
+    settings={appSettings}
+    ytdlpReady={toolStatus?.yt_dlp_ready ?? false}
+    {updatingYtdlp}
+    {ytdlpProgress}
+    {ytdlpResult}
+    {ytdlpError}
+    onClose={() => (settingsOpen = false)}
+    onSave={handleSaveSettings}
+    onPickDir={pickDownloadDir}
+    onUpdateYtdlp={handleUpdateYtdlp}
+    onOpenLogs={openLogsFolder}
+  />
+</div>

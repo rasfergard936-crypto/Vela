@@ -1,14 +1,15 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{watch, Mutex};
 use vela_core::media_select::ResolvedMedia;
-use vela_core::types::{EngineKind, FormatProfile, SpeedProfile, TransferOptions};
+use vela_core::types::{EngineKind, FormatProfile, SpeedProfile};
 use vela_engine::rate_control::StopSignal;
 use vela_store::models::JobRecord;
-use vela_store::Store;
+use vela_store::{JobStreamSummary, Store};
 use vela_tools::paths::{ToolPaths, ToolStatus};
 use vela_tools::win_job::ProcessJob;
 
@@ -47,15 +48,6 @@ pub struct TransferSettingsDto {
     pub max_bandwidth_mbps: Option<u32>,
 }
 
-impl From<&TransferSettingsDto> for TransferOptions {
-    fn from(dto: &TransferSettingsDto) -> Self {
-        Self {
-            speed_profile: dto.speed_profile,
-            max_bandwidth_mbps: dto.max_bandwidth_mbps.filter(|&v| v > 0),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResolvedMediaDto {
     pub token: String,
@@ -76,6 +68,8 @@ pub struct JobSummaryDto {
     pub id: String,
     pub title: String,
     pub source_url: String,
+    pub thumbnail_url: Option<String>,
+    pub output_dir: String,
     pub format_profile: FormatProfile,
     pub engine_kind: EngineKind,
     pub state: String,
@@ -85,10 +79,16 @@ pub struct JobSummaryDto {
     pub output_path: Option<String>,
     pub error_message: Option<String>,
     pub duration_sec: Option<f64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub video_done: u64,
+    pub video_total: u64,
+    pub audio_done: u64,
+    pub audio_total: u64,
 }
 
-impl From<JobRecord> for JobSummaryDto {
-    fn from(r: JobRecord) -> Self {
+impl JobSummaryDto {
+    pub fn from_record_with_streams(r: JobRecord, streams: JobStreamSummary) -> Self {
         let error_message = match &r.state {
             vela_core::state::JobState::Failed { user_message, .. } => Some(user_message.clone()),
             _ => None,
@@ -97,6 +97,8 @@ impl From<JobRecord> for JobSummaryDto {
             id: r.id,
             title: r.title,
             source_url: r.source_url,
+            thumbnail_url: r.thumbnail_url,
+            output_dir: r.output_dir,
             format_profile: r.format_profile,
             engine_kind: r.engine_kind,
             state: r.state.label().to_string(),
@@ -106,7 +108,19 @@ impl From<JobRecord> for JobSummaryDto {
             output_path: r.output_path,
             error_message,
             duration_sec: r.duration_sec,
+            created_at: r.created_at,
+            updated_at: r.updated_at,
+            video_done: streams.video_done,
+            video_total: streams.video_total,
+            audio_done: streams.audio_done,
+            audio_total: streams.audio_total,
         }
+    }
+}
+
+impl From<JobRecord> for JobSummaryDto {
+    fn from(r: JobRecord) -> Self {
+        Self::from_record_with_streams(r, JobStreamSummary::default())
     }
 }
 
@@ -121,8 +135,11 @@ pub struct AppState {
     pub tools: ToolPaths,
     pub process_job: Arc<ProcessJob>,
     pub default_output_dir: PathBuf,
+    pub log_dir: PathBuf,
     pub resolved_cache: Arc<Mutex<HashMap<String, ResolvedEntry>>>,
     pub active_controls: Arc<Mutex<HashMap<String, watch::Sender<StopSignal>>>>,
+    active_job_count: Arc<AtomicUsize>,
+    quitting: Arc<AtomicBool>,
 }
 
 impl AppState {
@@ -131,14 +148,44 @@ impl AppState {
         tools: ToolPaths,
         process_job: Arc<ProcessJob>,
         default_output_dir: PathBuf,
+        log_dir: PathBuf,
     ) -> Self {
         Self {
             store,
             tools,
             process_job,
             default_output_dir,
+            log_dir,
             resolved_cache: Arc::new(Mutex::new(HashMap::new())),
             active_controls: Arc::new(Mutex::new(HashMap::new())),
+            active_job_count: Arc::new(AtomicUsize::new(0)),
+            quitting: Arc::new(AtomicBool::new(false)),
         }
+    }
+
+    pub fn active_job_count(&self) -> usize {
+        self.active_job_count.load(Ordering::SeqCst)
+    }
+
+    pub fn is_quitting(&self) -> bool {
+        self.quitting.load(Ordering::SeqCst)
+    }
+
+    pub fn request_quit(&self) {
+        self.quitting.store(true, Ordering::SeqCst);
+    }
+
+    pub async fn register_active_job(&self, job_id: String, tx: watch::Sender<StopSignal>) {
+        let mut guard = self.active_controls.lock().await;
+        guard.insert(job_id, tx);
+        self.active_job_count.store(guard.len(), Ordering::SeqCst);
+    }
+
+    pub fn active_controls_handle(&self) -> Arc<Mutex<HashMap<String, watch::Sender<StopSignal>>>> {
+        Arc::clone(&self.active_controls)
+    }
+
+    pub fn active_count_handle(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.active_job_count)
     }
 }

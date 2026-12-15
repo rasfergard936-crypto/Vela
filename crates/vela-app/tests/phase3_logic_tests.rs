@@ -1,0 +1,246 @@
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use vela_app::desktop::{build_job_notification, decide_window_close_action, CloseAction};
+use vela_app::rename::{apply_resolved_rename, rename_persisted_job};
+use vela_app::settings::{load_app_settings, save_app_settings, AppSettingsDto};
+use vela_app::state::ResolvedEntry;
+use vela_core::error::ErrorCode;
+use vela_core::media_select::{ResolvedMedia, SelectedStreamPlan};
+use vela_core::path::SanitizedFilename;
+use vela_core::state::JobState;
+use vela_core::types::{EngineKind, FormatProfile, OutputContainer, SpeedProfile, ThemeMode};
+use vela_core::url::SafeHttpUrl;
+use vela_store::models::NewJobRecord;
+use vela_store::Store;
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn new(label: &str) -> std::io::Result<Self> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("vela_p3_{label}_{nanos}"));
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self(dir))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[test]
+fn settings_defaults_legacy_migration_roundtrip_and_safe_dir_validation() {
+    let temp = TempDirGuard::new("settings").expect("temp dir");
+    let default_dir = temp.path().join("DefaultDownloads");
+    std::fs::create_dir_all(&default_dir).expect("create default dir");
+    let custom_dir = temp.path().join("CustomDownloads");
+
+    let store = Store::open_in_memory().expect("store");
+    let initial = load_app_settings(&store, &default_dir);
+    assert_eq!(initial.theme, ThemeMode::Obsidian);
+    assert_eq!(initial.default_format_profile, FormatProfile::Mp4Universal);
+    assert_eq!(initial.speed_profile, SpeedProfile::Smart);
+    assert_eq!(initial.max_bandwidth_mbps, None);
+    assert!(initial.notifications_enabled);
+    assert_eq!(initial.download_dir, default_dir.to_string_lossy().as_ref());
+
+    // Legacy transfer_settings migration when app_settings is absent
+    store
+        .set_setting(
+            "transfer_settings",
+            &serde_json::json!({
+                "speed_profile": "fast",
+                "max_bandwidth_mbps": 10
+            }),
+        )
+        .expect("set legacy");
+    let migrated = load_app_settings(&store, &default_dir);
+    assert_eq!(migrated.speed_profile, SpeedProfile::Fast);
+    assert_eq!(migrated.max_bandwidth_mbps, Some(10));
+    assert_eq!(migrated.theme, ThemeMode::Obsidian);
+
+    // Save valid full settings
+    let next = AppSettingsDto {
+        download_dir: custom_dir.to_string_lossy().into_owned(),
+        default_format_profile: FormatProfile::MkvOriginal,
+        speed_profile: SpeedProfile::Gentle,
+        max_bandwidth_mbps: Some(5),
+        theme: ThemeMode::Paper,
+        notifications_enabled: false,
+    };
+    let saved = save_app_settings(&store, &next, &default_dir).expect("save settings");
+    assert_eq!(saved.theme, ThemeMode::Paper);
+    assert_eq!(saved.default_format_profile, FormatProfile::MkvOriginal);
+    assert_eq!(saved.speed_profile, SpeedProfile::Gentle);
+    assert_eq!(saved.max_bandwidth_mbps, Some(5));
+    assert!(!saved.notifications_enabled);
+    assert!(custom_dir.is_dir());
+
+    let reloaded = load_app_settings(&store, &default_dir);
+    assert_eq!(reloaded, saved);
+
+    // Reject forbidden paths
+    for bad in [
+        r"C:\",
+        r"\\server\share\vid",
+        r"C:\Windows\System32",
+        "bad\0path",
+    ] {
+        let mut bad_dto = saved.clone();
+        bad_dto.download_dir = bad.to_string();
+        assert!(
+            save_app_settings(&store, &bad_dto, &default_dir).is_err(),
+            "expected {bad} to be rejected"
+        );
+    }
+
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let mut vela_dir = saved.clone();
+        vela_dir.download_dir = PathBuf::from(local)
+            .join("Vela")
+            .join("bin")
+            .to_string_lossy()
+            .into_owned();
+        assert!(save_app_settings(&store, &vela_dir, &default_dir).is_err());
+    }
+}
+
+#[test]
+fn inline_rename_sanitizes_resolved_media_and_renames_persisted_jobs_and_files() {
+    let temp = TempDirGuard::new("rename").expect("temp dir");
+    let out_dir = temp.path().join("out");
+    std::fs::create_dir_all(&out_dir).expect("create out dir");
+
+    let url = SafeHttpUrl::parse("https://example.com/v.mp4").expect("url");
+    let mut entry = ResolvedEntry {
+        source_url: url.as_str().to_string(),
+        media: ResolvedMedia {
+            title: "Original".to_string(),
+            sanitized_title: SanitizedFilename::from_raw("Original"),
+            duration_secs: Some(12.0),
+            thumbnail_url: None,
+            summary: "1080p".to_string(),
+            engine_kind: EngineKind::NativeDirect,
+            container: OutputContainer::Mp4,
+            format_profile: FormatProfile::Mp4Universal,
+            audio_copy_ok: true,
+            plan: SelectedStreamPlan::YtdlpFallback {
+                source_url: url,
+                format_profile: FormatProfile::Mp4Universal,
+            },
+        },
+    };
+
+    assert!(apply_resolved_rename(&mut entry, "   ").is_err());
+    let clean = apply_resolved_rename(&mut entry, "My: Bad*Title?").expect("sanitize");
+    assert_eq!(clean.as_str(), "My Bad Title");
+    assert_eq!(entry.media.title, "My Bad Title");
+    assert_eq!(entry.media.sanitized_title.as_str(), "My Bad Title");
+
+    let reserved = apply_resolved_rename(&mut entry, "CON").expect("reserved");
+    assert_eq!(reserved.as_str(), "_CON");
+
+    let store = Store::open_in_memory().expect("store");
+    let mk_job = |id: &str, title: &str| NewJobRecord {
+        id: id.to_string(),
+        source_url: "https://example.com/v.mp4".to_string(),
+        title: title.to_string(),
+        thumbnail_url: None,
+        output_dir: out_dir.to_string_lossy().into_owned(),
+        format_profile: FormatProfile::Mp4Universal,
+        quality_target: "best".to_string(),
+        engine_kind: EngineKind::NativeDirect,
+        duration_sec: Some(10.0),
+    };
+
+    // Paused job rename
+    store
+        .insert_job(&mk_job("j-paused", "Old Paused"))
+        .expect("ins");
+    store
+        .update_job_state("j-paused", &JobState::Paused, 100, 50, 50.0)
+        .expect("pause");
+    let active = HashSet::from(["j-active".to_string()]);
+    let paused_updated = rename_persisted_job(&store, &active, "j-paused", "New: Paused*Name")
+        .expect("rename paused");
+    assert_eq!(paused_updated.title, "New Paused Name");
+
+    // Active job cannot be renamed
+    store
+        .insert_job(&mk_job("j-active", "Active"))
+        .expect("ins");
+    assert!(rename_persisted_job(&store, &active, "j-active", "Other").is_err());
+
+    // Completed job renames file on disk and handles collision uniquely
+    let old_file = out_dir.join("Old Done.mp4");
+    std::fs::write(&old_file, b"video-bytes").expect("write old file");
+    let collision = out_dir.join("Target Name.mp4");
+    std::fs::write(&collision, b"existing").expect("write collision");
+
+    store
+        .insert_job(&mk_job("j-done", "Old Done"))
+        .expect("ins");
+    store
+        .update_job_state(
+            "j-done",
+            &JobState::Completed {
+                output_path: old_file.clone(),
+                total_bytes: 11,
+            },
+            11,
+            11,
+            100.0,
+        )
+        .expect("complete");
+
+    let done_updated =
+        rename_persisted_job(&store, &active, "j-done", "Target*Name").expect("rename done");
+    assert_eq!(done_updated.title, "Target Name");
+    let new_path = PathBuf::from(done_updated.output_path.expect("new output path"));
+    assert!(new_path.is_file());
+    assert!(!old_file.exists());
+    assert_eq!(
+        new_path.file_name().and_then(|n| n.to_str()),
+        Some("Target Name (2).mp4")
+    );
+}
+
+#[test]
+fn desktop_tray_close_and_notification_policies_match_spec() {
+    assert_eq!(decide_window_close_action(0, false), CloseAction::ExitApp);
+    assert_eq!(
+        decide_window_close_action(2, false),
+        CloseAction::HideToTray
+    );
+    assert_eq!(decide_window_close_action(2, true), CloseAction::ExitApp);
+
+    // Completed & unfocused & enabled -> toast
+    let ok_toast =
+        build_job_notification("completed", "Clip", None, false, true).expect("completed toast");
+    assert_eq!(ok_toast.title, "İndirme Tamamlandı");
+    assert!(ok_toast.body.contains("Clip"));
+
+    // Failed & unfocused & enabled -> toast
+    let err_toast = build_job_notification("failed", "Clip", Some("403 Forbidden"), false, true)
+        .expect("failed toast");
+    assert_eq!(err_toast.title, "İndirme Başarısız");
+    assert!(err_toast.body.contains("403 Forbidden"));
+
+    // Focused or disabled or non-terminal -> None
+    assert!(build_job_notification("completed", "Clip", None, true, true).is_none());
+    assert!(build_job_notification("completed", "Clip", None, false, false).is_none());
+    assert!(build_job_notification("downloading", "Clip", None, false, true).is_none());
+    assert!(build_job_notification("paused", "Clip", None, false, true).is_none());
+    assert!(build_job_notification("cancelled", "Clip", None, false, true).is_none());
+
+    let _ = ErrorCode::NetworkFailed;
+}

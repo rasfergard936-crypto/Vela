@@ -1,4 +1,4 @@
-import type { FormatProfile } from './types';
+import type { EngineKind, FormatProfile } from './types';
 
 export function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
@@ -46,6 +46,22 @@ export function formatDuration(seconds: number | null): string {
   const secs = total % 60;
   const pad = (n: number) => String(n).padStart(2, '0');
   return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+export function formatEta(seconds: number | null): string {
+  if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return '--:--';
+  if (seconds === 0) return '00:00';
+  return formatDuration(seconds);
+}
+
+export function formatTimestamp(unixMs: number): string {
+  if (!Number.isFinite(unixMs) || unixMs <= 0) return '—';
+  return new Date(unixMs).toLocaleString('tr-TR', {
+    day: '2-digit',
+    month: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit'
+  });
 }
 
 export function stateLabel(state: string): string {
@@ -96,5 +112,31 @@ export function formatProfileLabel(profile: FormatProfile): string {
       return 'Ses (M4A)';
     case 'audio_mp3':
       return 'Ses (MP3)';
+  }
+}
+
+export function formatProfileShort(profile: FormatProfile): string {
+  switch (profile) {
+    case 'mp4_universal':
+      return 'MP4';
+    case 'mkv_original':
+      return 'MKV';
+    case 'audio_m4a':
+      return 'M4A';
+    case 'audio_mp3':
+      return 'MP3';
+  }
+}
+
+export function engineKindLabel(engine: EngineKind): string {
+  switch (engine) {
+    case 'native_hls':
+      return 'Native HTTP/2 · HLS';
+    case 'native_dash':
+      return 'Native HTTP/2 · DASH';
+    case 'native_direct':
+      return 'Native HTTP/2 · Range/Doğrudan';
+    case 'ytdlp_fallback':
+      return 'yt-dlp Yedek Motor';
   }
 }

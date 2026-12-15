@@ -8,7 +8,9 @@ use vela_core::media_select::{
 };
 use vela_core::path::SafeDownloadDir;
 use vela_core::progress::MonotonicProgressTracker;
-use vela_core::types::{EngineKind, FormatProfile, OutputContainer, SpeedProfile, TransferOptions};
+use vela_core::types::{
+    EngineKind, FormatProfile, OutputContainer, SpeedProfile, ThemeMode, TransferOptions,
+};
 use vela_core::url::SafeHttpUrl;
 
 fn make_fmt(
@@ -298,4 +300,18 @@ fn safe_download_dir_and_proxy_auth_header_scoping() {
     assert!((tracker.current_percent() - 50.0).abs() < 0.001);
     let snap = tracker.update_download(1, 0, 100.0);
     assert!((snap.percent - 50.0).abs() < 0.001);
+}
+
+#[test]
+fn theme_mode_and_format_profile_defaults_and_parsing() {
+    assert_eq!(FormatProfile::default(), FormatProfile::Mp4Universal);
+    assert_eq!(ThemeMode::default(), ThemeMode::Obsidian);
+    assert_eq!(ThemeMode::Obsidian.as_str(), "obsidian");
+    assert_eq!(ThemeMode::Paper.as_str(), "paper");
+    assert_eq!(
+        "obsidian".parse::<ThemeMode>().unwrap(),
+        ThemeMode::Obsidian
+    );
+    assert_eq!("paper".parse::<ThemeMode>().unwrap(), ThemeMode::Paper);
+    assert!("neon".parse::<ThemeMode>().is_err());
 }

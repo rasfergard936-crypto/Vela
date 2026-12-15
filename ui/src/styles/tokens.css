@@ -1,23 +1,66 @@
-:root {
+:root,
+[data-theme='obsidian'] {
+  color-scheme: dark;
   --bg-canvas: #0B0D12;
   --bg-sidebar: #11141C;
   --bg-card: #171B26;
   --bg-card-hover: #1D2231;
+  --bg-input: #0F1219;
+  --bg-drawer: #121620;
+  --bg-overlay: rgba(5, 7, 11, 0.72);
   --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-strong: rgba(255, 255, 255, 0.14);
   --text-primary: #F1F5F9;
   --text-secondary: #94A3B8;
   --text-muted: #64748B;
   --accent: #5B7CFA;
   --accent-hover: #4C6EF5;
+  --accent-soft: rgba(91, 124, 250, 0.14);
   --progress-gradient: linear-gradient(90deg, #4F7CFF, #22D3EE);
   --state-success: #22C55E;
+  --success-soft: rgba(34, 197, 94, 0.14);
   --state-warning: #F59E0B;
+  --warning-soft: rgba(245, 158, 11, 0.14);
   --state-danger: #F43F5E;
+  --danger-soft: rgba(244, 63, 94, 0.14);
+  --danger-text: #FDA4AF;
   --state-process: #A855F7;
+  --process-soft: rgba(168, 85, 247, 0.14);
+  --shadow-modal: 0 24px 60px rgba(0, 0, 0, 0.55);
 
   --font-display: 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif;
   --font-body: 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
   --font-mono: 'Cascadia Mono', Consolas, monospace;
+}
+
+[data-theme='paper'] {
+  color-scheme: light;
+  --bg-canvas: #F8FAFC;
+  --bg-sidebar: #F1F5F9;
+  --bg-card: #FFFFFF;
+  --bg-card-hover: #EEF2F7;
+  --bg-input: #FFFFFF;
+  --bg-drawer: #F8FAFC;
+  --bg-overlay: rgba(15, 23, 42, 0.42);
+  --border-subtle: #E2E8F0;
+  --border-strong: #CBD5E1;
+  --text-primary: #0F172A;
+  --text-secondary: #475569;
+  --text-muted: #64748B;
+  --accent: #4361EE;
+  --accent-hover: #3651D4;
+  --accent-soft: rgba(67, 97, 238, 0.11);
+  --progress-gradient: linear-gradient(90deg, #4F7CFF, #22D3EE);
+  --state-success: #16A34A;
+  --success-soft: rgba(22, 163, 74, 0.12);
+  --state-warning: #D97706;
+  --warning-soft: rgba(217, 119, 6, 0.12);
+  --state-danger: #E11D48;
+  --danger-soft: rgba(225, 29, 72, 0.1);
+  --danger-text: #BE123C;
+  --state-process: #9333EA;
+  --process-soft: rgba(147, 51, 234, 0.1);
+  --shadow-modal: 0 20px 50px rgba(15, 23, 42, 0.18);
 }
 
 * {
@@ -26,26 +69,37 @@
 
 html,
 body {
+  height: 100%;
   margin: 0;
   padding: 0;
   background: var(--bg-canvas);
   color: var(--text-primary);
   font-family: var(--font-body);
-  font-size: 14px;
+  font-size: 13.5px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   user-select: none;
+  overflow: hidden;
+}
+
+#app {
+  height: 100%;
 }
 
 .tabular {
   font-variant-numeric: tabular-nums;
 }
 
-button {
-  font-family: var(--font-body);
-  cursor: pointer;
+.mono {
+  font-family: var(--font-mono);
 }
 
-input {
+button,
+input,
+select {
   font-family: var(--font-body);
+}
+
+button {
+  cursor: pointer;
 }

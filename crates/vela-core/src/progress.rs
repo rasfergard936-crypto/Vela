@@ -4,6 +4,55 @@ use std::time::Duration;
 const DEFAULT_SPEED_WINDOW: Duration = Duration::from_secs(3);
 const MIN_SPEED_WINDOW: Duration = Duration::from_millis(100);
 const BUCKET_GRANULARITY: Duration = Duration::from_millis(50);
+const MAX_SANE_ETA_SECS: u64 = 7 * 86_400;
+
+/// Estimates remaining transfer duration in seconds from known byte totals and current throughput.
+pub fn estimate_eta_secs(
+    downloaded_bytes: u64,
+    total_bytes_est: Option<u64>,
+    speed_bps: f64,
+) -> Option<u64> {
+    let total = total_bytes_est?;
+    if total == 0 || !speed_bps.is_finite() || speed_bps < 1.0 {
+        return None;
+    }
+    if downloaded_bytes >= total {
+        return Some(0);
+    }
+    let remaining = total.saturating_sub(downloaded_bytes) as f64;
+    let secs = (remaining / speed_bps).ceil();
+    if !secs.is_finite() || secs < 0.0 || secs > (MAX_SANE_ETA_SECS as f64) {
+        return None;
+    }
+    Some(secs as u64)
+}
+
+/// Estimates remaining seconds using known byte totals or falling back to download-span progress.
+pub fn estimate_eta_from_progress(
+    downloaded_bytes: u64,
+    total_bytes_est: Option<u64>,
+    percent: f64,
+    speed_bps: f64,
+) -> Option<u64> {
+    if let Some(eta) = estimate_eta_secs(downloaded_bytes, total_bytes_est, speed_bps) {
+        return Some(eta);
+    }
+    if downloaded_bytes == 0
+        || !percent.is_finite()
+        || !speed_bps.is_finite()
+        || speed_bps < 1.0
+        || percent <= 1.0
+        || percent >= 96.0
+    {
+        return None;
+    }
+    let fraction = percent / 96.0;
+    let implied_total = ((downloaded_bytes as f64) / fraction).round();
+    if !implied_total.is_finite() || implied_total <= (downloaded_bytes as f64) {
+        return None;
+    }
+    estimate_eta_secs(downloaded_bytes, Some(implied_total as u64), speed_bps)
+}
 
 /// Measures recent transfer throughput over a fixed sliding time window.
 #[derive(Debug, Clone)]
