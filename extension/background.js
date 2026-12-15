@@ -108,11 +108,20 @@ async function clearTab(tabId, nextUrl = '', nextTitle = '') {
   await persistTab(tabId);
 }
 
+function mergeHeaders(baseList, extraList) {
+  const byLower = new Map();
+  for (const pair of baseList || []) {
+    if (pair?.[0] && pair?.[1]) byLower.set(String(pair[0]).toLowerCase(), [pair[0], pair[1]]);
+  }
+  for (const pair of extraList || []) {
+    if (pair?.[0] && pair?.[1]) byLower.set(String(pair[0]).toLowerCase(), [pair[0], pair[1]]);
+  }
+  return Array.from(byLower.values());
+}
+
 function rememberHeaders(st, url, headers) {
   if (!url || !headers || headers.length === 0) return;
-  const merged = new Map(st.recentHeaders.get(url) || []);
-  for (const [k, v] of headers) merged.set(k, v);
-  st.recentHeaders.set(url, Array.from(merged.entries()));
+  st.recentHeaders.set(url, mergeHeaders(st.recentHeaders.get(url), headers));
   if (st.recentHeaders.size > 50) st.recentHeaders.delete(st.recentHeaders.keys().next().value);
 }
 
@@ -120,16 +129,15 @@ function recordCandidate(tabId, entry) {
   const st = ensureTab(tabId);
   if (!entry.url || velaIsSensitiveUrl(entry.url) || (st.pageUrl && velaIsSensitiveUrl(st.pageUrl))) return false;
   const prev = st.items.get(entry.url) || { url: entry.url, headers: [], eme_encrypted: st.eme };
-  const hdrMap = new Map(prev.headers);
-  for (const [k, v] of st.recentHeaders.get(entry.base_url || entry.url) || []) hdrMap.set(k, v);
-  for (const [k, v] of entry.headers || []) hdrMap.set(k, v);
+  let mergedHdrs = mergeHeaders(prev.headers, st.recentHeaders.get(entry.base_url || entry.url));
+  mergedHdrs = mergeHeaders(mergedHdrs, entry.headers);
   st.items.set(entry.url, {
     url: entry.url,
     base_url: entry.base_url || prev.base_url || null,
     page_url: entry.page_url || st.pageUrl || null,
     title: entry.title || st.title || prev.title || null,
     mime_type: entry.mime_type || prev.mime_type || null,
-    headers: Array.from(hdrMap.entries()),
+    headers: mergedHdrs,
     manifest_body: entry.manifest_body || prev.manifest_body || null,
     eme_encrypted: Boolean(prev.eme_encrypted || entry.eme_encrypted || st.eme)
   });
@@ -137,6 +145,11 @@ function recordCandidate(tabId, entry) {
   updateBadge(tabId);
   return true;
 }
+
+chrome.webRequest.onBeforeRequest.addListener((d) => {
+  if (d.tabId < 0 || (d.frameId ?? 0) !== 0) return;
+  withTab(d.tabId, () => clearTab(d.tabId, d.url || '', ''));
+}, { urls: ['http://*/*', 'https://*/*'], types: ['main_frame'] });
 
 chrome.webRequest.onBeforeSendHeaders.addListener((d) => {
   if (d.tabId < 0 || velaIsSensitiveUrl(d.url) || (d.initiator && velaIsSensitiveUrl(d.initiator))) return;
@@ -148,12 +161,12 @@ chrome.webRequest.onBeforeSendHeaders.addListener((d) => {
   withTab(d.tabId, async () => {
     const st = ensureTab(d.tabId);
     let dirty = false;
-    if (d.type === 'xmlhttprequest' && headers.length > 0) {
+    if ((isMedia || d.type === 'xmlhttprequest') && headers.length > 0) {
       rememberHeaders(st, d.url, headers);
       dirty = true;
     }
     if (isMedia) {
-      dirty = recordCandidate(d.tabId, { url: d.url, page_url: d.initiator || null, headers }) || dirty;
+      dirty = recordCandidate(d.tabId, { url: d.url, page_url: st.pageUrl || d.initiator || null, headers }) || dirty;
     } else if (st.items.has(d.url)) {
       dirty = recordCandidate(d.tabId, { url: d.url, headers }) || dirty;
     }
@@ -174,17 +187,23 @@ chrome.webRequest.onHeadersReceived.addListener((d) => {
 
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   const nextUrl = info.url || tab?.url || '';
+  const nextTitle = info.title || tab?.title || '';
   withTab(tabId, async () => {
     const st = ensureTab(tabId);
-    const urlChanged = Boolean(info.url) && navKey(info.url) !== navKey(st.pageUrl);
-    if (info.status === 'loading' || urlChanged) {
-      await clearTab(tabId, nextUrl, info.title || tab?.title || '');
+    if (info.url && st.pageUrl && navKey(info.url) !== navKey(st.pageUrl)) {
+      await clearTab(tabId, info.url, nextTitle);
       return;
     }
-    if (info.title && info.title !== st.title) {
-      st.title = info.title;
-      await persistTab(tabId);
+    let dirty = false;
+    if (!st.pageUrl && nextUrl) {
+      st.pageUrl = nextUrl;
+      dirty = true;
     }
+    if (nextTitle && nextTitle !== st.title) {
+      st.title = nextTitle;
+      dirty = true;
+    }
+    if (dirty) await persistTab(tabId);
   });
 });
 
@@ -217,7 +236,7 @@ function buildBoundedCandidates(items) {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'vela_request_page_hook' && sender.tab?.id >= 0) {
-    if (velaIsSensitiveUrl(sender.tab.url || msg.pageUrl)) return;
+    if (velaIsSensitiveUrl(msg.pageUrl) || (sender.tab.url && velaIsSensitiveUrl(sender.tab.url))) return;
     chrome.scripting.executeScript({
       target: { tabId: sender.tab.id, frameIds: [sender.frameId || 0] },
       files: ['page-hook.js'], world: 'MAIN', injectImmediately: true
@@ -226,16 +245,26 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'vela_page_signal' && sender.tab?.id >= 0) {
-    if (velaIsSensitiveUrl(msg.pageUrl)) return;
+    const isTopFrame = (sender.frameId ?? 0) === 0;
+    const topUrl = sender.tab.url || (isTopFrame ? msg.pageUrl : '') || '';
+    const topTitle = sender.tab.title || (isTopFrame ? msg.title : '') || '';
+    if (velaIsSensitiveUrl(msg.pageUrl) || (topUrl && velaIsSensitiveUrl(topUrl))) return;
     const tabId = sender.tab.id;
     withTab(tabId, async () => {
       const st = ensureTab(tabId);
-      if (st.pageUrl && navKey(msg.pageUrl) !== navKey(st.pageUrl)) {
-        await clearTab(tabId, msg.pageUrl, msg.title || '');
+      if (isTopFrame) {
+        if (st.pageUrl && topUrl && navKey(topUrl) !== navKey(st.pageUrl)) {
+          await clearTab(tabId, topUrl, topTitle);
+        }
       }
       const cur = ensureTab(tabId);
-      cur.pageUrl = msg.pageUrl;
-      cur.title = msg.title || cur.title;
+      if (isTopFrame) {
+        if (topUrl) cur.pageUrl = topUrl;
+        if (topTitle) cur.title = topTitle;
+      } else {
+        if (!cur.pageUrl && topUrl) cur.pageUrl = topUrl;
+        if (!cur.title && topTitle) cur.title = topTitle;
+      }
       if (msg.payload?.kind === 'eme') {
         cur.eme = true;
         for (const item of cur.items.values()) item.eme_encrypted = true;
@@ -243,8 +272,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await persistTab(tabId);
       } else if (msg.payload?.kind === 'manifest') {
         const added = recordCandidate(tabId, {
-          url: msg.payload.url, base_url: msg.payload.baseUrl, page_url: msg.pageUrl,
-          title: msg.title, manifest_body: msg.payload.body, eme_encrypted: cur.eme
+          url: msg.payload.url,
+          base_url: msg.payload.baseUrl || msg.pageUrl || null,
+          page_url: topUrl || cur.pageUrl || null,
+          title: topTitle || cur.title || msg.title || null,
+          manifest_body: msg.payload.body,
+          eme_encrypted: cur.eme
         });
         if (added) await persistTab(tabId);
       }
@@ -263,6 +296,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           const cur = ensureTab(tab.id);
           if (cur.pageUrl && pageUrl && navKey(pageUrl) !== navKey(cur.pageUrl)) {
             await clearTab(tab.id, pageUrl, tab.title || '');
+          } else if (!cur.pageUrl && pageUrl) {
+            cur.pageUrl = pageUrl;
+            if (tab.title) cur.title = tab.title;
+            await persistTab(tab.id);
           }
           st = tabs.get(tab.id) || null;
         });
