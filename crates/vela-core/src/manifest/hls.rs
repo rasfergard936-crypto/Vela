@@ -23,10 +23,11 @@ pub fn parse_hls_manifest(
 ) -> Result<ValidatedManifest, CoreError> {
     let text = std::str::from_utf8(raw)
         .map_err(|_| CoreError::ManifestParseError("manifest is not valid UTF-8".to_string()))?;
+    let cleaned = text.trim_start_matches(|c: char| c == '\u{feff}' || c.is_whitespace());
 
-    reject_xxe_directives(text)?;
+    reject_xxe_directives(cleaned)?;
 
-    match m3u8_rs::parse_playlist(raw) {
+    match m3u8_rs::parse_playlist(cleaned.as_bytes()) {
         Ok((_rest, Playlist::MasterPlaylist(master))) => Ok(ValidatedManifest::Master(
             validate_master(base_url, master)?,
         )),

@@ -1,5 +1,7 @@
 pub mod analysis;
+mod classify;
 pub mod enqueue;
+mod inline;
 pub mod privacy;
 pub mod protocol;
 

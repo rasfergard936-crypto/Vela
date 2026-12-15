@@ -1,0 +1,174 @@
+use vela_core::bridge::{analyze_candidates, BridgeCandidateInput, CandidateKind};
+
+fn make_input(url: &str) -> BridgeCandidateInput {
+    BridgeCandidateInput {
+        url: url.to_string(),
+        base_url: None,
+        page_url: Some("https://watch.example.com/v/1".to_string()),
+        title: None,
+        kind: None,
+        mime_type: None,
+        headers: vec![],
+        manifest_body: None,
+        eme_encrypted: false,
+    }
+}
+
+#[test]
+fn filters_extensionless_segment_mimes_and_segment_extensions() {
+    let segment_mimes = [
+        "video/mp2t",
+        "video/mp2t; charset=utf-8",
+        "video/mp2p",
+        "video/iso.segment",
+        "audio/mp2t",
+    ];
+    for mime in segment_mimes {
+        for hint in [
+            None,
+            Some(CandidateKind::DirectVideo),
+            Some(CandidateKind::DirectAudio),
+        ] {
+            let mut input = make_input("https://cdn.example.com/chunk/42");
+            input.mime_type = Some(mime.to_string());
+            input.kind = hint;
+            let out = analyze_candidates(&[input]);
+            assert!(
+                out.is_empty(),
+                "expected extensionless segment mime={mime:?} hint={hint:?} to be filtered, got {out:?}"
+            );
+        }
+    }
+
+    let segment_urls = [
+        "https://cdn.example.com/seg_0001.ts",
+        "https://cdn.example.com/seg_0001.ts?sig=1",
+        "https://cdn.example.com/chunk.m4s#frag",
+        "https://cdn.example.com/chunk.m4f",
+        "https://cdn.example.com/video.cmfv",
+        "https://cdn.example.com/audio.cmfa",
+        "https://cdn.example.com/seg.f4f",
+        "https://cdn.example.com/subs.vtt?lang=tr",
+        "https://cdn.example.com/subs.srt",
+        "https://cdn.example.com/enc.key",
+    ];
+    for url in segment_urls {
+        let mut input = make_input(url);
+        input.kind = Some(CandidateKind::DirectVideo);
+        let out = analyze_candidates(&[input]);
+        assert!(
+            out.is_empty(),
+            "expected segment url={url} to be filtered, got {out:?}"
+        );
+    }
+
+    let mut direct_mp4 = make_input("https://cdn.example.com/stream/play");
+    direct_mp4.mime_type = Some("video/mp4".to_string());
+    let out = analyze_candidates(&[direct_mp4]);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].kind, CandidateKind::DirectVideo);
+}
+
+#[test]
+fn folds_hls_child_playlists_under_master_and_formats_audio_and_host() {
+    let master_body = "\
+#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"Turkish\",DEFAULT=YES,URI=\"audio/tr.m3u8\"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud\",NAME=\"English\",URI=\"audio/en.m3u8\"
+#EXT-X-STREAM-INF:BANDWIDTH=1800000,RESOLUTION=1280x720,AUDIO=\"aud\"
+video/720p.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=4800000,RESOLUTION=1920x1080,AUDIO=\"aud\"
+video/1080p.m3u8
+";
+    let child_media_body = "\
+#EXTM3U
+#EXT-X-TARGETDURATION:6
+#EXTINF:4.0,
+seg0.ts
+#EXT-X-ENDLIST
+";
+
+    let mut master = make_input("https://s1.cdn-a.example.com/hls/master.m3u8");
+    master.title = Some("Main Movie".to_string());
+    master.manifest_body = Some(master_body.to_string());
+
+    let mut child_1080 = make_input("https://s1.cdn-a.example.com/hls/video/1080p.m3u8");
+    child_1080.manifest_body = Some(child_media_body.to_string());
+
+    let mut child_audio_tr = make_input("https://s1.cdn-a.example.com/hls/audio/tr.m3u8");
+    child_audio_tr.manifest_body = Some(child_media_body.to_string());
+
+    let child_720_passive = make_input("https://s1.cdn-a.example.com/hls/video/720p.m3u8");
+
+    // Case 1: single master + children folds children and includes audio count
+    let single = analyze_candidates(&[
+        master.clone(),
+        child_1080.clone(),
+        child_audio_tr.clone(),
+        child_720_passive.clone(),
+    ]);
+    assert_eq!(single.len(), 1);
+    assert_eq!(single[0].kind, CandidateKind::HlsMaster);
+    assert_eq!(single[0].summary, "1080p · HLS Master (2 varyant · 2 ses)");
+
+    // Case 2: standalone HlsMedia without master remains visible
+    let standalone = analyze_candidates(&[child_1080.clone()]);
+    assert_eq!(standalone.len(), 1);
+    assert_eq!(standalone[0].kind, CandidateKind::HlsMedia);
+
+    // Case 3: multiple independent masters show host disambiguation
+    let master2_body = "\
+#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720
+video/720p.m3u8
+";
+    let mut master2 = make_input("https://s2.cdn-b.example.com/hls/master.m3u8");
+    master2.title = Some("Second Player".to_string());
+    master2.manifest_body = Some(master2_body.to_string());
+    let child2_720 = make_input("https://s2.cdn-b.example.com/hls/video/720p.m3u8");
+
+    let multi = analyze_candidates(&[master.clone(), child_1080, master2, child2_720]);
+    assert_eq!(multi.len(), 2);
+    assert!(multi[0].summary.contains("s1.cdn-a.example.com"));
+    assert!(multi[1].summary.contains("s2.cdn-b.example.com"));
+
+    // Case 4: DRM detected on folded child propagates to parent master
+    let mut drm_child = make_input("https://s1.cdn-a.example.com/hls/video/1080p.m3u8");
+    drm_child.manifest_body = Some(
+        "#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"k.key\"\n#EXTINF:4.0,\nseg0.ts\n".to_string(),
+    );
+    let folded_drm = analyze_candidates(&[master, drm_child]);
+    assert_eq!(folded_drm.len(), 1);
+    assert!(folded_drm[0].is_drm);
+    assert!(folded_drm[0].drm_reason.is_some());
+}
+
+#[test]
+fn falls_back_to_passive_on_non_drm_inline_parse_error_for_manifest_urls() {
+    let mut broken_m3u8 = make_input("https://cdn.example.com/live/broken.m3u8");
+    broken_m3u8.manifest_body = Some("#EXTM3U\n#EXT-X-BYTERANGE:1024\nseg.ts\n".to_string());
+    let hls_out = analyze_candidates(&[broken_m3u8]);
+    assert_eq!(hls_out.len(), 1);
+    assert_eq!(hls_out[0].kind, CandidateKind::HlsMedia);
+    assert!(!hls_out[0].has_inline_manifest);
+
+    let mut broken_mpd = make_input("https://cdn.example.com/dash/broken.mpd");
+    broken_mpd.manifest_body = Some("<MPD><broken".to_string());
+    let dash_out = analyze_candidates(&[broken_mpd]);
+    assert_eq!(dash_out.len(), 1);
+    assert_eq!(dash_out[0].kind, CandidateKind::DashMpd);
+    assert!(!dash_out[0].has_inline_manifest);
+
+    let mut non_manifest_url = make_input("https://cdn.example.com/assets/poster.jpg");
+    non_manifest_url.manifest_body = Some("#EXTM3U\n#EXT-X-BYTERANGE:1024\nseg.ts\n".to_string());
+    assert!(analyze_candidates(&[non_manifest_url]).is_empty());
+
+    let mut xxe_m3u8 = make_input("https://cdn.example.com/live/evil.m3u8");
+    xxe_m3u8.manifest_body = Some("#EXTM3U\n<!DOCTYPE evil>\n#EXTINF:4.0,\nseg.ts\n".to_string());
+    assert!(analyze_candidates(&[xxe_m3u8]).is_empty());
+
+    let mut file_scheme_m3u8 = make_input("https://cdn.example.com/live/file.m3u8");
+    file_scheme_m3u8.manifest_body =
+        Some("#EXTM3U\n#EXTINF:4.0,\nfile:///C:/secret.ts\n".to_string());
+    assert!(analyze_candidates(&[file_scheme_m3u8]).is_empty());
+}

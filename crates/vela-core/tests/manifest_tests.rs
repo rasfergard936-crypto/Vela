@@ -158,3 +158,31 @@ fn detects_and_rejects_drm_in_media_and_session_keys() {
         );
     }
 }
+
+#[test]
+fn parses_hls_manifest_with_utf8_bom_and_leading_blank_lines() {
+    let master_base = SafeHttpUrl::parse("https://cdn.example.com/hls/master.m3u8").unwrap();
+    let master_payload = "\u{feff}\r\n\n  \n#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1920x1080\nvideo/1080p.m3u8\n";
+    let parsed_master = parse_hls_manifest(&master_base, master_payload.as_bytes()).unwrap();
+    let ValidatedManifest::Master(master) = parsed_master else {
+        panic!("expected master playlist");
+    };
+    assert_eq!(master.variants.len(), 1);
+    assert_eq!(
+        master.variants[0].url.as_str(),
+        "https://cdn.example.com/hls/video/1080p.m3u8"
+    );
+
+    let media_base = SafeHttpUrl::parse("https://cdn.example.com/hls/video/1080p.m3u8").unwrap();
+    let media_payload =
+        "\n\n\u{feff}#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:4.0,\nseg0.ts\n#EXT-X-ENDLIST\n";
+    let parsed_media = parse_hls_manifest(&media_base, media_payload.as_bytes()).unwrap();
+    let ValidatedManifest::Media(media) = parsed_media else {
+        panic!("expected media playlist");
+    };
+    assert_eq!(media.segments.len(), 1);
+    assert_eq!(
+        media.segments[0].url.as_str(),
+        "https://cdn.example.com/hls/video/seg0.ts"
+    );
+}
