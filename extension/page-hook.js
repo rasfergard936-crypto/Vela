@@ -4,10 +4,30 @@
   if (window.__velaHooked) return;
   window.__velaHooked = true;
   const MAX_LEN = 196608;
-  const blobUrls = new WeakMap();
+  const REJECT_CT_PREFIXES = ['video/', 'audio/', 'font/'];
+  const REJECT_CT_EXACT = new Set([
+    'application/wasm',
+    'application/pdf',
+    'application/zip',
+    'text/html',
+    'text/css',
+    'application/json',
+    'application/javascript',
+    'text/javascript'
+  ]);
+  const MANIFEST_EXT_RE = /\.(m3u8|mpd)(?:$|[?#])/i;
 
   const emit = (payload) => {
     try { window.postMessage({ __velaPageHook: true, payload }, '*'); } catch {}
+  };
+
+  const toAbs = (primary, fallback) => {
+    for (const raw of [primary, fallback]) {
+      const s = typeof raw === 'string' ? raw.trim() : '';
+      if (!s) continue;
+      try { return new URL(s, location.href).href; } catch {}
+    }
+    return '';
   };
 
   const looksManifest = (text) => {
@@ -16,9 +36,31 @@
     return t.startsWith('#EXTM3U') || t.startsWith('<MPD') || (t.startsWith('<?xml') && t.includes('<MPD'));
   };
 
+  const shouldInspectFetch = (resp, absUrl) => {
+    if (!resp || !resp.ok) return false;
+    const rawCl = resp.headers && resp.headers.get('content-length');
+    const hasValidCl = rawCl !== null && rawCl !== '';
+    if (hasValidCl) {
+      const cl = Number(rawCl);
+      if (!Number.isFinite(cl) || cl <= 0 || cl > MAX_LEN) return false;
+    }
+    const rawCt = (resp.headers && resp.headers.get('content-type')) || '';
+    const ct = rawCt.split(';')[0].trim().toLowerCase();
+    if (!ct) return true;
+    if (REJECT_CT_PREFIXES.some((p) => ct.startsWith(p)) || REJECT_CT_EXACT.has(ct)) return false;
+    if (ct.includes('mpegurl') || ct.includes('dash+xml') || ct === 'text/plain' || ct === 'application/xml' || ct === 'text/xml') {
+      return true;
+    }
+    if (MANIFEST_EXT_RE.test(absUrl)) return true;
+    if (ct.startsWith('image/') || ct === 'application/octet-stream') {
+      return hasValidCl;
+    }
+    return false;
+  };
+
   const reportManifest = (url, baseUrl, body) => {
     if (!looksManifest(body)) return;
-    emit({ kind: 'manifest', url: String(url || baseUrl || ''), baseUrl: String(baseUrl || url || ''), body });
+    emit({ kind: 'manifest', url, baseUrl, body });
   };
 
   const origFetch = window.fetch;
@@ -26,10 +68,10 @@
     window.fetch = async function (...args) {
       const resp = await origFetch.apply(this, args);
       try {
-        const ct = (resp.headers.get('content-type') || '').toLowerCase();
-        if (!ct.startsWith('video/') && !ct.startsWith('audio/')) {
-          const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
-          resp.clone().text().then((txt) => reportManifest(reqUrl || resp.url, resp.url || reqUrl, txt)).catch(() => {});
+        const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+        const absUrl = toAbs(resp.url, reqUrl);
+        if (absUrl && shouldInspectFetch(resp, absUrl)) {
+          resp.clone().text().then((txt) => reportManifest(absUrl, absUrl, txt)).catch(() => {});
         }
       } catch {}
       return resp;
@@ -47,8 +89,11 @@
     OrigXHR.prototype.send = function (...args) {
       this.addEventListener('load', () => {
         try {
+          if (this.status < 200 || this.status >= 300) return;
           if (this.responseType && this.responseType !== 'text') return;
-          reportManifest(this.__velaUrl || this.responseURL, this.responseURL || this.__velaUrl, this.responseText);
+          if (typeof this.responseText !== 'string' || this.responseText.length > MAX_LEN) return;
+          const absUrl = toAbs(this.responseURL, this.__velaUrl);
+          if (absUrl) reportManifest(absUrl, absUrl, this.responseText);
         } catch {}
       });
       return origSend.apply(this, args);
@@ -63,7 +108,6 @@
         if (obj instanceof Blob && obj.size > 0 && obj.size <= MAX_LEN) {
           const t = (obj.type || '').toLowerCase();
           if (!t.startsWith('video/') && !t.startsWith('audio/')) {
-            blobUrls.set(obj, url);
             obj.text().then((txt) => reportManifest(url, location.href, txt)).catch(() => {});
           }
         }
@@ -73,11 +117,4 @@
   }
 
   document.addEventListener('encrypted', () => emit({ kind: 'eme' }), true);
-  if (navigator.requestMediaKeySystemAccess) {
-    const origReq = navigator.requestMediaKeySystemAccess.bind(navigator);
-    navigator.requestMediaKeySystemAccess = function (...args) {
-      emit({ kind: 'eme' });
-      return origReq(...args);
-    };
-  }
 })();
