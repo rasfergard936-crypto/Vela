@@ -8,7 +8,7 @@ use crate::error::CoreError;
 use crate::url::SafeHttpUrl;
 
 pub use dash::{parse_dash_manifest, DashManifest, DashSelection, DashTrack};
-pub use hls::parse_hls_manifest;
+pub use hls::{parse_hls_manifest, parse_hls_manifest_with_prefs, DEFAULT_AUDIO_LANGUAGES};
 pub use types::{
     AudioRendition, ByteRange, InitSegment, KeyMethod, MasterPlaylist, MediaPlaylist, MediaSegment,
     SegmentKey, ValidatedManifest, VariantStream,

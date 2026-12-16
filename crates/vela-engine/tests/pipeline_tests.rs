@@ -64,10 +64,8 @@ fn allocates_unique_output_paths_and_rejects_forbidden_dirs() {
     let p1 = allocate_unique_output_path(temp.path(), &SanitizedFilename::from_raw("Clip"), "mp4");
     assert_eq!(p1, temp.path().join("Clip.mp4"));
     std::fs::write(&p1, b"x").expect("write p1");
-
     let p2 = allocate_unique_output_path(temp.path(), &SanitizedFilename::from_raw("Clip"), "mp4");
     assert_eq!(p2, temp.path().join("Clip (2).mp4"));
-
     let local_vela =
         PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("localappdata")).join("Vela");
     assert!(validate_safe_output_dir(&local_vela).is_err());
@@ -82,7 +80,6 @@ async fn headless_hls_pipeline_emits_real_bytes_muxes_verifies_and_persists() {
     let out_dir = temp.path().join("out");
     std::fs::create_dir_all(&gen).expect("gen");
     std::fs::create_dir_all(&out_dir).expect("out");
-
     let mut routes = HashMap::new();
     let v_ts = gen.join("v0.ts");
     let a_ts = gen.join("a0.ts");
@@ -126,7 +123,6 @@ async fn headless_hls_pipeline_emits_real_bytes_muxes_verifies_and_persists() {
         .status()
         .expect("ffmpeg a")
         .success());
-
     routes.insert(
         "/hls/v0.ts".to_string(),
         std::fs::read(&v_ts).expect("read v"),
@@ -147,11 +143,9 @@ async fn headless_hls_pipeline_emits_real_bytes_muxes_verifies_and_persists() {
         "/hls/master.m3u8".to_string(),
         b"#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"a0\",NAME=\"Main\",DEFAULT=YES,URI=\"/hls/a.m3u8\"\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=320x180,AUDIO=\"a0\"\n/hls/v.m3u8\n".to_vec(),
     );
-
     let cdn = start_routes_cdn(routes).await.expect("mock cdn");
     let master_url =
         SafeHttpUrl::parse(&format!("{}/hls/master.m3u8", cdn.base_url())).expect("url");
-
     let store = Arc::new(Store::open(&temp.path().join("vela.db")).expect("db"));
     let job_obj = Arc::new(ProcessJob::new().expect("job obj"));
     let job_id = "e2e-hls-1".to_string();

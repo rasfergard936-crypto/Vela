@@ -226,7 +226,7 @@ fn rebuild_segmented_spec(
             media_sequence: 0,
             init_segment,
             segments,
-            has_discontinuity: false,
+            has_discontinuity: meta.has_discontinuity,
             is_vod_ended: true,
         },
         output_dir: temp_dir,

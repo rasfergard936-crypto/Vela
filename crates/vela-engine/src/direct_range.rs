@@ -278,6 +278,7 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
                                 .map(|n| n.to_string_lossy().into_owned()),
                             direct_total_bytes: Some(total_size),
                             source_is_aac: false,
+                            has_discontinuity: false,
                         };
                         let _ = init_or_load_range_checkpoints(
                             ckpt,

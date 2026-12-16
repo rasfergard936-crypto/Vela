@@ -152,6 +152,7 @@ async fn crash_recovery_after_real_process_kill_and_restart_skips_completed_segm
         VerifyExpectation {
             expect_video: true,
             expect_audio: true,
+            expected_duration_secs: None,
         },
     )
     .await

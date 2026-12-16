@@ -259,6 +259,9 @@ pub(crate) enum FetchedMedia {
         video_files: Vec<PathBuf>,
         audio_init: Option<PathBuf>,
         audio_files: Vec<PathBuf>,
+        video_has_discontinuity: bool,
+        audio_has_discontinuity: bool,
+        expected_duration_secs: Option<f64>,
         total_bytes: u64,
     },
     Files {
@@ -312,6 +315,9 @@ pub(crate) fn build_mux_request(
             video_files,
             audio_init,
             audio_files,
+            video_has_discontinuity,
+            audio_has_discontinuity,
+            expected_duration_secs: _,
             total_bytes,
         } => {
             let has_video = !video_files.is_empty();
@@ -323,10 +329,12 @@ pub(crate) fn build_mux_request(
                     video: has_video.then_some(MuxInput::SegmentFiles {
                         init_file: video_init,
                         segments: video_files,
+                        has_discontinuity: video_has_discontinuity,
                     }),
                     audio: has_audio.then_some(MuxInput::SegmentFiles {
                         init_file: audio_init,
                         segments: audio_files,
+                        has_discontinuity: audio_has_discontinuity,
                     }),
                     subtitles: Vec::new(),
                     output_path,

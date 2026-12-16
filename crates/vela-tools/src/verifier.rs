@@ -14,6 +14,7 @@ const VERIFY_TIMEOUT_SECS: u64 = 5;
 pub struct VerifyExpectation {
     pub expect_video: bool,
     pub expect_audio: bool,
+    pub expected_duration_secs: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -22,6 +23,8 @@ pub struct VerifyReport {
     pub has_audio: bool,
     pub video_codec: Option<String>,
     pub audio_codec: Option<String>,
+    pub video_duration_secs: Option<f64>,
+    pub audio_duration_secs: Option<f64>,
     pub duration_secs: f64,
     pub file_bytes: u64,
     pub elapsed: Duration,
@@ -38,6 +41,7 @@ struct FfprobeJson {
 struct FfprobeStream {
     codec_type: Option<String>,
     codec_name: Option<String>,
+    duration: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,7 +75,7 @@ pub async fn verify_media_fast(
         "-v",
         "error",
         "-show_entries",
-        "stream=codec_type,codec_name:format=duration,size",
+        "stream=codec_type,codec_name,duration:format=duration,size",
         "-of",
         "json",
     ])
@@ -113,10 +117,19 @@ pub async fn verify_media_fast(
     let parsed: FfprobeJson = serde_json::from_slice(&output.stdout)?;
     let mut video_codec = None;
     let mut audio_codec = None;
+    let mut video_duration_secs = None;
+    let mut audio_duration_secs = None;
     for s in parsed.streams {
+        let stream_dur = parse_positive_duration(s.duration.as_deref());
         match s.codec_type.as_deref() {
-            Some("video") if video_codec.is_none() => video_codec = s.codec_name,
-            Some("audio") if audio_codec.is_none() => audio_codec = s.codec_name,
+            Some("video") if video_codec.is_none() => {
+                video_codec = s.codec_name;
+                video_duration_secs = stream_dur;
+            }
+            Some("audio") if audio_codec.is_none() => {
+                audio_codec = s.codec_name;
+                audio_duration_secs = stream_dur;
+            }
             _ => {}
         }
     }
@@ -144,6 +157,8 @@ pub async fn verify_media_fast(
             "output container reports zero or invalid duration".to_string(),
         ));
     }
+    verify_av_sync(video_duration_secs, audio_duration_secs, duration_secs)?;
+    verify_expected_duration(duration_secs, expect.expected_duration_secs)?;
 
     let elapsed = started.elapsed();
     tracing::info!(
@@ -159,8 +174,41 @@ pub async fn verify_media_fast(
         has_audio,
         video_codec,
         audio_codec,
+        video_duration_secs,
+        audio_duration_secs,
         duration_secs,
         file_bytes,
         elapsed,
     })
+}
+
+fn parse_positive_duration(raw: Option<&str>) -> Option<f64> {
+    raw.and_then(|d| d.parse::<f64>().ok())
+        .filter(|d| d.is_finite() && *d > 0.0)
+}
+
+fn verify_av_sync(video: Option<f64>, audio: Option<f64>, format: f64) -> Result<(), ToolError> {
+    let (Some(v), Some(a)) = (video, audio) else {
+        return Ok(());
+    };
+    let tolerance = (format * 0.015).max(3.0);
+    if (v - a).abs() > tolerance {
+        return Err(ToolError::VerificationFailed(format!(
+            "A/V duration mismatch: video={v:.2}s audio={a:.2}s"
+        )));
+    }
+    Ok(())
+}
+
+fn verify_expected_duration(format: f64, expected: Option<f64>) -> Result<(), ToolError> {
+    let Some(expected) = expected.filter(|e| e.is_finite() && *e > 10.0) else {
+        return Ok(());
+    };
+    let tolerance = (expected * 0.02).max(5.0);
+    if (format - expected).abs() > tolerance {
+        return Err(ToolError::VerificationFailed(format!(
+            "duration mismatch: output={format:.2}s expected={expected:.2}s"
+        )));
+    }
+    Ok(())
 }

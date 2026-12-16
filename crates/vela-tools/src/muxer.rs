@@ -1,13 +1,15 @@
+mod input;
+
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use vela_core::types::OutputContainer;
 
 use crate::error::ToolError;
 use crate::win_job::{ProcessJob, CREATE_NO_WINDOW};
+use input::{prepare_input, PreparedInput};
 
 const MUX_TIMEOUT_SECS: u64 = 600;
 
@@ -17,6 +19,7 @@ pub enum MuxInput {
     SegmentFiles {
         init_file: Option<PathBuf>,
         segments: Vec<PathBuf>,
+        has_discontinuity: bool,
     },
 }
 
@@ -29,11 +32,6 @@ pub struct MuxRequest {
     pub work_dir: PathBuf,
     pub container: OutputContainer,
     pub audio_copy_ok: bool,
-}
-
-enum PreparedInput {
-    File(PathBuf),
-    ConcatList(PathBuf),
 }
 
 pub async fn mux_single_pass(
@@ -117,63 +115,6 @@ pub async fn mux_single_pass(
     Ok(req.output_path.clone())
 }
 
-async fn prepare_input(
-    input: &MuxInput,
-    work_dir: &Path,
-    label: &str,
-) -> Result<PreparedInput, ToolError> {
-    match input {
-        MuxInput::SingleFile(path) => Ok(PreparedInput::File(path.clone())),
-        MuxInput::SegmentFiles {
-            init_file: Some(init),
-            segments,
-        } => {
-            let merged_path = work_dir.join(format!("{label}.fmp4"));
-            let mut out = tokio::fs::File::create(&merged_path).await?;
-            copy_into(&mut out, init).await?;
-            for seg in segments {
-                copy_into(&mut out, seg).await?;
-            }
-            out.flush().await?;
-            Ok(PreparedInput::File(merged_path))
-        }
-        MuxInput::SegmentFiles {
-            init_file: None,
-            segments,
-        } => {
-            if segments.is_empty() {
-                return Err(ToolError::ProcessFailed(format!(
-                    "no segments to mux for {label}"
-                )));
-            }
-            let list_path = work_dir.join(format!("{label}_list.txt"));
-            let mut text = String::new();
-            for seg in segments {
-                let escaped = seg
-                    .to_string_lossy()
-                    .replace('\\', "/")
-                    .replace('\'', "'\\''");
-                text.push_str(&format!("file '{escaped}'\n"));
-            }
-            tokio::fs::write(&list_path, text).await?;
-            Ok(PreparedInput::ConcatList(list_path))
-        }
-    }
-}
-
-async fn copy_into(dst: &mut tokio::fs::File, src_path: &Path) -> std::io::Result<()> {
-    let mut src = tokio::fs::File::open(src_path).await?;
-    let mut buf = vec![0u8; 64 * 1024];
-    loop {
-        let n = src.read(&mut buf).await?;
-        if n == 0 {
-            break;
-        }
-        dst.write_all(&buf[..n]).await?;
-    }
-    Ok(())
-}
-
 fn build_ffmpeg_args(
     cmd: &mut Command,
     video_in: Option<&PreparedInput>,
@@ -212,6 +153,9 @@ fn build_ffmpeg_args(
             }
             cmd.args(["-c", "copy"]);
             if container == OutputContainer::Mp4 {
+                if audio_in.is_some_and(PreparedInput::is_raw_adts) {
+                    cmd.args(["-bsf:a", "aac_adtstoasc"]);
+                }
                 cmd.args(["-movflags", "+faststart"]);
             }
         }
@@ -224,6 +168,9 @@ fn build_ffmpeg_args(
             cmd.args(["-map", &format!("{audio_idx}:a:0"), "-vn"]);
             if audio_copy_ok {
                 cmd.args(["-c:a", "copy"]);
+                if audio_in.is_some_and(PreparedInput::is_raw_adts) {
+                    cmd.args(["-bsf:a", "aac_adtstoasc"]);
+                }
             } else {
                 cmd.args(["-c:a", "aac", "-b:a", "192k"]);
             }
@@ -256,9 +203,15 @@ fn append_input_args(cmd: &mut Command, input: &PreparedInput) {
         PreparedInput::File(path) => {
             cmd.arg("-i").arg(path);
         }
+        PreparedInput::Continuous(path) => {
+            cmd.args(["-fflags", "+genpts", "-i"]).arg(path);
+        }
         PreparedInput::ConcatList(list_path) => {
             cmd.args(["-f", "concat", "-safe", "0", "-i"])
                 .arg(list_path);
+        }
+        PreparedInput::HlsPlaylist(path) => {
+            cmd.args(["-allowed_extensions", "ALL", "-i"]).arg(path);
         }
     }
 }

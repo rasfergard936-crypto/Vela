@@ -188,6 +188,7 @@ async fn hls_pause_and_resume_redownloads_zero_completed_segments() {
         VerifyExpectation {
             expect_video: true,
             expect_audio: true,
+            expected_duration_secs: None,
         },
     )
     .await
@@ -354,6 +355,7 @@ async fn hls_rate_limit_exhausted_preserves_checkpoint_and_retry_redownloads_zer
         VerifyExpectation {
             expect_video: true,
             expect_audio: true,
+            expected_duration_secs: None,
         },
     )
     .await

@@ -163,6 +163,9 @@ async fn dispatch_plan(
                 video_files: r.video_files,
                 audio_init: r.audio_init_file,
                 audio_files: r.audio_files,
+                video_has_discontinuity: r.video_has_discontinuity,
+                audio_has_discontinuity: r.audio_has_discontinuity,
+                expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
                 total_bytes: r.total_bytes,
             })
         }
@@ -199,6 +202,9 @@ async fn dispatch_plan(
                 video_files: r.video_files,
                 audio_init: r.audio_init_file,
                 audio_files: r.audio_files,
+                video_has_discontinuity: r.video_has_discontinuity,
+                audio_has_discontinuity: r.audio_has_discontinuity,
+                expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
                 total_bytes: r.total_bytes,
             })
         }
@@ -232,6 +238,9 @@ async fn dispatch_plan(
                 video_files: Vec::new(),
                 audio_init: r.video_init_file,
                 audio_files: r.video_files,
+                video_has_discontinuity: false,
+                audio_has_discontinuity: r.video_has_discontinuity,
+                expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
                 total_bytes: r.total_bytes,
             })
         }
@@ -262,6 +271,9 @@ async fn dispatch_plan(
                 video_files: r.video_files,
                 audio_init: r.audio_init_file,
                 audio_files: r.audio_files,
+                video_has_discontinuity: r.video_has_discontinuity,
+                audio_has_discontinuity: r.audio_has_discontinuity,
+                expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
                 total_bytes: r.total_bytes,
             })
         }

@@ -24,6 +24,8 @@ pub struct StreamCheckpointMeta {
     pub direct_total_bytes: Option<u64>,
     #[serde(default)]
     pub source_is_aac: bool,
+    #[serde(default)]
+    pub has_discontinuity: bool,
 }
 
 #[derive(Clone)]

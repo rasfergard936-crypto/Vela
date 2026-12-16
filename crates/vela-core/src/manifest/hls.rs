@@ -17,9 +17,19 @@ struct ActiveKey {
     explicit_iv: Option<[u8; 16]>,
 }
 
+pub const DEFAULT_AUDIO_LANGUAGES: &[&str] = &["tr", "tur", "turkish"];
+
 pub fn parse_hls_manifest(
     base_url: &SafeHttpUrl,
     raw: &[u8],
+) -> Result<ValidatedManifest, CoreError> {
+    parse_hls_manifest_with_prefs(base_url, raw, DEFAULT_AUDIO_LANGUAGES)
+}
+
+pub fn parse_hls_manifest_with_prefs(
+    base_url: &SafeHttpUrl,
+    raw: &[u8],
+    preferred_languages: &[&str],
 ) -> Result<ValidatedManifest, CoreError> {
     let text = std::str::from_utf8(raw)
         .map_err(|_| CoreError::ManifestParseError("manifest is not valid UTF-8".to_string()))?;
@@ -29,7 +39,7 @@ pub fn parse_hls_manifest(
 
     match m3u8_rs::parse_playlist(cleaned.as_bytes()) {
         Ok((_rest, Playlist::MasterPlaylist(master))) => Ok(ValidatedManifest::Master(
-            validate_master(base_url, master)?,
+            validate_master(base_url, master, preferred_languages)?,
         )),
         Ok((_rest, Playlist::MediaPlaylist(media))) => {
             Ok(ValidatedManifest::Media(validate_media(base_url, media)?))
@@ -38,7 +48,11 @@ pub fn parse_hls_manifest(
     }
 }
 
-fn validate_master(base_url: &SafeHttpUrl, raw: RawMaster) -> Result<MasterPlaylist, CoreError> {
+fn validate_master(
+    base_url: &SafeHttpUrl,
+    raw: RawMaster,
+    preferred_languages: &[&str],
+) -> Result<MasterPlaylist, CoreError> {
     for session_key in &raw.session_key {
         check_key_for_drm(&session_key.0)?;
     }
@@ -80,8 +94,12 @@ fn validate_master(base_url: &SafeHttpUrl, raw: RawMaster) -> Result<MasterPlayl
                 r.height.min(u32::MAX as u64) as u32,
             )
         });
-        let paired_audio =
-            pair_audio_for_variant(v.audio.as_deref(), v.codecs.as_deref(), &audio_renditions);
+        let paired_audio = pair_audio_for_variant(
+            v.audio.as_deref(),
+            v.codecs.as_deref(),
+            &audio_renditions,
+            preferred_languages,
+        );
         let needs_separate_audio = paired_audio.is_some();
 
         variants.push(VariantStream {
@@ -111,18 +129,25 @@ fn pair_audio_for_variant(
     audio_group: Option<&str>,
     codecs: Option<&str>,
     audio_renditions: &[AudioRendition],
+    preferred_languages: &[&str],
 ) -> Option<AudioRendition> {
     if audio_renditions.is_empty() {
         return None;
     }
 
+    let pick = |iter: &mut dyn Iterator<Item = &AudioRendition>| {
+        iter.min_by_key(|a| {
+            (
+                audio_language_rank(a, preferred_languages).unwrap_or(usize::MAX),
+                !a.is_default,
+            )
+        })
+        .cloned()
+    };
+
     if let Some(group) = audio_group {
-        if let Some(found) = audio_renditions
-            .iter()
-            .filter(|a| a.group_id == group)
-            .min_by_key(|a| !a.is_default)
-        {
-            return Some(found.clone());
+        if let Some(found) = pick(&mut audio_renditions.iter().filter(|a| a.group_id == group)) {
+            return Some(found);
         }
     }
 
@@ -130,13 +155,25 @@ fn pair_audio_for_variant(
     // and variant lacks CODECS (or has only video codec without audio codec), pair audio.
     let has_explicit_muxed_audio = codecs.is_some_and(|c| c.contains(','));
     if codecs.is_none() || !has_explicit_muxed_audio {
-        return audio_renditions
-            .iter()
-            .min_by_key(|a| !a.is_default)
-            .cloned();
+        return pick(&mut audio_renditions.iter());
     }
 
     None
+}
+
+fn audio_language_rank(a: &AudioRendition, preferred: &[&str]) -> Option<usize> {
+    let lang = a
+        .language
+        .as_deref()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    let primary = lang.split(['-', '_']).next().unwrap_or("");
+    let name = a.name.trim().to_ascii_lowercase();
+    preferred.iter().position(|p| {
+        let p = p.to_ascii_lowercase();
+        (!lang.is_empty() && (lang == p || primary == p)) || (!name.is_empty() && name == p)
+    })
 }
 
 fn validate_media(base_url: &SafeHttpUrl, raw: RawMedia) -> Result<MediaPlaylist, CoreError> {

@@ -37,6 +37,8 @@ pub(crate) struct StreamResult {
     pub rate_limit_hits: u64,
     pub transport_retries: u64,
     pub max_inter_completion_gap: Duration,
+    pub has_discontinuity: bool,
+    pub duration_secs: Option<f64>,
 }
 
 #[derive(Clone)]
@@ -76,6 +78,14 @@ pub(crate) async fn run_stream(
 ) -> Result<StreamResult, EngineError> {
     let stream_started = Instant::now();
     check_stop(&ctx.stop_rx)?;
+    let has_discontinuity = spec.manifest.has_discontinuity;
+    let duration_sum: f64 = spec
+        .manifest
+        .segments
+        .iter()
+        .map(|s| f64::from(s.duration_secs))
+        .sum();
+    let duration_secs = (duration_sum.is_finite() && duration_sum > 0.0).then_some(duration_sum);
 
     let init_file = fetch_init_segment_if_present(&ctx, &spec).await?;
     let total = spec.manifest.segments.len();
@@ -104,6 +114,7 @@ pub(crate) async fn run_stream(
             direct_output_file: None,
             direct_total_bytes: None,
             source_is_aac: false,
+            has_discontinuity: spec.manifest.has_discontinuity,
         };
         let sync = init_or_load_segment_checkpoints(
             ckpt,
@@ -210,6 +221,8 @@ pub(crate) async fn run_stream(
         rate_limit_hits: st.rate_limit_hits,
         transport_retries: st.transport_retries,
         max_inter_completion_gap: st.max_gap,
+        has_discontinuity,
+        duration_secs,
     })
 }
 

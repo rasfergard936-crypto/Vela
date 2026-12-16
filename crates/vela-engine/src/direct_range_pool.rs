@@ -70,6 +70,7 @@ pub(crate) async fn run_range_chunks<P: DirectProgressSink>(
                 .map(|n| n.to_string_lossy().into_owned()),
             direct_total_bytes: Some(total_size),
             source_is_aac: false,
+            has_discontinuity: false,
         };
         let sync =
             init_or_load_range_checkpoints(ckpt, kind, url.as_str(), chunk_dir, &meta, &chunks)?;

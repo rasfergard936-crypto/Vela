@@ -71,6 +71,9 @@ pub(crate) async fn dispatch_resumed_plan(
                 video_files: r.video_files,
                 audio_init: r.audio_init_file,
                 audio_files: r.audio_files,
+                video_has_discontinuity: r.video_has_discontinuity,
+                audio_has_discontinuity: r.audio_has_discontinuity,
+                expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
                 total_bytes: r.total_bytes,
             })
         }
@@ -256,6 +259,9 @@ pub(crate) async fn run_inline_hls_media(
         video_files: r.video_files,
         audio_init: r.audio_init_file,
         audio_files: r.audio_files,
+        video_has_discontinuity: r.video_has_discontinuity,
+        audio_has_discontinuity: r.audio_has_discontinuity,
+        expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
         total_bytes: r.total_bytes,
     })
 }
@@ -293,6 +299,9 @@ pub(crate) async fn run_inline_dash_manifest(
         video_files: r.video_files,
         audio_init: r.audio_init_file,
         audio_files: r.audio_files,
+        video_has_discontinuity: r.video_has_discontinuity,
+        audio_has_discontinuity: r.audio_has_discontinuity,
+        expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
         total_bytes: r.total_bytes,
     })
 }

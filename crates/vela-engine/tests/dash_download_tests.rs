@@ -240,6 +240,7 @@ async fn resolves_and_downloads_dash_mpd_with_rate_limits_and_audio_mp3_profile(
         VerifyExpectation {
             expect_video: true,
             expect_audio: true,
+            expected_duration_secs: None,
         },
     )
     .await
@@ -305,6 +306,7 @@ async fn resolves_and_downloads_dash_mpd_with_rate_limits_and_audio_mp3_profile(
         VerifyExpectation {
             expect_video: false,
             expect_audio: true,
+            expected_duration_secs: None,
         },
     )
     .await

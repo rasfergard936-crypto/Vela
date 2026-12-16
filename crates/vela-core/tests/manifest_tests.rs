@@ -186,3 +186,43 @@ fn parses_hls_manifest_with_utf8_bom_and_leading_blank_lines() {
         "https://cdn.example.com/hls/video/seg0.ts"
     );
 }
+
+#[test]
+fn prefers_turkish_audio_rendition_over_english_default() {
+    let base = SafeHttpUrl::parse("https://cdn.example.com/v1/master.m3u8").unwrap();
+    let m3u8 = "\
+#EXTM3U
+#EXT-X-VERSION:4
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud0\",NAME=\"English\",LANGUAGE=\"en\",DEFAULT=YES,URI=\"audio/en.m3u8\"
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud0\",NAME=\"Turkish\",LANGUAGE=\"tr\",DEFAULT=NO,URI=\"audio/tr.m3u8\"
+#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080,AUDIO=\"aud0\"
+video/1080p.m3u8
+";
+
+    let parsed = parse_hls_manifest(&base, m3u8.as_bytes()).unwrap();
+    let ValidatedManifest::Master(master) = parsed else {
+        panic!("expected master playlist");
+    };
+    let paired = master.variants[0].paired_audio.as_ref().unwrap();
+    assert_eq!(paired.language.as_deref(), Some("tr"));
+    assert_eq!(
+        paired.url.as_str(),
+        "https://cdn.example.com/v1/audio/tr.m3u8"
+    );
+
+    let parsed_custom =
+        vela_core::manifest::parse_hls_manifest_with_prefs(&base, m3u8.as_bytes(), &["en"])
+            .unwrap();
+    let ValidatedManifest::Master(custom) = parsed_custom else {
+        panic!("expected master playlist");
+    };
+    assert_eq!(
+        custom.variants[0]
+            .paired_audio
+            .as_ref()
+            .unwrap()
+            .language
+            .as_deref(),
+        Some("en")
+    );
+}

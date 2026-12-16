@@ -143,10 +143,12 @@ async fn single_pass_mux_and_fast_ffprobe_verify_under_one_second() {
             video: Some(MuxInput::SegmentFiles {
                 init_file: None,
                 segments: v_segs,
+                has_discontinuity: false,
             }),
             audio: Some(MuxInput::SegmentFiles {
                 init_file: None,
                 segments: a_segs,
+                has_discontinuity: false,
             }),
             subtitles: Vec::new(),
             output_path: final_mp4.clone(),
@@ -166,6 +168,7 @@ async fn single_pass_mux_and_fast_ffprobe_verify_under_one_second() {
         VerifyExpectation {
             expect_video: true,
             expect_audio: true,
+            expected_duration_secs: None,
         },
     )
     .await
@@ -187,6 +190,7 @@ async fn single_pass_mux_and_fast_ffprobe_verify_under_one_second() {
         VerifyExpectation {
             expect_video: true,
             expect_audio: false,
+            expected_duration_secs: None,
         },
     )
     .await

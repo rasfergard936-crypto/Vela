@@ -155,6 +155,14 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
     tracker.seed_initial(1, 1, last_snap.percent.max(96.0));
     let mux_snap = tracker.update_muxing(0.2);
 
+    let manifest_expected_duration = match &fetched {
+        FetchedMedia::Segments {
+            expected_duration_secs,
+            ..
+        } => *expected_duration_secs,
+        _ => None,
+    };
+    let expected_duration_secs = manifest_expected_duration.or(ctx.media.duration_secs);
     let (downloaded_bytes, expect_audio, final_path) = match fetched {
         FetchedMedia::AlreadyMuxed {
             file_path,
@@ -275,6 +283,7 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
         VerifyExpectation {
             expect_video,
             expect_audio,
+            expected_duration_secs,
         },
     )
     .await

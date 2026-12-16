@@ -53,7 +53,6 @@
     YtdlpUpdateProgressDto,
     YtdlpUpdateResultDto
   } from './lib/types';
-
   let activeTab = $state<ActiveTab>('downloads');
   let urlInput = $state('');
   let formatProfile = $state<FormatProfile>('mp4_universal');
