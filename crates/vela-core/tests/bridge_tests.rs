@@ -171,6 +171,7 @@ video/1080p.m3u8
             headers: vec![],
             manifest_body: None,
             eme_encrypted: false,
+            capture_seq: 0,
         },
         BridgeCandidateInput {
             url: "https://cdn.example.com/movie.mp4".to_string(),
@@ -182,6 +183,7 @@ video/1080p.m3u8
             headers: vec![],
             manifest_body: None,
             eme_encrypted: false,
+            capture_seq: 0,
         },
         BridgeCandidateInput {
             url: "https://cdn.example.com/assets/poster.jpg".to_string(),
@@ -193,6 +195,7 @@ video/1080p.m3u8
             headers: vec![],
             manifest_body: Some(dash_mpd.to_string()),
             eme_encrypted: false,
+            capture_seq: 0,
         },
         BridgeCandidateInput {
             url: "blob:https://watch.example.com/abc-123".to_string(),
@@ -207,6 +210,7 @@ video/1080p.m3u8
             )],
             manifest_body: Some(hls_master.to_string()),
             eme_encrypted: false,
+            capture_seq: 0,
         },
         BridgeCandidateInput {
             url: "blob:https://watch.example.com/no-body".to_string(),
@@ -218,6 +222,7 @@ video/1080p.m3u8
             headers: vec![],
             manifest_body: None,
             eme_encrypted: false,
+            capture_seq: 0,
         },
         BridgeCandidateInput {
             url: "https://mail.google.com/attachment/video.mp4".to_string(),
@@ -229,6 +234,7 @@ video/1080p.m3u8
             headers: vec![],
             manifest_body: None,
             eme_encrypted: false,
+            capture_seq: 0,
         },
     ]);
 
@@ -267,6 +273,7 @@ fn detects_all_drm_variants_and_rejects_xxe_in_inline_manifests() {
             headers: vec![],
             manifest_body: Some((*body).to_string()),
             eme_encrypted: false,
+            capture_seq: 0,
         }]);
         assert_eq!(
             out.len(),
@@ -287,6 +294,7 @@ fn detects_all_drm_variants_and_rejects_xxe_in_inline_manifests() {
         headers: vec![],
         manifest_body: None,
         eme_encrypted: true,
+        capture_seq: 0,
     }]);
     assert_eq!(eme_only.len(), 1);
     assert!(eme_only[0].is_drm);

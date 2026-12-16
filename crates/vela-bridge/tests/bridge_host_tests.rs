@@ -118,6 +118,7 @@ fn handler_processes_ping_analyze_enqueue_drm_and_privacy_over_stdio_loop() {
                             .to_string(),
                     ),
                     eme_encrypted: false,
+                    capture_seq: 0,
                 },
                 BridgeCandidateInput {
                     url: "https://cdn.example.com/thumb.jpg".to_string(),
@@ -132,6 +133,7 @@ fn handler_processes_ping_analyze_enqueue_drm_and_privacy_over_stdio_loop() {
                             .to_string(),
                     ),
                     eme_encrypted: false,
+                    capture_seq: 0,
                 },
                 BridgeCandidateInput {
                     url: "https://mail.google.com/secret.mp4".to_string(),
@@ -143,6 +145,7 @@ fn handler_processes_ping_analyze_enqueue_drm_and_privacy_over_stdio_loop() {
                     headers: vec![],
                     manifest_body: None,
                     eme_encrypted: false,
+                    capture_seq: 0,
                 },
             ],
         },

@@ -8,34 +8,6 @@ const tabLocks = new Map();
 const tabKey = (tabId) => `${TAB_PREFIX}${tabId}`;
 const navKey = (rawUrl) => String(rawUrl || '').split('#')[0];
 
-function newTabState(pageUrl = '', title = '') {
-  return { pageUrl, title, eme: false, badgeCount: null, version: 0, items: new Map(), recentHeaders: new Map() };
-}
-
-function serializeTab(st) {
-  return {
-    pageUrl: st.pageUrl,
-    title: st.title,
-    eme: st.eme,
-    badgeCount: st.badgeCount,
-    version: st.version,
-    items: Array.from(st.items.entries()),
-    recentHeaders: Array.from(st.recentHeaders.entries())
-  };
-}
-
-function deserializeTab(raw) {
-  return {
-    pageUrl: raw?.pageUrl || '',
-    title: raw?.title || '',
-    eme: Boolean(raw?.eme),
-    badgeCount: typeof raw?.badgeCount === 'number' ? raw.badgeCount : null,
-    version: Number.isInteger(raw?.version) ? raw.version : 0,
-    items: new Map(Array.isArray(raw?.items) ? raw.items : []),
-    recentHeaders: new Map(Array.isArray(raw?.recentHeaders) ? raw.recentHeaders : [])
-  };
-}
-
 async function hydrateFromSession() {
   try {
     const [stored, openTabs] = await Promise.all([
@@ -51,7 +23,7 @@ async function hydrateFromSession() {
         staleKeys.push(k);
         continue;
       }
-      if (!tabs.has(tabId)) tabs.set(tabId, deserializeTab(val));
+      if (!tabs.has(tabId)) tabs.set(tabId, velaDeserializeTab(val));
       updateBadge(tabId);
     }
     if (staleKeys.length > 0) {
@@ -76,7 +48,7 @@ async function persistTab(tabId) {
   const st = tabs.get(tabId);
   if (!st) return;
   try {
-    await chrome.storage.session.set({ [tabKey(tabId)]: serializeTab(st) });
+    await chrome.storage.session.set({ [tabKey(tabId)]: velaSerializeTab(st) });
   } catch {
     for (const item of st.items.values()) {
       if (item.manifest_body) {
@@ -84,12 +56,12 @@ async function persistTab(tabId) {
         break;
       }
     }
-    try { await chrome.storage.session.set({ [tabKey(tabId)]: serializeTab(st) }); } catch {}
+    try { await chrome.storage.session.set({ [tabKey(tabId)]: velaSerializeTab(st) }); } catch {}
   }
 }
 
 function ensureTab(tabId) {
-  if (!tabs.has(tabId)) tabs.set(tabId, newTabState());
+  if (!tabs.has(tabId)) tabs.set(tabId, velaNewTabState());
   return tabs.get(tabId);
 }
 
@@ -110,70 +82,44 @@ function updateBadge(tabId) {
 }
 
 async function clearTab(tabId, nextUrl = '', nextTitle = '') {
-  tabs.set(tabId, newTabState(nextUrl, nextTitle));
+  tabs.set(tabId, velaNewTabState(nextUrl, nextTitle));
   updateBadge(tabId);
   await persistTab(tabId);
   notifyTabUpdated(tabId);
 }
 
-function mergeHeaders(baseList, extraList) {
-  const byLower = new Map();
-  for (const pair of baseList || []) {
-    if (pair?.[0] && pair?.[1]) byLower.set(String(pair[0]).toLowerCase(), [pair[0], pair[1]]);
-  }
-  for (const pair of extraList || []) {
-    if (pair?.[0] && pair?.[1]) byLower.set(String(pair[0]).toLowerCase(), [pair[0], pair[1]]);
-  }
-  return Array.from(byLower.values());
+async function clearFrameCandidates(tabId, frameId, documentId) {
+  const st = tabs.get(tabId);
+  if (!st || !velaClearFrameItems(st, frameId, documentId)) return false;
+  st.version += 1;
+  st.badgeCount = null;
+  updateBadge(tabId);
+  await persistTab(tabId);
+  notifyTabUpdated(tabId);
+  return true;
 }
 
-function rememberHeaders(st, url, headers) {
-  if (!url || !headers || headers.length === 0) return;
-  st.recentHeaders.set(url, mergeHeaders(st.recentHeaders.get(url), headers));
-  if (st.recentHeaders.size > 50) st.recentHeaders.delete(st.recentHeaders.keys().next().value);
+async function clearTabItems(tabId) {
+  const st = tabs.get(tabId);
+  if (!st || !velaClearTabItems(st)) return false;
+  st.version += 1;
+  st.badgeCount = null;
+  updateBadge(tabId);
+  await persistTab(tabId);
+  notifyTabUpdated(tabId);
+  return true;
 }
 
 function recordCandidate(tabId, entry) {
   const st = ensureTab(tabId);
-  if (!entry.url || velaIsSensitiveUrl(entry.url) || (st.pageUrl && velaIsSensitiveUrl(st.pageUrl))) return false;
-  const existed = st.items.has(entry.url);
-  const prev = st.items.get(entry.url) || { url: entry.url, headers: [], eme_encrypted: st.eme };
-  const nextManifest = entry.manifest_body || prev.manifest_body || null;
-  const nextMime = entry.mime_type || prev.mime_type || null;
-
-  if (velaIsNoiseCandidate(entry.url, nextMime, Boolean(nextManifest))) {
-    if (existed && !prev.manifest_body) {
-      st.items.delete(entry.url);
-      st.version += 1;
-      st.badgeCount = null;
-      updateBadge(tabId);
-      notifyTabUpdated(tabId);
-      return true;
-    }
-    return false;
-  }
-
-  let mergedHdrs = mergeHeaders(prev.headers, st.recentHeaders.get(entry.base_url || entry.url));
-  mergedHdrs = mergeHeaders(mergedHdrs, entry.headers);
-  st.items.set(entry.url, {
-    url: entry.url,
-    base_url: entry.base_url || prev.base_url || null,
-    page_url: entry.page_url || st.pageUrl || null,
-    title: entry.title || st.title || prev.title || null,
-    mime_type: nextMime,
-    headers: mergedHdrs,
-    manifest_body: nextManifest,
-    eme_encrypted: Boolean(prev.eme_encrypted || entry.eme_encrypted || st.eme)
-  });
-  velaEvictOldestCandidate(st.items, 40);
-
-  const meaningful = !existed || (!prev.manifest_body && Boolean(entry.manifest_body)) || (!prev.mime_type && Boolean(entry.mime_type));
-  if (meaningful) {
+  const res = velaUpsertCandidate(st, entry);
+  if (!res) return false;
+  if (res.meaningful) {
     st.version += 1;
     st.badgeCount = null;
   }
   updateBadge(tabId);
-  if (meaningful) notifyTabUpdated(tabId);
+  if (res.meaningful) notifyTabUpdated(tabId);
   return true;
 }
 

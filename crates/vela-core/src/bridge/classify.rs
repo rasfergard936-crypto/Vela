@@ -129,13 +129,36 @@ pub(crate) fn canonical_url_key(raw: &str) -> String {
         .unwrap_or_else(|_| raw.trim().to_string())
 }
 
+pub(crate) fn kind_tier(kind: CandidateKind) -> u8 {
+    match kind {
+        CandidateKind::HlsMaster | CandidateKind::DashMpd => 3,
+        CandidateKind::HlsMedia => 2,
+        CandidateKind::DirectVideo => 1,
+        CandidateKind::DirectAudio | CandidateKind::PageUrl => 0,
+    }
+}
+
+pub(crate) fn format_source_hint(url: &SafeHttpUrl) -> String {
+    let host = url.host();
+    let segs: Vec<&str> = url.path().split('/').filter(|s| !s.is_empty()).collect();
+    match segs.len() {
+        0 => host.to_string(),
+        1 | 2 => format!("{host} · /{}", segs.join("/")),
+        n => {
+            let tail = segs.get(n - 2..).unwrap_or(&[]).join("/");
+            format!("{host} · .../{tail}")
+        }
+    }
+}
+
+pub(crate) fn candidate_source_url(c: &AnalyzedCandidate) -> Option<SafeHttpUrl> {
+    SafeHttpUrl::parse(&c.url).ok().or_else(|| {
+        c.resolved_base_url
+            .as_deref()
+            .and_then(|b| SafeHttpUrl::parse(b).ok())
+    })
+}
+
 pub(crate) fn candidate_source_host(c: &AnalyzedCandidate) -> Option<String> {
-    SafeHttpUrl::parse(&c.url)
-        .ok()
-        .or_else(|| {
-            c.resolved_base_url
-                .as_deref()
-                .and_then(|b| SafeHttpUrl::parse(b).ok())
-        })
-        .map(|u| u.host().to_string())
+    candidate_source_url(c).map(|u| u.host().to_string())
 }

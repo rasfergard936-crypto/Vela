@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::bridge::classify::{
-    base_score_for_kind, candidate_source_host, canonical_url_key, classify_passive_kind,
-    is_manifest_url_path, is_noise_segment_mime, is_noise_segment_url, passive_summary,
+    base_score_for_kind, candidate_source_host, candidate_source_url, canonical_url_key,
+    classify_passive_kind, format_source_hint, is_manifest_url_path, is_noise_segment_mime,
+    is_noise_segment_url, kind_tier, passive_summary,
 };
 use crate::bridge::enqueue::resolve_bridge_title;
 use crate::bridge::inline::{analyze_inline_manifest, AnalyzedEntry, InlineAnalysis};
@@ -34,7 +35,8 @@ pub fn analyze_candidates(inputs: &[BridgeCandidateInput]) -> Vec<AnalyzedCandid
         .collect();
 
     let mut out = fold_hls_children(&mut entries);
-    out.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.url.cmp(&b.url)));
+    sort_candidates(&mut out);
+    attach_source_hints(&mut out);
 
     if out.len() > 1 {
         for candidate in &mut out {
@@ -47,6 +49,22 @@ pub fn analyze_candidates(inputs: &[BridgeCandidateInput]) -> Vec<AnalyzedCandid
     }
 
     out
+}
+
+fn sort_candidates(out: &mut [AnalyzedCandidate]) {
+    out.sort_by(|a, b| {
+        kind_tier(b.kind)
+            .cmp(&kind_tier(a.kind))
+            .then_with(|| b.capture_seq.cmp(&a.capture_seq))
+            .then_with(|| b.score.cmp(&a.score))
+            .then_with(|| a.url.cmp(&b.url))
+    });
+}
+
+fn attach_source_hints(out: &mut [AnalyzedCandidate]) {
+    for candidate in out {
+        candidate.source_hint = candidate_source_url(candidate).map(|u| format_source_hint(&u));
+    }
 }
 
 fn fold_hls_children(entries: &mut [AnalyzedEntry]) -> Vec<AnalyzedCandidate> {
@@ -138,6 +156,7 @@ fn merge_candidate_inputs(dst: &mut BridgeCandidateInput, src: &BridgeCandidateI
         dst.kind = src.kind;
     }
     dst.eme_encrypted |= src.eme_encrypted;
+    dst.capture_seq = dst.capture_seq.max(src.capture_seq);
     dst.headers.extend(src.headers.iter().cloned());
 }
 
@@ -171,7 +190,7 @@ fn analyze_single_candidate(input: &BridgeCandidateInput) -> Option<AnalyzedEntr
                 .or_else(|| SafeHttpUrl::parse(trimmed_url).ok())?
         };
         match analyze_inline_manifest(input, &anchor, body, clean_headers.clone()) {
-            InlineAnalysis::Matched(entry) => return Some(entry),
+            InlineAnalysis::Matched(entry) => return Some(*entry),
             InlineAnalysis::SecurityRejected => return None,
             InlineAnalysis::FallbackToPassive { is_drm, drm_reason } => {
                 if is_blob {
@@ -225,6 +244,8 @@ fn analyze_single_candidate(input: &BridgeCandidateInput) -> Option<AnalyzedEntr
             is_drm: fallback_drm,
             drm_reason: fallback_drm_reason,
             headers: clean_headers,
+            capture_seq: input.capture_seq,
+            source_hint: None,
         },
         owned_hls_children: Vec::new(),
     })

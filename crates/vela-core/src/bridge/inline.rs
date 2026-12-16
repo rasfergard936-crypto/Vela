@@ -13,7 +13,7 @@ pub(crate) struct AnalyzedEntry {
 }
 
 pub(crate) enum InlineAnalysis {
-    Matched(AnalyzedEntry),
+    Matched(Box<AnalyzedEntry>),
     SecurityRejected,
     FallbackToPassive {
         is_drm: bool,
@@ -106,7 +106,7 @@ fn analyze_inline_hls(
                     .iter()
                     .map(|a| a.url.as_str().to_string()),
             );
-            InlineAnalysis::Matched(AnalyzedEntry {
+            InlineAnalysis::Matched(Box::new(AnalyzedEntry {
                 candidate: AnalyzedCandidate {
                     url: input.url.trim().to_string(),
                     resolved_base_url: Some(anchor.as_str().to_string()),
@@ -119,11 +119,13 @@ fn analyze_inline_hls(
                     is_drm,
                     drm_reason,
                     headers: clean_headers,
+                    capture_seq: input.capture_seq,
+                    source_hint: None,
                 },
                 owned_hls_children,
-            })
+            }))
         }
-        Ok(ValidatedManifest::Media(media)) => InlineAnalysis::Matched(AnalyzedEntry {
+        Ok(ValidatedManifest::Media(media)) => InlineAnalysis::Matched(Box::new(AnalyzedEntry {
             candidate: AnalyzedCandidate {
                 url: input.url.trim().to_string(),
                 resolved_base_url: Some(anchor.as_str().to_string()),
@@ -136,10 +138,12 @@ fn analyze_inline_hls(
                 is_drm,
                 drm_reason,
                 headers: clean_headers,
+                capture_seq: input.capture_seq,
+                source_hint: None,
             },
             owned_hls_children: Vec::new(),
-        }),
-        Err(CoreError::DrmProtected(reason)) => InlineAnalysis::Matched(AnalyzedEntry {
+        })),
+        Err(CoreError::DrmProtected(reason)) => InlineAnalysis::Matched(Box::new(AnalyzedEntry {
             candidate: AnalyzedCandidate {
                 url: input.url.trim().to_string(),
                 resolved_base_url: Some(anchor.as_str().to_string()),
@@ -152,9 +156,11 @@ fn analyze_inline_hls(
                 is_drm: true,
                 drm_reason: Some(drm_reason.unwrap_or(reason)),
                 headers: clean_headers,
+                capture_seq: input.capture_seq,
+                source_hint: None,
             },
             owned_hls_children: Vec::new(),
-        }),
+        })),
         Err(ref err) if is_security_error(err) => InlineAnalysis::SecurityRejected,
         Err(_) => InlineAnalysis::FallbackToPassive { is_drm, drm_reason },
     }
@@ -178,7 +184,7 @@ fn analyze_inline_dash(
                 Some(r) => format!("{r} · DASH MPD ({} parça akış)", dash.tracks.len()),
                 None => format!("DASH MPD ({} akış)", dash.tracks.len()),
             };
-            InlineAnalysis::Matched(AnalyzedEntry {
+            InlineAnalysis::Matched(Box::new(AnalyzedEntry {
                 candidate: AnalyzedCandidate {
                     url: input.url.trim().to_string(),
                     resolved_base_url: Some(anchor.as_str().to_string()),
@@ -191,11 +197,13 @@ fn analyze_inline_dash(
                     is_drm,
                     drm_reason,
                     headers: clean_headers,
+                    capture_seq: input.capture_seq,
+                    source_hint: None,
                 },
                 owned_hls_children: Vec::new(),
-            })
+            }))
         }
-        Err(CoreError::DrmProtected(reason)) => InlineAnalysis::Matched(AnalyzedEntry {
+        Err(CoreError::DrmProtected(reason)) => InlineAnalysis::Matched(Box::new(AnalyzedEntry {
             candidate: AnalyzedCandidate {
                 url: input.url.trim().to_string(),
                 resolved_base_url: Some(anchor.as_str().to_string()),
@@ -208,9 +216,11 @@ fn analyze_inline_dash(
                 is_drm: true,
                 drm_reason: Some(drm_reason.unwrap_or(reason)),
                 headers: clean_headers,
+                capture_seq: input.capture_seq,
+                source_hint: None,
             },
             owned_hls_children: Vec::new(),
-        }),
+        })),
         Err(ref err) if is_security_error(err) => InlineAnalysis::SecurityRejected,
         Err(_) => InlineAnalysis::FallbackToPassive { is_drm, drm_reason },
     }

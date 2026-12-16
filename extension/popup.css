@@ -99,10 +99,17 @@ body {
 
 .list-head {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   color: var(--text-secondary);
   font-size: 11.5px;
   font-weight: 600;
+}
+
+.list-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
 
 .stream-list {
@@ -129,6 +136,17 @@ body {
 .stream-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .stream-title { font-weight: 600; min-width: 0; }
 .stream-sub { color: var(--text-secondary); font-size: 11px; }
+.stream-hint { color: var(--text-muted); font-size: 10.5px; }
+.latest-tag {
+  background: rgba(91, 124, 250, 0.16);
+  color: #A5B4FC;
+  border: 1px solid rgba(91, 124, 250, 0.4);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  flex-shrink: 0;
+}
 .drm-tag {
   background: rgba(244, 63, 94, 0.16);
   color: #FDA4AF;
@@ -154,6 +172,7 @@ body {
   background: var(--bg-sidebar);
 }
 .btn.small { padding: 5px 9px; font-size: 11px; }
+.btn.tiny { padding: 2px 8px; font-size: 10.5px; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
 .btn.primary:hover:not(:disabled) { background: var(--accent-hover); }
 .btn.ghost:hover:not(:disabled) { border-color: rgba(255, 255, 255, 0.22); }

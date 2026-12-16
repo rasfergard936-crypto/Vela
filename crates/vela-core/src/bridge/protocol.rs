@@ -104,6 +104,8 @@ pub struct BridgeCandidateInput {
     pub manifest_body: Option<String>,
     #[serde(default)]
     pub eme_encrypted: bool,
+    #[serde(default)]
+    pub capture_seq: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +121,10 @@ pub struct AnalyzedCandidate {
     pub is_drm: bool,
     pub drm_reason: Option<String>,
     pub headers: Vec<(String, String)>,
+    #[serde(default)]
+    pub capture_seq: u64,
+    #[serde(default)]
+    pub source_hint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

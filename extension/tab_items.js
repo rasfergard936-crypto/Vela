@@ -1,0 +1,150 @@
+'use strict';
+
+(function (root) {
+  function velaNewTabState(pageUrl = '', title = '') {
+    return {
+      pageUrl,
+      title,
+      eme: false,
+      badgeCount: null,
+      version: 0,
+      captureSeq: 0,
+      items: new Map(),
+      recentHeaders: new Map()
+    };
+  }
+
+  function velaSerializeTab(st) {
+    return {
+      pageUrl: st.pageUrl,
+      title: st.title,
+      eme: st.eme,
+      badgeCount: st.badgeCount,
+      version: st.version,
+      captureSeq: st.captureSeq || 0,
+      items: Array.from(st.items.entries()),
+      recentHeaders: Array.from(st.recentHeaders.entries())
+    };
+  }
+
+  function velaDeserializeTab(raw) {
+    return {
+      pageUrl: raw?.pageUrl || '',
+      title: raw?.title || '',
+      eme: Boolean(raw?.eme),
+      badgeCount: typeof raw?.badgeCount === 'number' ? raw.badgeCount : null,
+      version: Number.isInteger(raw?.version) ? raw.version : 0,
+      captureSeq: Number.isInteger(raw?.captureSeq) ? raw.captureSeq : 0,
+      items: new Map(Array.isArray(raw?.items) ? raw.items : []),
+      recentHeaders: new Map(Array.isArray(raw?.recentHeaders) ? raw.recentHeaders : [])
+    };
+  }
+
+  function velaMergeHeaders(baseList, extraList) {
+    const byLower = new Map();
+    for (const pair of baseList || []) {
+      if (pair?.[0] && pair?.[1]) byLower.set(String(pair[0]).toLowerCase(), [pair[0], pair[1]]);
+    }
+    for (const pair of extraList || []) {
+      if (pair?.[0] && pair?.[1]) byLower.set(String(pair[0]).toLowerCase(), [pair[0], pair[1]]);
+    }
+    return Array.from(byLower.values());
+  }
+
+  function velaRememberHeaders(st, url, headers) {
+    if (!url || !headers || headers.length === 0) return;
+    st.recentHeaders.set(url, velaMergeHeaders(st.recentHeaders.get(url), headers));
+    if (st.recentHeaders.size > 50) st.recentHeaders.delete(st.recentHeaders.keys().next().value);
+  }
+
+  function velaFrameId(v) {
+    return Number.isInteger(v) && v >= 0 ? v : null;
+  }
+
+  function velaUpsertCandidate(st, entry) {
+    if (!entry.url || velaIsSensitiveUrl(entry.url) || (st.pageUrl && velaIsSensitiveUrl(st.pageUrl))) {
+      return null;
+    }
+    const existed = st.items.has(entry.url);
+    const prev = st.items.get(entry.url) || { url: entry.url, headers: [], eme_encrypted: st.eme };
+    const nextManifest = entry.manifest_body || prev.manifest_body || null;
+    const nextMime = entry.mime_type || prev.mime_type || null;
+
+    if (velaIsNoiseCandidate(entry.url, nextMime, Boolean(nextManifest))) {
+      if (existed && !prev.manifest_body) {
+        st.items.delete(entry.url);
+        return { changed: true, meaningful: true };
+      }
+      return null;
+    }
+
+    const prevSeq = st.captureSeq || 0;
+    const bump = !existed || Boolean(entry.manifest_body) || entry.is_request === true;
+    if (bump) st.captureSeq = prevSeq + 1;
+
+    let mergedHdrs = velaMergeHeaders(prev.headers, st.recentHeaders.get(entry.base_url || entry.url));
+    mergedHdrs = velaMergeHeaders(mergedHdrs, entry.headers);
+    st.items.set(entry.url, {
+      url: entry.url,
+      base_url: entry.base_url || prev.base_url || null,
+      page_url: entry.page_url || st.pageUrl || null,
+      title: entry.title || st.title || prev.title || null,
+      mime_type: nextMime,
+      headers: mergedHdrs,
+      manifest_body: nextManifest,
+      eme_encrypted: Boolean(prev.eme_encrypted || entry.eme_encrypted || st.eme),
+      frame_id: velaFrameId(entry.frame_id) ?? velaFrameId(prev.frame_id),
+      document_id: entry.document_id || prev.document_id || null,
+      capture_seq: bump ? st.captureSeq : (prev.capture_seq || 0)
+    });
+    velaEvictOldestCandidate(st.items, 40);
+
+    const meaningful = !existed
+      || (!prev.manifest_body && Boolean(entry.manifest_body))
+      || (!prev.mime_type && Boolean(entry.mime_type))
+      || (existed && bump && (prev.capture_seq || 0) !== prevSeq);
+    return { changed: true, meaningful };
+  }
+
+  function velaClearFrameItems(st, frameId, documentId) {
+    if (!st || !Number.isInteger(frameId)) return false;
+    let removed = false;
+    for (const [key, item] of st.items.entries()) {
+      if (item.frame_id === frameId && (documentId == null || item.document_id === documentId)) {
+        st.items.delete(key);
+        removed = true;
+      }
+    }
+    return removed;
+  }
+
+  function velaClearTabItems(st) {
+    if (!st || st.items.size === 0) return false;
+    st.items = new Map();
+    return true;
+  }
+
+  root.velaNewTabState = velaNewTabState;
+  root.velaSerializeTab = velaSerializeTab;
+  root.velaDeserializeTab = velaDeserializeTab;
+  root.velaMergeHeaders = velaMergeHeaders;
+  root.velaRememberHeaders = velaRememberHeaders;
+  root.velaFrameId = velaFrameId;
+  root.velaUpsertCandidate = velaUpsertCandidate;
+  root.velaClearFrameItems = velaClearFrameItems;
+  root.velaClearTabItems = velaClearTabItems;
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = {
+      velaNewTabState,
+      velaSerializeTab,
+      velaDeserializeTab,
+      velaMergeHeaders,
+      velaRememberHeaders,
+      velaFrameId,
+      velaUpsertCandidate,
+      velaClearFrameItems,
+      velaClearTabItems
+    };
+  }
+})(typeof globalThis !== 'undefined' ? globalThis : self);

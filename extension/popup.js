@@ -37,8 +37,9 @@ function renderCandidates(tabId, state) {
   list.replaceChildren();
   $('stream-count').textContent = String(state.candidates.length);
   $('empty-note').classList.toggle('hidden', state.candidates.length > 0);
+  const latestSeq = state.candidates.reduce((m, c) => Math.max(m, c.capture_seq || 0), 0);
 
-  for (const item of state.candidates) {
+  state.candidates.forEach((item, idx) => {
     const li = document.createElement('li');
     li.className = 'stream-item';
 
@@ -48,6 +49,13 @@ function renderCandidates(tabId, state) {
     title.className = 'stream-title truncate';
     title.textContent = item.title;
     top.appendChild(title);
+
+    if (idx === 0 && state.candidates.length > 1 && (item.capture_seq || 0) > 0 && item.capture_seq === latestSeq) {
+      const latest = document.createElement('span');
+      latest.className = 'latest-tag';
+      latest.textContent = 'Son';
+      top.appendChild(latest);
+    }
 
     if (item.is_drm) {
       const drm = document.createElement('span');
@@ -59,6 +67,13 @@ function renderCandidates(tabId, state) {
     const sub = document.createElement('div');
     sub.className = 'stream-sub tabular';
     sub.textContent = item.is_drm && item.drm_reason ? `${item.summary} · ${item.drm_reason}` : item.summary;
+
+    const hint = item.source_hint ? document.createElement('div') : null;
+    if (hint) {
+      hint.className = 'stream-hint truncate mono';
+      hint.textContent = item.source_hint;
+      hint.title = item.source_hint;
+    }
 
     const actions = document.createElement('div');
     actions.className = 'stream-actions';
@@ -87,9 +102,9 @@ function renderCandidates(tabId, state) {
     dlBtn.onclick = () => enqueue(tabId, { ...basePayload, action: 'download' }, dlBtn);
 
     actions.append(previewBtn, dlBtn);
-    li.append(top, sub, actions);
+    li.append(top, sub, ...(hint ? [hint] : []), actions);
     list.appendChild(li);
-  }
+  });
 }
 
 function applyState(state) {
@@ -163,6 +178,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('copy-id-btn').onclick = async () => {
     await navigator.clipboard.writeText(lastExtensionId);
     $('copy-id-btn').textContent = 'Kopyalandı';
+  };
+
+  $('clear-btn').onclick = async () => {
+    if (currentTabId === null) return;
+    const btn = $('clear-btn');
+    btn.disabled = true;
+    await chrome.runtime.sendMessage({ type: 'popup_clear_tab', tabId: currentTabId }).catch(() => null);
+    btn.disabled = false;
+    await refreshState();
   };
 
   await refreshState();

@@ -11,7 +11,19 @@ fn make_input(url: &str) -> BridgeCandidateInput {
         headers: vec![],
         manifest_body: None,
         eme_encrypted: false,
+        capture_seq: 0,
     }
+}
+
+fn master_input(url: &str, height: u32, seq: u64) -> BridgeCandidateInput {
+    let bw = height * 2500;
+    let width = if height == 1080 { 1920 } else { 1280 };
+    let mut input = make_input(url);
+    input.capture_seq = seq;
+    input.manifest_body = Some(format!(
+        "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH={bw},RESOLUTION={width}x{height}\nvideo/{height}p.m3u8\n"
+    ));
+    input
 }
 
 #[test]
@@ -171,4 +183,114 @@ fn falls_back_to_passive_on_non_drm_inline_parse_error_for_manifest_urls() {
     file_scheme_m3u8.manifest_body =
         Some("#EXTM3U\n#EXTINF:4.0,\nfile:///C:/secret.ts\n".to_string());
     assert!(analyze_candidates(&[file_scheme_m3u8]).is_empty());
+}
+
+#[test]
+fn newest_capture_wins_within_manifest_tier() {
+    let old_1080 = master_input(
+        "https://storage.diziyou.love/episodes/10328/play.m3u8",
+        1080,
+        1,
+    );
+    let new_720 = master_input(
+        "https://storage.diziyou.love/episodes/10328_tr/play.m3u8",
+        720,
+        2,
+    );
+
+    let out_a = analyze_candidates(&[old_1080.clone(), new_720.clone()]);
+    assert_eq!(out_a.len(), 2);
+    assert!(out_a[0].url.ends_with("10328_tr/play.m3u8"));
+
+    let out_b = analyze_candidates(&[new_720, old_1080.clone()]);
+    assert_eq!(out_b.len(), 2);
+    assert!(out_b[0].url.ends_with("10328_tr/play.m3u8"));
+
+    let new_1080 = master_input(
+        "https://storage.diziyou.love/episodes/10328_tr/play.m3u8",
+        1080,
+        2,
+    );
+    let out_same_res = analyze_candidates(&[old_1080, new_1080]);
+    assert_eq!(out_same_res.len(), 2);
+    assert!(out_same_res[0].url.ends_with("10328_tr/play.m3u8"));
+}
+
+#[test]
+fn newer_lower_tier_cannot_outrank_manifest() {
+    let master = master_input("https://cdn.example.com/episodes/10328/play.m3u8", 1080, 2);
+    let mut ad_mp4 = make_input("https://ads.example.com/promo/ad.mp4");
+    ad_mp4.mime_type = Some("video/mp4".to_string());
+    ad_mp4.capture_seq = 5;
+
+    let mut media_m3u8 = make_input("https://cdn.example.com/x/media.m3u8");
+    media_m3u8.capture_seq = 9;
+
+    let out = analyze_candidates(&[ad_mp4, media_m3u8, master]);
+    assert_eq!(out.len(), 3);
+    assert_eq!(out[0].kind, CandidateKind::HlsMaster);
+    assert_eq!(out[1].kind, CandidateKind::HlsMedia);
+    assert_eq!(out[2].kind, CandidateKind::DirectVideo);
+}
+
+#[test]
+fn zero_capture_seq_keeps_score_order() {
+    let m720 = master_input("https://a.example.com/hls/master.m3u8", 720, 0);
+    let m1080 = master_input("https://z.example.com/hls/master.m3u8", 1080, 0);
+
+    let out = analyze_candidates(&[m720, m1080]);
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0].url, "https://z.example.com/hls/master.m3u8");
+}
+
+#[test]
+fn source_hint_hides_query_and_keeps_last_two_segments() {
+    let deep =
+        make_input("https://storage.diziyou.love/episodes/10328_tr/play.m3u8?t=SECRET&s=SIG#frag");
+    let deep_out = analyze_candidates(&[deep]);
+    assert_eq!(deep_out.len(), 1);
+    let hint = deep_out[0].source_hint.as_deref().unwrap_or("");
+    assert_eq!(hint, "storage.diziyou.love · .../10328_tr/play.m3u8");
+    assert!(!hint.contains("SECRET") && !hint.contains('?') && !hint.contains('#'));
+    assert_eq!(deep_out[0].summary, "HLS Akışı");
+
+    let single_seg = make_input("https://cdn.example.com/play.m3u8?x=1");
+    let single_out = analyze_candidates(&[single_seg]);
+    assert_eq!(
+        single_out[0].source_hint.as_deref(),
+        Some("cdn.example.com · /play.m3u8")
+    );
+
+    let two_seg = make_input("https://cdn.example.com/hls/master.m3u8");
+    let two_out = analyze_candidates(&[two_seg]);
+    assert_eq!(
+        two_out[0].source_hint.as_deref(),
+        Some("cdn.example.com · /hls/master.m3u8")
+    );
+
+    let mut blob = master_input("blob:https://watch.example.com/abc", 1080, 1);
+    blob.base_url = Some("https://cdn.example.com/v/9/master.m3u8?tok=1".to_string());
+    let blob_out = analyze_candidates(&[blob]);
+    assert_eq!(
+        blob_out[0].source_hint.as_deref(),
+        Some("cdn.example.com · .../9/master.m3u8")
+    );
+}
+
+#[test]
+fn merge_keeps_highest_capture_seq() {
+    let url = "https://cdn.example.com/episodes/10328/play.m3u8";
+    let hi = master_input(url, 1080, 7);
+    let lo = master_input(url, 1080, 3);
+    let other = master_input("https://cdn.example.com/episodes/other/play.m3u8", 1080, 5);
+
+    let out_a = analyze_candidates(&[hi.clone(), lo.clone(), other.clone()]);
+    assert_eq!(out_a.len(), 2);
+    assert_eq!(out_a[0].url, url);
+    assert_eq!(out_a[0].capture_seq, 7);
+
+    let out_b = analyze_candidates(&[lo, hi, other]);
+    assert_eq!(out_b.len(), 2);
+    assert_eq!(out_b[0].url, url);
+    assert_eq!(out_b[0].capture_seq, 7);
 }

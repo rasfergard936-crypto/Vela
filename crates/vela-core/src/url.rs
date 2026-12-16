@@ -82,6 +82,10 @@ impl SafeHttpUrl {
         &self.origin.host
     }
 
+    pub fn path(&self) -> &str {
+        self.parsed.path()
+    }
+
     pub fn port(&self) -> u16 {
         self.origin.port
     }

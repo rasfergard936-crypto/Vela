@@ -1,14 +1,21 @@
 'use strict';
 
-importScripts('privacy.js', 'filters.js', 'tab_state.js');
+importScripts('privacy.js', 'filters.js', 'tab_items.js', 'tab_state.js');
 
 const HOST = 'com.vela.bridge';
 const SAFE_HDR_RE = /^(referer|origin|authorization|cookie|user-agent|x-)/i;
+const frameOf = (d) => velaFrameId(d.frameId);
+const docOf = (d) => d.documentId || null;
 
 chrome.webRequest.onBeforeRequest.addListener((d) => {
   if (d.tabId < 0 || (d.frameId ?? 0) !== 0) return;
   withTab(d.tabId, () => clearTab(d.tabId, d.url || '', ''));
 }, { urls: ['http://*/*', 'https://*/*'], types: ['main_frame'] });
+
+chrome.webRequest.onBeforeRequest.addListener((d) => {
+  if (d.tabId < 0 || (d.frameId ?? 0) <= 0) return;
+  withTab(d.tabId, () => clearFrameCandidates(d.tabId, d.frameId, null));
+}, { urls: ['http://*/*', 'https://*/*'], types: ['sub_frame'] });
 
 chrome.webRequest.onBeforeSendHeaders.addListener((d) => {
   if (d.tabId < 0 || velaIsNoiseUrl(d.url) || velaIsSensitiveUrl(d.url) || (d.initiator && velaIsSensitiveUrl(d.initiator))) return;
@@ -21,13 +28,26 @@ chrome.webRequest.onBeforeSendHeaders.addListener((d) => {
     const st = ensureTab(d.tabId);
     let dirty = false;
     if ((isMedia || d.type === 'xmlhttprequest') && headers.length > 0) {
-      rememberHeaders(st, d.url, headers);
+      velaRememberHeaders(st, d.url, headers);
       dirty = true;
     }
     if (isMedia) {
-      dirty = recordCandidate(d.tabId, { url: d.url, page_url: st.pageUrl || d.initiator || null, headers }) || dirty;
+      dirty = recordCandidate(d.tabId, {
+        url: d.url,
+        page_url: st.pageUrl || d.initiator || null,
+        headers,
+        frame_id: frameOf(d),
+        document_id: docOf(d),
+        is_request: true
+      }) || dirty;
     } else if (st.items.has(d.url)) {
-      dirty = recordCandidate(d.tabId, { url: d.url, headers }) || dirty;
+      dirty = recordCandidate(d.tabId, {
+        url: d.url,
+        headers,
+        frame_id: frameOf(d),
+        document_id: docOf(d),
+        is_request: true
+      }) || dirty;
     }
     if (dirty) await persistTab(d.tabId);
   });
@@ -40,14 +60,24 @@ chrome.webRequest.onHeadersReceived.addListener((d) => {
   if (velaIsNoiseMime(ct)) {
     if (d.type === 'media' || tabs.get(d.tabId)?.items.has(d.url)) {
       withTab(d.tabId, async () => {
-        if (recordCandidate(d.tabId, { url: d.url, mime_type: ct })) await persistTab(d.tabId);
+        if (recordCandidate(d.tabId, {
+          url: d.url,
+          mime_type: ct,
+          frame_id: frameOf(d),
+          document_id: docOf(d)
+        })) await persistTab(d.tabId);
       });
     }
     return;
   }
   if (VELA_MEDIA_EXT_RE.test(d.url) || ct.includes('mpegurl') || ct.includes('dash+xml') || ct.startsWith('video/') || ct.startsWith('audio/')) {
     withTab(d.tabId, async () => {
-      if (recordCandidate(d.tabId, { url: d.url, mime_type: ct || null })) await persistTab(d.tabId);
+      if (recordCandidate(d.tabId, {
+        url: d.url,
+        mime_type: ct || null,
+        frame_id: frameOf(d),
+        document_id: docOf(d)
+      })) await persistTab(d.tabId);
     });
   }
 }, { urls: ['http://*/*', 'https://*/*'] }, ['responseHeaders']);
@@ -133,12 +163,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           page_url: topUrl || cur.pageUrl || null,
           title: topTitle || cur.title || msg.title || null,
           manifest_body: msg.payload.body,
-          eme_encrypted: cur.eme
+          eme_encrypted: cur.eme,
+          frame_id: velaFrameId(sender.frameId ?? 0),
+          document_id: sender.documentId || null
         });
         if (added) await persistTab(tabId);
       }
     });
     return;
+  }
+
+  if (msg.type === 'vela_frame_unloaded' && sender.tab?.id >= 0 && (sender.frameId ?? 0) > 0) {
+    const tabId = sender.tab.id;
+    withTab(tabId, () => clearFrameCandidates(tabId, sender.frameId, sender.documentId || null));
+    return;
+  }
+
+  if (msg.type === 'popup_clear_tab' && typeof msg.tabId === 'number') {
+    (async () => {
+      await withTab(msg.tabId, () => clearTabItems(msg.tabId));
+      sendResponse({ ok: true, tabId: msg.tabId, itemCount: tabs.get(msg.tabId)?.items.size ?? 0 });
+    })();
+    return true;
   }
 
   if (msg.type === 'popup_get_state') {
