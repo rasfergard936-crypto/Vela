@@ -171,7 +171,7 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
 
     for attempt in 0..MAX_CHUNK_RETRIES {
         check_stop(&ctx.stop_rx)?;
-        let _slot = ctx
+        let slot = ctx
             .regulator
             .acquire_slot_cancellable(url.host(), kind, &ctx.stop_rx)
             .await?;
@@ -185,6 +185,7 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
 
         let status = resp.status();
         if status.as_u16() == 429 || status.as_u16() == 503 {
+            drop(slot);
             rl_hits = rl_hits.saturating_add(1);
             let ra = parse_retry_after(resp.headers(), 30);
             let delay = ctx
@@ -196,6 +197,7 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
             continue;
         }
         if status == StatusCode::RANGE_NOT_SATISFIABLE {
+            drop(slot);
             let bytes = download_single_unranged(
                 ctx,
                 kind,
@@ -240,6 +242,7 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
                         });
                     }
                     ctx.regulator.on_success(url.host(), kind).await;
+                    drop(slot);
 
                     if chunk0_len >= total_size {
                         if let Some(parent) = output_path.parent() {
@@ -332,6 +335,7 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
             });
         }
         if status.is_server_error() {
+            drop(slot);
             ctx.regulator.on_transport_error(url.host(), kind).await;
             cancellable_sleep(
                 Duration::from_millis(300 * u64::from(attempt + 1)),

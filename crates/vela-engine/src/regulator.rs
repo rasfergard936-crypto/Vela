@@ -6,17 +6,8 @@ use tokio::sync::{watch, Mutex, Notify};
 use vela_core::StreamKind;
 
 use crate::error::EngineError;
-pub use crate::rate_control::RegulatorConfig;
-use crate::rate_control::{check_stop, StopSignal};
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct HostRegulatorStats {
-    pub host_rps: f64,
-    pub video_concurrency: usize,
-    pub audio_concurrency: usize,
-    pub rate_limit_hits: u64,
-    pub transport_errors: u64,
-}
+use crate::rate_control::{check_stop, default_backoff_for, StopSignal};
+pub use crate::rate_control::{HostRegulatorStats, RegulatorConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct StreamKey {
@@ -39,7 +30,7 @@ struct HostState {
     host_rps: f64,
     next_host_slot: Instant,
     cooldown_until: Instant,
-    last_penalty_at: Option<Instant>,
+    penalty_gate_until: Option<Instant>,
     last_rate_limit_at: Option<Instant>,
     last_climb_at: Instant,
     rate_limit_hits: u64,
@@ -53,7 +44,7 @@ impl HostState {
             host_rps: cfg.host_initial_rps,
             next_host_slot: now,
             cooldown_until: now,
-            last_penalty_at: None,
+            penalty_gate_until: None,
             last_rate_limit_at: None,
             last_climb_at: now,
             rate_limit_hits: 0,
@@ -108,6 +99,7 @@ impl Drop for SlotGuard {
                     bucket.in_flight = bucket.in_flight.saturating_sub(1);
                 }
             }
+            drop(map);
             notify.notify_waiters();
             return;
         }
@@ -187,9 +179,11 @@ impl HostRegulator {
                 } else {
                     let n = Arc::clone(&bucket.notify);
                     let notified = n.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
                     drop(map);
                     tokio::select! {
-                        _ = notified => {}
+                        _ = &mut notified => {}
                         changed = stop_sub.changed() => {
                             if changed.is_ok() {
                                 check_stop(&stop_sub)?;
@@ -293,15 +287,20 @@ impl HostRegulator {
             .or_insert_with(|| HostState::new(&self.config, now));
 
         host_state.rate_limit_hits = host_state.rate_limit_hits.saturating_add(1);
+        host_state.bucket_mut(kind, &self.config, now).clean_streak = 0;
 
-        let should_penalize = host_state
-            .last_penalty_at
-            .is_none_or(|prev| now >= host_state.cooldown_until && now > prev);
+        let should_penalize = host_state.penalty_gate_until.is_none_or(|gate| now >= gate);
 
         if should_penalize {
             host_state.host_rps =
                 (host_state.host_rps * self.config.backoff_factor).max(self.config.host_min_rps);
-            host_state.last_penalty_at = Some(now);
+            for bucket in host_state.streams.values_mut() {
+                bucket.clean_streak = 0;
+                if bucket.limit > 1 {
+                    bucket.limit -= 1;
+                }
+            }
+            host_state.penalty_gate_until = Some(now + backoff);
         }
 
         let target_cooldown = now + backoff;
@@ -313,9 +312,6 @@ impl HostRegulator {
         }
         host_state.last_rate_limit_at = Some(now);
         host_state.last_climb_at = now;
-
-        let bucket = host_state.bucket_mut(kind, &self.config, now);
-        bucket.clean_streak = 0;
 
         backoff
     }
@@ -380,13 +376,5 @@ impl HostRegulator {
                 transport_errors: 0,
             },
         }
-    }
-}
-
-fn default_backoff_for(attempt: u32) -> Duration {
-    match attempt {
-        0 => Duration::from_secs(2),
-        1 => Duration::from_secs(5),
-        _ => Duration::from_secs(10),
     }
 }

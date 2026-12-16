@@ -205,6 +205,8 @@ fn rebuild_segmented_spec(
             } else {
                 let _ = store.reset_segment_pending(&stream.id, rec.seq_index);
             }
+        } else if rec.state == SegmentState::Failed {
+            let _ = store.reset_segment_pending(&stream.id, rec.seq_index);
         }
 
         segments.push(MediaSegment {

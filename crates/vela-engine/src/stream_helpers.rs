@@ -103,11 +103,34 @@ pub(crate) async fn fetch_init_segment_if_present(
                 ctx.regulator.on_success(init.url.host(), spec.kind).await;
                 return Ok(Some(path));
             }
-            SegmentOutcome::RateLimited { retry_after } => {
+            SegmentOutcome::RateLimited {
+                status,
+                retry_after,
+            } => {
+                let host = init.url.host();
                 let delay = ctx
                     .regulator
-                    .on_rate_limit(init.url.host(), spec.kind, retry_after, attempt)
+                    .on_rate_limit(host, spec.kind, retry_after, attempt)
                     .await;
+                let attempt_num = attempt + 1;
+                if attempt == 0 || attempt_num.is_multiple_of(5) {
+                    let stats = ctx.regulator.stats_for(host).await;
+                    let concurrency = match spec.kind {
+                        StreamKind::Video => stats.video_concurrency,
+                        StreamKind::Audio | StreamKind::Subtitle => stats.audio_concurrency,
+                    };
+                    tracing::warn!(
+                        host = %host,
+                        stream_kind = %spec.kind.as_str(),
+                        seq_index = "init",
+                        status,
+                        attempt = attempt_num,
+                        delay_ms = delay.as_millis() as u64,
+                        host_rps = format_args!("{:.2}", stats.host_rps),
+                        concurrency,
+                        "init segment rate limited"
+                    );
+                }
                 cancellable_sleep(delay, &ctx.stop_rx).await?;
             }
             SegmentOutcome::TransientError { is_transport, .. } => {

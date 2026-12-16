@@ -2,10 +2,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use vela_core::error::ErrorCode;
 use vela_core::media_select::{ResolvedMedia, SelectedStreamPlan};
+use vela_core::state::{transition, JobEvent, JobState};
 use vela_core::types::{EngineKind, FormatProfile, TransferOptions};
+use vela_core::StreamKind;
 use vela_store::Store;
 use vela_tools::error::ToolError;
 use vela_tools::muxer::{MuxInput, MuxRequest};
@@ -63,6 +65,178 @@ impl From<&DownloadProgress> for StageMetrics {
             rate_limit_hits: snap.rate_limit_hits,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ProgressSnapshotValues {
+    pub downloaded_bytes: u64,
+    pub total_bytes_est: Option<u64>,
+    pub percent: f64,
+    pub metrics: StageMetrics,
+}
+
+pub(crate) fn is_retryable_download_error(err: &EngineError) -> bool {
+    matches!(
+        err,
+        EngineError::RateLimitExhausted { .. }
+            | EngineError::Http(_)
+            | EngineError::StreamAborted(_)
+            | EngineError::ContentLengthMismatch { .. }
+            | EngineError::HttpStatus {
+                status: 408 | 429 | 500..=599,
+                ..
+            }
+    )
+}
+
+pub(crate) fn resolve_preserved_progress(
+    ctx: &PipelineContext,
+    snap: Option<&DownloadProgress>,
+    fallback_est: Option<u64>,
+) -> ProgressSnapshotValues {
+    let job_rec = ctx.store.get_job(&ctx.job_id).ok();
+    let streams = ctx
+        .store
+        .list_streams_for_job(&ctx.job_id)
+        .unwrap_or_default();
+
+    let mut stream_bytes = 0u64;
+    let (mut v_done, mut v_total, mut a_done, mut a_total) = (0usize, 0usize, 0usize, 0usize);
+    for s in &streams {
+        stream_bytes = stream_bytes.saturating_add(s.bytes_done);
+        let done = usize::try_from(s.done_segments).unwrap_or(usize::MAX);
+        let total = usize::try_from(s.total_segments).unwrap_or(usize::MAX);
+        match s.kind {
+            StreamKind::Video => {
+                v_done = v_done.saturating_add(done);
+                v_total = v_total.saturating_add(total);
+            }
+            StreamKind::Audio | StreamKind::Subtitle => {
+                a_done = a_done.saturating_add(done);
+                a_total = a_total.saturating_add(total);
+            }
+        }
+    }
+
+    let mut downloaded_bytes = snap.map_or(0, |s| s.downloaded_bytes).max(stream_bytes);
+    if let Some(ref j) = job_rec {
+        downloaded_bytes = downloaded_bytes.max(j.downloaded_bytes);
+    }
+
+    let mut metrics = snap.map(StageMetrics::from).unwrap_or_default();
+    metrics.video_done = metrics.video_done.max(v_done);
+    metrics.video_total = metrics.video_total.max(v_total);
+    metrics.audio_done = metrics.audio_done.max(a_done);
+    metrics.audio_total = metrics.audio_total.max(a_total);
+
+    let mut percent = snap
+        .map_or(0.0, |s| s.percent)
+        .max(ctx.initial_progress_pct);
+    if let Some(ref j) = job_rec {
+        percent = percent.max(j.progress_pct);
+    }
+    percent = percent.clamp(0.0, 100.0);
+
+    let raw_est = snap
+        .and_then(|s| s.total_bytes_est)
+        .or(fallback_est)
+        .or_else(|| {
+            job_rec
+                .as_ref()
+                .and_then(|j| (j.total_bytes_est > 0).then_some(j.total_bytes_est))
+        });
+    let total_bytes_est = if downloaded_bytes > 0 {
+        Some(raw_est.unwrap_or(downloaded_bytes).max(downloaded_bytes))
+    } else {
+        raw_est
+    };
+
+    ProgressSnapshotValues {
+        downloaded_bytes,
+        total_bytes_est,
+        percent,
+        metrics,
+    }
+}
+
+pub(crate) async fn persist_and_emit(
+    ctx: &PipelineContext,
+    state: &JobState,
+    progress: ProgressSnapshotValues,
+    output_path: Option<String>,
+    error_message: Option<String>,
+    event_tx: &mpsc::Sender<JobProgressEvent>,
+) {
+    tracing::info!(
+        job_id = %ctx.job_id,
+        state = %state.label(),
+        downloaded_bytes = progress.downloaded_bytes,
+        percent = progress.percent,
+        "job state transition"
+    );
+    if let Err(err) = ctx.store.update_job_state(
+        &ctx.job_id,
+        state,
+        progress
+            .total_bytes_est
+            .unwrap_or(progress.downloaded_bytes),
+        progress.downloaded_bytes,
+        progress.percent,
+    ) {
+        tracing::warn!(job_id = %ctx.job_id, state = %state.label(), error = %err, "failed to persist job state");
+    }
+    let _ = event_tx
+        .send(JobProgressEvent {
+            job_id: ctx.job_id.clone(),
+            title: ctx.media.title.clone(),
+            format_profile: ctx.media.format_profile,
+            engine_kind: ctx.media.engine_kind,
+            thumbnail_url: ctx
+                .media
+                .thumbnail_url
+                .as_ref()
+                .map(|u| u.as_str().to_string()),
+            duration_sec: ctx.media.duration_secs,
+            summary: ctx.media.summary.clone(),
+            output_dir: ctx.output_dir.to_string_lossy().into_owned(),
+            state: state.label().to_string(),
+            percent: progress.percent,
+            speed_bps: 0.0,
+            eta_secs: None,
+            video_done: progress.metrics.video_done,
+            video_total: progress.metrics.video_total,
+            audio_done: progress.metrics.audio_done,
+            audio_total: progress.metrics.audio_total,
+            rate_limit_hits: progress.metrics.rate_limit_hits,
+            downloaded_bytes: progress.downloaded_bytes,
+            total_bytes_est: progress.total_bytes_est,
+            output_path,
+            error_message,
+        })
+        .await;
+}
+
+pub(crate) async fn fail_job(
+    ctx: &PipelineContext,
+    current: JobState,
+    code: ErrorCode,
+    message: String,
+    progress: ProgressSnapshotValues,
+    event_tx: &mpsc::Sender<JobProgressEvent>,
+) {
+    tracing::error!(job_id = %ctx.job_id, code = %code.as_str(), error = %message, "job failed");
+    let failed = transition(
+        current,
+        JobEvent::Fail {
+            code,
+            user_message: message.clone(),
+        },
+    )
+    .unwrap_or(JobState::Failed {
+        code,
+        user_message: message.clone(),
+    });
+    persist_and_emit(ctx, &failed, progress, None, Some(message), event_tx).await;
 }
 
 pub struct PipelineContext {

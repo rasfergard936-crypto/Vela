@@ -54,9 +54,18 @@ impl KeyCache {
 
 #[derive(Debug)]
 pub enum SegmentOutcome {
-    Completed { bytes: u64, http2: bool },
-    RateLimited { retry_after: Option<Duration> },
-    TransientError { message: String, is_transport: bool },
+    Completed {
+        bytes: u64,
+        http2: bool,
+    },
+    RateLimited {
+        status: u16,
+        retry_after: Option<Duration>,
+    },
+    TransientError {
+        message: String,
+        is_transport: bool,
+    },
     FatalError(EngineError),
 }
 
@@ -92,9 +101,13 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
         };
 
     let status = resp.status();
-    if status.as_u16() == 429 || status.as_u16() == 503 {
+    let code = status.as_u16();
+    if code == 429 || code == 503 {
         let retry_after = parse_retry_after(resp.headers(), req.max_retry_after_secs);
-        return SegmentOutcome::RateLimited { retry_after };
+        return SegmentOutcome::RateLimited {
+            status: code,
+            retry_after,
+        };
     }
     if status.is_server_error() {
         return SegmentOutcome::TransientError {

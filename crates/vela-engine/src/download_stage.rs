@@ -22,17 +22,17 @@ use crate::rate_control::{BandwidthLimiter, RegulatorConfig};
 pub(crate) enum DownloadStageOutcome {
     Completed(FetchedMedia, DownloadProgress),
     Paused(DownloadProgress),
+    Cancelled,
+    Failed(EngineError, DownloadProgress),
 }
 
 pub(crate) async fn run_download_stage(
     ctx: &PipelineContext,
     work_dir: &Path,
+    initial_progress: DownloadProgress,
     event_tx: &mpsc::Sender<JobProgressEvent>,
-) -> Result<DownloadStageOutcome, EngineError> {
-    let (progress_tx, mut progress_rx) = watch::channel(DownloadProgress {
-        percent: ctx.initial_progress_pct,
-        ..DownloadProgress::default()
-    });
+) -> DownloadStageOutcome {
+    let (progress_tx, mut progress_rx) = watch::channel(initial_progress);
     let ctx_id = ctx.job_id.clone();
     let ctx_title = ctx.media.title.clone();
     let ctx_profile = ctx.media.format_profile;
@@ -117,9 +117,10 @@ pub(crate) async fn run_download_stage(
     let _ = monitor.await;
 
     match result {
-        Ok(fetched) => Ok(DownloadStageOutcome::Completed(fetched, last_snap)),
-        Err(EngineError::Paused) => Ok(DownloadStageOutcome::Paused(last_snap)),
-        Err(err) => Err(err),
+        Ok(fetched) => DownloadStageOutcome::Completed(fetched, last_snap),
+        Err(EngineError::Paused) => DownloadStageOutcome::Paused(last_snap),
+        Err(EngineError::Cancelled) => DownloadStageOutcome::Cancelled,
+        Err(err) => DownloadStageOutcome::Failed(err, last_snap),
     }
 }
 

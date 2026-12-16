@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::time::sleep;
+use vela_core::types::SpeedProfile;
 use vela_core::StreamKind;
 use vela_engine::regulator::{HostRegulator, RegulatorConfig};
 
@@ -177,4 +178,195 @@ async fn isolated_transport_errors_do_not_crush_rps_but_sustained_errors_step_do
     let s2 = reg.stats_for("cdn.test").await;
     assert!(s2.host_rps < 14.0 && s2.host_rps >= 11.5);
     assert_eq!(s2.transport_errors, 5);
+}
+
+#[test]
+fn profile_defaults_preserve_fast_start_and_lower_min_rps_floor() {
+    let smart = RegulatorConfig::for_profile(SpeedProfile::Smart);
+    assert_eq!(smart.video_initial_concurrency, 4);
+    assert_eq!(smart.video_max_concurrency, 6);
+    assert_eq!(smart.audio_initial_concurrency, 2);
+    assert_eq!(smart.audio_max_concurrency, 3);
+    assert!((smart.host_initial_rps - 14.0).abs() < f64::EPSILON);
+    assert!((smart.host_min_rps - 0.25).abs() < f64::EPSILON);
+
+    let fast = RegulatorConfig::for_profile(SpeedProfile::Fast);
+    assert_eq!(fast.video_initial_concurrency, 6);
+    assert_eq!(fast.video_max_concurrency, 8);
+    assert_eq!(fast.audio_initial_concurrency, 3);
+    assert_eq!(fast.audio_max_concurrency, 4);
+    assert!((fast.host_initial_rps - 22.0).abs() < f64::EPSILON);
+    assert!((fast.host_min_rps - 0.50).abs() < f64::EPSILON);
+
+    let gentle = RegulatorConfig::for_profile(SpeedProfile::Gentle);
+    assert_eq!(gentle.video_initial_concurrency, 2);
+    assert_eq!(gentle.video_max_concurrency, 3);
+    assert_eq!(gentle.audio_initial_concurrency, 1);
+    assert_eq!(gentle.audio_max_concurrency, 2);
+    assert!((gentle.host_initial_rps - 6.0).abs() < f64::EPSILON);
+    assert!((gentle.host_min_rps - 0.20).abs() < f64::EPSILON);
+}
+
+#[tokio::test]
+async fn rate_limit_reduces_active_stream_concurrency_to_one_and_recovers_after_clean_streak() {
+    let reg = HostRegulator::new(RegulatorConfig {
+        climb_interval: Duration::from_millis(40),
+        concurrency_recovery_streak: 4,
+        ..RegulatorConfig::for_profile(SpeedProfile::Smart)
+    });
+
+    // Initialize both video and audio buckets on the same host.
+    drop(reg.acquire_slot("strict.test", StreamKind::Video).await);
+    drop(reg.acquire_slot("strict.test", StreamKind::Audio).await);
+
+    // Two hits inside the same cooldown window only step down concurrency once.
+    let _ = reg
+        .on_rate_limit(
+            "strict.test",
+            StreamKind::Video,
+            Some(Duration::from_millis(15)),
+            0,
+        )
+        .await;
+    let _ = reg
+        .on_rate_limit(
+            "strict.test",
+            StreamKind::Audio,
+            Some(Duration::from_millis(15)),
+            0,
+        )
+        .await;
+    let after_first = reg.stats_for("strict.test").await;
+    assert_eq!(after_first.video_concurrency, 3);
+    assert_eq!(after_first.audio_concurrency, 1);
+
+    for attempt in 1..20u32 {
+        sleep(Duration::from_millis(20)).await;
+        let _ = reg
+            .on_rate_limit(
+                "strict.test",
+                StreamKind::Video,
+                Some(Duration::from_millis(15)),
+                attempt,
+            )
+            .await;
+    }
+
+    let floored = reg.stats_for("strict.test").await;
+    assert_eq!(floored.video_concurrency, 1);
+    assert_eq!(floored.audio_concurrency, 1);
+    assert!(
+        floored.host_rps <= 0.26,
+        "expected host_rps to reach 0.25 floor, got {}",
+        floored.host_rps
+    );
+
+    sleep(Duration::from_millis(50)).await;
+    for _ in 0..4 {
+        reg.on_success("strict.test", StreamKind::Video).await;
+        reg.on_success("strict.test", StreamKind::Audio).await;
+    }
+
+    let recovered = reg.stats_for("strict.test").await;
+    assert!(recovered.video_concurrency >= 2);
+    assert!(recovered.audio_concurrency >= 2);
+}
+
+#[tokio::test]
+async fn default_backoff_curve_escalates_and_caps_at_max_retry_after() {
+    let reg = HostRegulator::new(RegulatorConfig::for_profile(SpeedProfile::Smart));
+    let expected = [2u64, 5, 10, 15, 25, 30, 30];
+    for (attempt, secs) in expected.into_iter().enumerate() {
+        let d = reg
+            .on_rate_limit("backoff.test", StreamKind::Video, None, attempt as u32)
+            .await;
+        assert_eq!(d, Duration::from_secs(secs), "attempt {attempt}");
+    }
+
+    let capped_reg = HostRegulator::new(RegulatorConfig {
+        max_retry_after: Duration::from_secs(12),
+        ..RegulatorConfig::default()
+    });
+    let capped = capped_reg
+        .on_rate_limit("backoff-cap.test", StreamKind::Video, None, 3)
+        .await;
+    assert_eq!(capped, Duration::from_secs(12));
+}
+
+#[tokio::test]
+async fn overlapping_rate_limits_do_not_starve_penalty_gate() {
+    let reg = HostRegulator::new(RegulatorConfig::for_profile(SpeedProfile::Smart));
+    drop(reg.acquire_slot("gate.test", StreamKind::Video).await);
+
+    // t=0ms: first hit penalizes once (14.0 -> 9.8, video concurrency 4 -> 3) and opens gate at t=40ms.
+    let _ = reg
+        .on_rate_limit(
+            "gate.test",
+            StreamKind::Video,
+            Some(Duration::from_millis(40)),
+            0,
+        )
+        .await;
+    let s1 = reg.stats_for("gate.test").await;
+    assert_eq!(s1.video_concurrency, 3);
+    assert!((s1.host_rps - 9.8).abs() < 0.05);
+
+    // t=25ms: overlapping non-penalizing hit pushes cooldown_until to 65ms, must NOT slide gate past 40ms.
+    sleep(Duration::from_millis(25)).await;
+    let _ = reg
+        .on_rate_limit(
+            "gate.test",
+            StreamKind::Video,
+            Some(Duration::from_millis(40)),
+            0,
+        )
+        .await;
+    let s2 = reg.stats_for("gate.test").await;
+    assert_eq!(s2.video_concurrency, 3);
+    assert!((s2.host_rps - 9.8).abs() < 0.05);
+
+    // t=45ms: gate (40ms) has elapsed even though cooldown_until (65ms) has not -> must penalize again.
+    sleep(Duration::from_millis(20)).await;
+    let _ = reg
+        .on_rate_limit(
+            "gate.test",
+            StreamKind::Video,
+            Some(Duration::from_millis(40)),
+            1,
+        )
+        .await;
+    let s3 = reg.stats_for("gate.test").await;
+    assert_eq!(s3.video_concurrency, 2);
+    assert!((s3.host_rps - 6.86).abs() < 0.05);
+}
+
+#[tokio::test]
+async fn slot_waiters_never_deadlock_under_limit_one_contention() {
+    let reg = Arc::new(HostRegulator::new(RegulatorConfig {
+        video_initial_concurrency: 1,
+        video_max_concurrency: 1,
+        video_initial_rps: 100_000.0,
+        host_initial_rps: 100_000.0,
+        ..RegulatorConfig::default()
+    }));
+
+    let mut handles = Vec::new();
+    for _ in 0..32 {
+        let r = Arc::clone(&reg);
+        handles.push(tokio::spawn(async move {
+            for _ in 0..20 {
+                let slot = r.acquire_slot("race.test", StreamKind::Video).await;
+                tokio::task::yield_now().await;
+                drop(slot);
+            }
+        }));
+    }
+
+    let joined = tokio::time::timeout(Duration::from_secs(5), async {
+        for h in handles {
+            let _ = h.await;
+        }
+    })
+    .await;
+    assert!(joined.is_ok(), "slot waiters deadlocked under limit=1");
 }

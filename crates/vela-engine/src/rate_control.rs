@@ -79,7 +79,7 @@ impl RegulatorConfig {
                 video_initial_rps: 16.0,
                 audio_initial_rps: 8.0,
                 host_initial_rps: 14.0,
-                host_min_rps: 1.0,
+                host_min_rps: 0.25,
                 host_max_rps: 30.0,
                 backoff_factor: 0.70,
                 climb_interval: Duration::from_secs(15),
@@ -96,7 +96,7 @@ impl RegulatorConfig {
                 video_initial_rps: 24.0,
                 audio_initial_rps: 12.0,
                 host_initial_rps: 22.0,
-                host_min_rps: 2.0,
+                host_min_rps: 0.50,
                 host_max_rps: 45.0,
                 backoff_factor: 0.75,
                 climb_interval: Duration::from_secs(10),
@@ -113,7 +113,7 @@ impl RegulatorConfig {
                 video_initial_rps: 6.0,
                 audio_initial_rps: 4.0,
                 host_initial_rps: 6.0,
-                host_min_rps: 0.5,
+                host_min_rps: 0.20,
                 host_max_rps: 12.0,
                 backoff_factor: 0.60,
                 climb_interval: Duration::from_secs(20),
@@ -200,5 +200,25 @@ impl BandwidthLimiter {
                 }
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HostRegulatorStats {
+    pub host_rps: f64,
+    pub video_concurrency: usize,
+    pub audio_concurrency: usize,
+    pub rate_limit_hits: u64,
+    pub transport_errors: u64,
+}
+
+pub(crate) fn default_backoff_for(attempt: u32) -> Duration {
+    match attempt {
+        0 => Duration::from_secs(2),
+        1 => Duration::from_secs(5),
+        2 => Duration::from_secs(10),
+        3 => Duration::from_secs(15),
+        4 => Duration::from_secs(25),
+        _ => Duration::from_secs(30),
     }
 }

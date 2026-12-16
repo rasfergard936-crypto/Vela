@@ -26,7 +26,7 @@ use crate::stream_helpers::{
 };
 use crate::stream_progress::{update_shared_progress, SharedProgress};
 
-const MAX_SEGMENT_RETRIES: u32 = 12;
+const MAX_SEGMENT_RETRIES: u32 = 16;
 
 pub(crate) struct StreamResult {
     pub kind: StreamKind,
@@ -255,14 +255,31 @@ async fn handle_segment_outcome(
             st.completed_paths[item.segment_idx] = Some(out_path);
             update_shared_progress(ctx, st.kind, bytes, None).await;
         }
-        SegmentOutcome::RateLimited { retry_after } => {
+        SegmentOutcome::RateLimited {
+            status,
+            retry_after,
+        } => {
             st.rate_limit_hits = st.rate_limit_hits.saturating_add(1);
             let delay = ctx
                 .regulator
                 .on_rate_limit(host, st.kind, retry_after, item.attempt)
                 .await;
             item.attempt = item.attempt.saturating_add(1);
-            if item.attempt > MAX_SEGMENT_RETRIES {
+            let exhausted = item.attempt > MAX_SEGMENT_RETRIES;
+            if st.rate_limit_hits == 1 || st.rate_limit_hits.is_multiple_of(5) || exhausted {
+                log_rate_limit_event(
+                    &ctx.regulator,
+                    host,
+                    st.kind,
+                    item.seq_index,
+                    status,
+                    item.attempt,
+                    delay,
+                    exhausted,
+                )
+                .await;
+            }
+            if exhausted {
                 if let Some(ref ckpt) = st.checkpoint {
                     let _ = ckpt.store.mark_segment_failed(
                         &ckpt.stream_id,
@@ -310,4 +327,34 @@ async fn handle_segment_outcome(
         SegmentOutcome::FatalError(err) => return Err(err),
     }
     Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn log_rate_limit_event(
+    regulator: &HostRegulator,
+    host: &str,
+    kind: StreamKind,
+    seq_index: u64,
+    status: u16,
+    attempt: u32,
+    delay: Duration,
+    exhausted: bool,
+) {
+    let stats = regulator.stats_for(host).await;
+    let concurrency = match kind {
+        StreamKind::Video => stats.video_concurrency,
+        StreamKind::Audio | StreamKind::Subtitle => stats.audio_concurrency,
+    };
+    tracing::warn!(
+        host = %host,
+        stream_kind = %kind.as_str(),
+        seq_index,
+        status,
+        attempt,
+        delay_ms = delay.as_millis() as u64,
+        host_rps = format_args!("{:.2}", stats.host_rps),
+        concurrency,
+        exhausted,
+        "segment rate limited"
+    );
 }
