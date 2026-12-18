@@ -108,8 +108,7 @@ test('ayni belgede yeni istek veya manifest gelisinde capture_seq artar, mime ta
 
   const roundtrip = T.velaDeserializeTab(JSON.parse(JSON.stringify(T.velaSerializeTab(st))));
   assert.equal(roundtrip.captureSeq, st.captureSeq);
-  assert.equal(roundtrip.items.get(url2).frame_id, 0);
-  assert.equal(roundtrip.items.get(url2).document_id, 'doc0');
+  assert.deepEqual(roundtrip.items.get(url2).owners, [{ frame_id: 0, document_id: 'doc0' }]);
   assert.equal(roundtrip.items.get(url2).capture_seq, st.items.get(url2).capture_seq);
 });
 
@@ -133,7 +132,7 @@ test('eski oturumdan frame_id olmadan hydrate edilen adaylar sub_frame temizligi
   };
   const st = T.velaDeserializeTab(legacySerialized);
   const legacyUrl = 'https://cdn.example.org/legacy/play.m3u8';
-  assert.equal(st.items.get(legacyUrl).frame_id, undefined);
+  assert.equal(st.items.get(legacyUrl).owners, undefined);
   assert.equal(st.captureSeq, 0);
 
   assert.equal(T.velaClearFrameItems(st, 5, null), false);
@@ -155,7 +154,7 @@ test('eski oturumdan frame_id olmadan hydrate edilen adaylar sub_frame temizligi
     is_request: true
   });
   assert.equal(updated.changed, true);
-  assert.equal(st.items.get(legacyUrl).frame_id, 7);
+  assert.deepEqual(st.items.get(legacyUrl).owners, [{ frame_id: 7, document_id: 'docNew' }]);
   assert.ok(st.items.get(legacyUrl).capture_seq > 0);
 });
 

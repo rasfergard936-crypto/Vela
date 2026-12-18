@@ -61,6 +61,36 @@
     return Number.isInteger(v) && v >= 0 ? v : null;
   }
 
+  function velaAddOwner(prevOwners, frameId, documentId) {
+    const owners = Array.isArray(prevOwners) ? prevOwners.slice() : [];
+    const fid = velaFrameId(frameId);
+    if (fid === null) return owners;
+    const did = documentId || null;
+    if (did === null) {
+      if (!owners.some((owner) => owner.frame_id === fid)) {
+        owners.push({ frame_id: fid, document_id: null });
+      }
+      return owners;
+    }
+    if (owners.some((owner) => owner.frame_id === fid && (owner.document_id ?? null) === did)) {
+      return owners;
+    }
+    const unknownDoc = owners.findIndex(
+      (owner) => owner.frame_id === fid && (owner.document_id ?? null) === null
+    );
+    if (unknownDoc !== -1) {
+      owners[unknownDoc] = { frame_id: fid, document_id: did };
+      return owners;
+    }
+    owners.push({ frame_id: fid, document_id: did });
+    return owners;
+  }
+
+  function velaOwnerMatches(owner, frameId, documentId) {
+    return owner.frame_id === frameId
+      && (documentId == null || (owner.document_id ?? null) === documentId);
+  }
+
   function velaUpsertCandidate(st, entry) {
     if (!entry.url || velaIsSensitiveUrl(entry.url) || (st.pageUrl && velaIsSensitiveUrl(st.pageUrl))) {
       return null;
@@ -84,6 +114,7 @@
 
     let mergedHdrs = velaMergeHeaders(prev.headers, st.recentHeaders.get(entry.base_url || entry.url));
     mergedHdrs = velaMergeHeaders(mergedHdrs, entry.headers);
+    const owners = velaAddOwner(prev.owners, entry.frame_id, entry.document_id);
     st.items.set(entry.url, {
       url: entry.url,
       base_url: entry.base_url || prev.base_url || null,
@@ -93,8 +124,7 @@
       headers: mergedHdrs,
       manifest_body: nextManifest,
       eme_encrypted: Boolean(prev.eme_encrypted || entry.eme_encrypted || st.eme),
-      frame_id: velaFrameId(entry.frame_id) ?? velaFrameId(prev.frame_id),
-      document_id: entry.document_id || prev.document_id || null,
+      owners,
       capture_seq: bump ? st.captureSeq : (prev.capture_seq || 0)
     });
     velaEvictOldestCandidate(st.items, 40);
@@ -110,9 +140,14 @@
     if (!st || !Number.isInteger(frameId)) return false;
     let removed = false;
     for (const [key, item] of st.items.entries()) {
-      if (item.frame_id === frameId && (documentId == null || item.document_id === documentId)) {
+      if (!Array.isArray(item.owners)) continue;
+      const kept = item.owners.filter((owner) => !velaOwnerMatches(owner, frameId, documentId));
+      if (kept.length === item.owners.length) continue;
+      removed = true;
+      if (kept.length === 0) {
         st.items.delete(key);
-        removed = true;
+      } else {
+        item.owners = kept;
       }
     }
     return removed;

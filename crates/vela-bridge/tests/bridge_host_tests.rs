@@ -275,3 +275,40 @@ fn windows_native_host_manifest_json_generation_and_roundtrip() {
     assert!(build_host_manifest(&bridge_exe, &[]).is_err());
     let _ = std::fs::remove_dir_all(temp_dir);
 }
+
+#[test]
+fn bridge_analyze_json_ignores_extension_owners_field() {
+    let value = serde_json::json!({
+        "op": "analyze_candidates",
+        "candidates": [{
+            "url": "https://cdn.example.com/hls/master.m3u8",
+            "base_url": "https://cdn.example.com/hls/master.m3u8",
+            "page_url": "https://watch.example.com/player/1",
+            "title": "Two Frame Owners",
+            "mime_type": "application/vnd.apple.mpegurl",
+            "headers": [["Referer", "https://watch.example.com/"]],
+            "manifest_body": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080\n1080.m3u8\n",
+            "eme_encrypted": false,
+            "capture_seq": 3,
+            "owners": [
+                {"frame_id": 11, "document_id": "docA"},
+                {"frame_id": 12, "document_id": "docB"}
+            ]
+        }]
+    });
+
+    let mut input_wire = Vec::new();
+    let payload = serde_json::to_vec(&value).unwrap();
+    write_frame(&mut input_wire, &payload).unwrap();
+    let request = read_request(&mut Cursor::new(input_wire)).unwrap().unwrap();
+    let candidates = match request {
+        BridgeRequest::AnalyzeCandidates { candidates } => candidates,
+        other => panic!("unexpected request: {other:?}"),
+    };
+
+    assert_eq!(candidates.len(), 1);
+    assert_eq!(candidates[0].capture_seq, 3);
+    let analyzed = vela_core::bridge::analyze_candidates(&candidates);
+    assert_eq!(analyzed.len(), 1);
+    assert_eq!(analyzed[0].kind, CandidateKind::HlsMaster);
+}

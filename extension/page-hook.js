@@ -30,6 +30,13 @@
     return '';
   };
 
+  const baseUrlFor = (url) => {
+    try {
+      if (new URL(url).protocol === 'blob:') return location.href;
+    } catch {}
+    return url;
+  };
+
   const looksManifest = (text) => {
     if (typeof text !== 'string' || text.length === 0 || text.length > MAX_LEN) return false;
     const t = text.replace(/^\uFEFF/, '').trimStart();
@@ -71,7 +78,7 @@
         const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
         const absUrl = toAbs(resp.url, reqUrl);
         if (absUrl && shouldInspectFetch(resp, absUrl)) {
-          resp.clone().text().then((txt) => reportManifest(absUrl, absUrl, txt)).catch(() => {});
+          resp.clone().text().then((txt) => reportManifest(absUrl, baseUrlFor(absUrl), txt)).catch(() => {});
         }
       } catch {}
       return resp;
@@ -93,7 +100,7 @@
           if (this.responseType && this.responseType !== 'text') return;
           if (typeof this.responseText !== 'string' || this.responseText.length > MAX_LEN) return;
           const absUrl = toAbs(this.responseURL, this.__velaUrl);
-          if (absUrl) reportManifest(absUrl, absUrl, this.responseText);
+          if (absUrl) reportManifest(absUrl, baseUrlFor(absUrl), this.responseText);
         } catch {}
       });
       return origSend.apply(this, args);
@@ -108,7 +115,7 @@
         if (obj instanceof Blob && obj.size > 0 && obj.size <= MAX_LEN) {
           const t = (obj.type || '').toLowerCase();
           if (!t.startsWith('video/') && !t.startsWith('audio/')) {
-            obj.text().then((txt) => reportManifest(url, location.href, txt)).catch(() => {});
+            obj.text().then((txt) => reportManifest(url, baseUrlFor(url), txt)).catch(() => {});
           }
         }
       } catch {}
