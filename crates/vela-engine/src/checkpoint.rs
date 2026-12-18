@@ -6,6 +6,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use vela_core::manifest::MediaSegment;
 use vela_core::types::SegmentState;
+use vela_core::url::{Origin, SafeHttpUrl};
 use vela_core::StreamKind;
 use vela_store::models::{JobStreamRecord, SegmentRecord};
 use vela_store::Store;
@@ -44,7 +45,8 @@ pub struct CheckpointSyncResult {
 pub fn init_or_load_segment_checkpoints(
     handle: &CheckpointHandle,
     kind: StreamKind,
-    stream_url: &str,
+    base_url: &SafeHttpUrl,
+    request_origin: &Origin,
     temp_dir: &Path,
     meta: &StreamCheckpointMeta,
     segments: &[MediaSegment],
@@ -54,7 +56,8 @@ pub fn init_or_load_segment_checkpoints(
         id: handle.stream_id.clone(),
         job_id: handle.job_id.clone(),
         kind,
-        stream_url: stream_url.to_string(),
+        base_url: base_url.clone(),
+        request_origin: request_origin.clone(),
         headers_json,
         total_segments: segments.len() as u64,
         done_segments: 0,
@@ -119,7 +122,8 @@ pub fn init_or_load_segment_checkpoints(
 pub fn init_or_load_range_checkpoints(
     handle: &CheckpointHandle,
     kind: StreamKind,
-    stream_url: &str,
+    base_url: &SafeHttpUrl,
+    request_origin: &Origin,
     temp_dir: &Path,
     meta: &StreamCheckpointMeta,
     chunks: &[(u64, u64, u64)],
@@ -129,7 +133,8 @@ pub fn init_or_load_range_checkpoints(
         id: handle.stream_id.clone(),
         job_id: handle.job_id.clone(),
         kind,
-        stream_url: stream_url.to_string(),
+        base_url: base_url.clone(),
+        request_origin: request_origin.clone(),
         headers_json,
         total_segments: chunks.len() as u64,
         done_segments: 0,
@@ -142,7 +147,7 @@ pub fn init_or_load_range_checkpoints(
         .map(|&(seq, offset, len)| SegmentRecord {
             stream_id: handle.stream_id.clone(),
             seq_index: seq,
-            url: stream_url.to_string(),
+            url: base_url.as_str().to_string(),
             byte_range: Some(format!("{offset}-{len}")),
             key_uri: None,
             iv_hex: None,

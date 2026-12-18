@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use vela_core::state::{transition, JobEvent, JobState};
 use vela_core::types::{EngineKind, FormatProfile, SegmentState};
+use vela_core::url::SafeHttpUrl;
 use vela_core::StreamKind;
 use vela_store::models::{JobStreamRecord, NewJobRecord, SegmentRecord};
 use vela_store::Store;
@@ -21,11 +22,13 @@ fn mk_job(id: &str) -> NewJobRecord {
 }
 
 fn mk_stream(id: &str, job_id: &str, kind: StreamKind, total: u64) -> JobStreamRecord {
+    let url = SafeHttpUrl::parse(&format!("https://example.com/{job_id}.m3u8")).expect("url");
     JobStreamRecord {
         id: id.to_string(),
         job_id: job_id.to_string(),
         kind,
-        stream_url: format!("https://example.com/{job_id}.m3u8"),
+        base_url: url.clone(),
+        request_origin: url.origin(),
         headers_json: "{}".to_string(),
         total_segments: total,
         done_segments: 0,
@@ -126,6 +129,13 @@ fn terminal_job_transitions_purge_segments_while_preserving_stream_summaries() {
         .list_all_segments("j-canc:audio")
         .expect("canc purged")
         .is_empty());
+    assert!(
+        store
+            .list_streams_for_job("j-canc")
+            .expect("canc streams")
+            .is_empty(),
+        "cancelled checkpoint must not leave orphan job_streams rows"
+    );
 
     // Orphaned segments under completed/paused jobs: purge_terminal_segments cleans only terminal ones.
     store
@@ -171,5 +181,30 @@ fn terminal_job_transitions_purge_segments_while_preserving_stream_summaries() {
     assert!(store
         .list_all_segments("j-paused:video")
         .expect("paused deleted")
+        .is_empty());
+}
+
+#[test]
+fn deleting_checkpoint_removes_streams_and_cascades_segments() {
+    let store = Store::open_in_memory().expect("in-memory");
+    store.insert_job(&mk_job("j-ckpt")).expect("insert");
+    store
+        .upsert_stream(&mk_stream("j-ckpt:video", "j-ckpt", StreamKind::Video, 2))
+        .expect("stream");
+    store
+        .insert_segments_batch_ignore(&[mk_seg("j-ckpt:video", 0), mk_seg("j-ckpt:video", 1)])
+        .expect("segments");
+
+    assert_eq!(
+        store.delete_checkpoint_for_job("j-ckpt").expect("delete"),
+        1
+    );
+    assert!(store
+        .list_streams_for_job("j-ckpt")
+        .expect("streams")
+        .is_empty());
+    assert!(store
+        .list_all_segments("j-ckpt:video")
+        .expect("segments")
         .is_empty());
 }

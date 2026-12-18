@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use vela_core::state::JobState;
 use vela_core::types::{EngineKind, FormatProfile, SegmentState};
+use vela_core::url::{Origin, SafeHttpUrl};
 use vela_core::StreamKind;
 
 #[derive(Debug, Clone)]
@@ -41,7 +42,8 @@ pub struct JobStreamRecord {
     pub id: String,
     pub job_id: String,
     pub kind: StreamKind,
-    pub stream_url: String,
+    pub base_url: SafeHttpUrl,
+    pub request_origin: Origin,
     pub headers_json: String,
     pub total_segments: u64,
     pub done_segments: u64,

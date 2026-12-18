@@ -224,7 +224,8 @@ pub(crate) async fn run_inline_hls_media(
         kind,
         manifest: media,
         output_dir: work_dir.join(sub_dir),
-        source_url: base_url.as_str().to_string(),
+        base_url: base_url.clone(),
+        request_origin: base_url.origin(),
         raw_headers: headers.to_vec(),
         scoped_headers: scoped,
         checkpoint: Some(CheckpointHandle {
@@ -284,6 +285,7 @@ pub(crate) async fn run_inline_dash_manifest(
     let (r, _copy_ok) = engine
         .download_dash_manifest_bytes(
             base_url,
+            base_url.origin(),
             raw_xml.as_bytes(),
             ctx.media.format_profile,
             work_dir,

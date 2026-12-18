@@ -139,12 +139,18 @@ impl Store {
         if affected == 0 {
             return Err(StoreError::NotFound(format!("job {job_id}")));
         }
-        if matches!(state, JobState::Completed { .. } | JobState::Cancelled) {
-            tx.execute(
-                "DELETE FROM segments
-                 WHERE stream_id IN (SELECT id FROM job_streams WHERE job_id = ?1)",
-                params![job_id],
-            )?;
+        match state {
+            JobState::Completed { .. } => {
+                tx.execute(
+                    "DELETE FROM segments
+                     WHERE stream_id IN (SELECT id FROM job_streams WHERE job_id = ?1)",
+                    params![job_id],
+                )?;
+            }
+            JobState::Cancelled => {
+                tx.execute("DELETE FROM job_streams WHERE job_id = ?1", params![job_id])?;
+            }
+            _ => {}
         }
         tx.commit()?;
         Ok(())
@@ -236,6 +242,12 @@ impl Store {
              WHERE stream_id IN (SELECT id FROM job_streams WHERE job_id = ?1)",
             params![job_id],
         )?;
+        Ok(deleted as u64)
+    }
+
+    pub fn delete_checkpoint_for_job(&self, job_id: &str) -> Result<u64, StoreError> {
+        let conn = self.lock_conn()?;
+        let deleted = conn.execute("DELETE FROM job_streams WHERE job_id = ?1", params![job_id])?;
         Ok(deleted as u64)
     }
 

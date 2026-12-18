@@ -4,13 +4,15 @@ use std::sync::Arc;
 use reqwest::Client;
 use tokio::sync::watch;
 use vela_core::manifest::{parse_hls_manifest, ValidatedManifest};
-use vela_core::url::{SafeHttpUrl, ScopedHeaders};
+use vela_core::url::{Origin, SafeHttpUrl, ScopedHeaders};
 use vela_core::StreamKind;
 use vela_store::Store;
 
 use crate::checkpoint::CheckpointHandle;
 use crate::error::EngineError;
-use crate::http_client::{build_http_client, fetch_manifest_bytes_with_retry, HttpClientConfig};
+use crate::http_client::{
+    build_http_client, fetch_manifest_bytes_with_retry, FetchedManifest, HttpClientConfig,
+};
 use crate::rate_control::{stop_from_cancel_rx, BandwidthLimiter, RegulatorConfig, StopSignal};
 use crate::regulator::HostRegulator;
 use crate::segment_worker::KeyCache;
@@ -67,10 +69,10 @@ impl HlsEngine {
     }
 
     pub async fn inspect_hls_url(&self, url: &SafeHttpUrl) -> Result<HlsInspection, EngineError> {
-        let bytes = self
+        let doc = self
             .fetch_manifest_bytes(url, self.scoped_headers.as_ref())
             .await?;
-        match parse_hls_manifest(url, &bytes)? {
+        match parse_hls_manifest(&doc.final_url, &doc.bytes)? {
             ValidatedManifest::Master(master) => {
                 let best = master
                     .variants
@@ -146,10 +148,10 @@ impl HlsEngine {
         job_id: Option<String>,
     ) -> Result<DownloadReport, EngineError> {
         let v_scoped = video_headers_override.or_else(|| self.scoped_headers.clone());
-        let v_bytes = self
+        let v_doc = self
             .fetch_manifest_bytes(video_url, v_scoped.as_ref())
             .await?;
-        match parse_hls_manifest(video_url, &v_bytes)? {
+        match parse_hls_manifest(&v_doc.final_url, &v_doc.bytes)? {
             ValidatedManifest::Master(_) if audio_url.is_none() => {
                 self.resolve_and_download_master_controlled(
                     video_url,
@@ -171,7 +173,8 @@ impl HlsEngine {
                     StreamKind::Video,
                     video_media,
                     output_dir.join("video"),
-                    video_url.as_str(),
+                    &v_doc.final_url,
+                    &video_url.origin(),
                     video_raw_headers,
                     v_scoped,
                     &store,
@@ -179,9 +182,9 @@ impl HlsEngine {
                 )];
                 if let Some(a_url) = audio_url {
                     let a_scoped = audio_headers_override.or_else(|| self.scoped_headers.clone());
-                    let a_bytes = self.fetch_manifest_bytes(a_url, a_scoped.as_ref()).await?;
+                    let a_doc = self.fetch_manifest_bytes(a_url, a_scoped.as_ref()).await?;
                     let ValidatedManifest::Media(audio_media) =
-                        parse_hls_manifest(a_url, &a_bytes)?
+                        parse_hls_manifest(&a_doc.final_url, &a_doc.bytes)?
                     else {
                         return Err(EngineError::StreamAborted(
                             "audio URL did not return a media playlist".to_string(),
@@ -191,7 +194,8 @@ impl HlsEngine {
                         StreamKind::Audio,
                         audio_media,
                         output_dir.join("audio"),
-                        a_url.as_str(),
+                        &a_doc.final_url,
+                        &a_url.origin(),
                         audio_raw_headers,
                         a_scoped,
                         &store,
@@ -237,10 +241,11 @@ impl HlsEngine {
         job_id: Option<String>,
         raw_headers: Vec<(String, String)>,
     ) -> Result<DownloadReport, EngineError> {
-        let master_bytes = self
+        let master_doc = self
             .fetch_manifest_bytes(master_url, self.scoped_headers.as_ref())
             .await?;
-        let ValidatedManifest::Master(master) = parse_hls_manifest(master_url, &master_bytes)?
+        let ValidatedManifest::Master(master) =
+            parse_hls_manifest(&master_doc.final_url, &master_doc.bytes)?
         else {
             return Err(EngineError::StreamAborted(
                 "expected master playlist, got media playlist".to_string(),
@@ -263,21 +268,24 @@ impl HlsEngine {
             })
             .ok_or_else(|| EngineError::StreamAborted("no variants in master".to_string()))?;
 
-        let video_bytes = self
+        let video_doc = self
             .fetch_manifest_bytes(&best.url, self.scoped_headers.as_ref())
             .await?;
-        let ValidatedManifest::Media(video_media) = parse_hls_manifest(&best.url, &video_bytes)?
+        let ValidatedManifest::Media(video_media) =
+            parse_hls_manifest(&video_doc.final_url, &video_doc.bytes)?
         else {
             return Err(EngineError::StreamAborted(
                 "variant URL did not return a media playlist".to_string(),
             ));
         };
 
+        let request_origin = master_url.origin();
         let mut specs = vec![build_hls_spec(
             StreamKind::Video,
             video_media,
             output_dir.join("video"),
-            best.url.as_str(),
+            &video_doc.final_url,
+            &request_origin,
             raw_headers.clone(),
             self.scoped_headers.clone(),
             &store,
@@ -285,11 +293,11 @@ impl HlsEngine {
         )];
 
         if let Some(audio) = &best.paired_audio {
-            let audio_bytes = self
+            let audio_doc = self
                 .fetch_manifest_bytes(&audio.url, self.scoped_headers.as_ref())
                 .await?;
             let ValidatedManifest::Media(audio_media) =
-                parse_hls_manifest(&audio.url, &audio_bytes)?
+                parse_hls_manifest(&audio_doc.final_url, &audio_doc.bytes)?
             else {
                 return Err(EngineError::StreamAborted(
                     "audio URL did not return a media playlist".to_string(),
@@ -299,7 +307,8 @@ impl HlsEngine {
                 StreamKind::Audio,
                 audio_media,
                 output_dir.join("audio"),
-                audio.url.as_str(),
+                &audio_doc.final_url,
+                &request_origin,
                 raw_headers,
                 self.scoped_headers.clone(),
                 &store,
@@ -350,7 +359,7 @@ impl HlsEngine {
         &self,
         url: &SafeHttpUrl,
         scoped: Option<&ScopedHeaders>,
-    ) -> Result<Vec<u8>, EngineError> {
+    ) -> Result<FetchedManifest, EngineError> {
         fetch_manifest_bytes_with_retry(&self.client, url, scoped, self.max_retry_after_secs, None)
             .await
     }
@@ -361,7 +370,8 @@ fn build_hls_spec(
     kind: StreamKind,
     manifest: vela_core::manifest::MediaPlaylist,
     output_dir: PathBuf,
-    source_url: &str,
+    base_url: &SafeHttpUrl,
+    request_origin: &Origin,
     raw_headers: Vec<(String, String)>,
     scoped_headers: Option<ScopedHeaders>,
     store: &Option<Arc<Store>>,
@@ -379,7 +389,8 @@ fn build_hls_spec(
         kind,
         manifest,
         output_dir,
-        source_url: source_url.to_string(),
+        base_url: base_url.clone(),
+        request_origin: request_origin.clone(),
         raw_headers,
         scoped_headers,
         checkpoint,

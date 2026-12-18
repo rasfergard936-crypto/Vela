@@ -377,6 +377,7 @@ async fn inline_dash_manifest_downloads_via_dash_engine_without_fetching_mpd() {
     let (report, _) = dash_engine
         .download_dash_manifest_bytes(
             &parsed_base,
+            parsed_base.origin(),
             xml.as_bytes(),
             FormatProfile::Mp4Universal,
             tmp.path(),

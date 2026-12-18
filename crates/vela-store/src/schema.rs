@@ -2,7 +2,7 @@ use rusqlite::Connection;
 
 use crate::error::StoreError;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 2;
+pub const CURRENT_SCHEMA_VERSION: i64 = 3;
 
 const V1_MIGRATION_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS jobs (
@@ -95,6 +95,13 @@ CREATE INDEX IF NOT EXISTS idx_bridge_inbox_status_created
     ON bridge_inbox(status, created_at ASC);
 "#;
 
+
+const V3_MIGRATION_SQL: &str = r#"
+ALTER TABLE job_streams RENAME COLUMN stream_url TO base_url;
+ALTER TABLE job_streams ADD COLUMN request_origin TEXT NOT NULL DEFAULT '';
+UPDATE job_streams SET request_origin = base_url WHERE request_origin = '';
+"#;
+
 pub fn configure_and_migrate(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -110,6 +117,10 @@ pub fn configure_and_migrate(conn: &Connection) -> Result<(), StoreError> {
     }
     if version < 2 {
         conn.execute_batch(V2_MIGRATION_SQL)?;
+        conn.execute_batch("PRAGMA user_version = 2;")?;
+    }
+    if version < 3 {
+        conn.execute_batch(V3_MIGRATION_SQL)?;
         conn.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))?;
     }
     Ok(())

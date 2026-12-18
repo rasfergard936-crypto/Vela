@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use vela_core::state::JobState;
 use vela_core::types::{EngineKind, FormatProfile, SegmentState};
+use vela_core::url::SafeHttpUrl;
 use vela_core::StreamKind;
 use vela_store::models::{JobStreamRecord, NewJobRecord, SegmentRecord};
 use vela_store::Store;
@@ -40,7 +41,10 @@ fn update_job_title_and_stream_summaries_persist_across_segment_purge() {
             id: "j-rename:video".to_string(),
             job_id: "j-rename".to_string(),
             kind: StreamKind::Video,
-            stream_url: "https://example.com/v.m3u8".to_string(),
+            base_url: SafeHttpUrl::parse("https://example.com/v.m3u8").expect("base url"),
+            request_origin: SafeHttpUrl::parse("https://example.com/v.m3u8")
+                .expect("origin url")
+                .origin(),
             headers_json: "{}".to_string(),
             total_segments: 3,
             done_segments: 0,
@@ -53,7 +57,10 @@ fn update_job_title_and_stream_summaries_persist_across_segment_purge() {
             id: "j-rename:audio".to_string(),
             job_id: "j-rename".to_string(),
             kind: StreamKind::Audio,
-            stream_url: "https://example.com/a.m3u8".to_string(),
+            base_url: SafeHttpUrl::parse("https://example.com/a.m3u8").expect("base url"),
+            request_origin: SafeHttpUrl::parse("https://example.com/a.m3u8")
+                .expect("origin url")
+                .origin(),
             headers_json: "{}".to_string(),
             total_segments: 2,
             done_segments: 0,

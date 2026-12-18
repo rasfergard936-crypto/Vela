@@ -7,13 +7,15 @@ use vela_core::path::SanitizedFilename;
 use vela_core::state::{transition, JobEvent, JobState};
 use vela_core::types::TransferOptions;
 use vela_core::url::SafeHttpUrl;
+use vela_store::models::JobRecord;
 use vela_store::Store;
 use vela_tools::paths::ToolPaths;
 use vela_tools::win_job::ProcessJob;
 
 use crate::error::EngineError;
 use crate::http_client::HttpClientConfig;
-use crate::pipeline::{execute_job_pipeline, JobProgressEvent, PipelineContext};
+use crate::pipeline::{execute_job_pipeline, PipelineContext};
+use crate::pipeline_types::{map_engine_error, JobProgressEvent};
 use crate::rate_control::StopSignal;
 use crate::recovery::{load_resume_plan, ResumedJobPlan};
 use crate::resolver::resolve_media_url_with_profile;
@@ -50,49 +52,63 @@ pub async fn resume_job_pipeline(
         job.downloaded_bytes,
         job.progress_pct,
     )?;
+    let _ = event_tx
+        .send(resume_progress_event(&job, queued.label(), None))
+        .await;
 
     let output_dir = PathBuf::from(&job.output_dir);
     let work_dir = output_dir.join(format!(".vela_tmp_{job_id}"));
-    let resume_plan = load_resume_plan(&store, &job, &work_dir)?;
-
-    let source_url = SafeHttpUrl::parse(&job.source_url)?;
-    let media = if resume_plan.is_some() {
-        ResolvedMedia {
-            title: job.title.clone(),
-            sanitized_title: SanitizedFilename::from_raw(&job.title),
-            duration_secs: job.duration_sec,
-            thumbnail_url: job
-                .thumbnail_url
-                .as_deref()
-                .and_then(|u| SafeHttpUrl::parse(u).ok()),
-            summary: String::new(),
-            engine_kind: job.engine_kind,
-            container: job.format_profile.target_container(),
-            format_profile: job.format_profile,
-            audio_copy_ok: matches!(
-                resume_plan,
-                Some(ResumedJobPlan::Segmented {
-                    audio_copy_ok: true,
-                    ..
-                }) | Some(ResumedJobPlan::DirectRange {
-                    audio_copy_ok: true,
-                    ..
-                })
-            ),
-            plan: SelectedStreamPlan::YtdlpFallback {
-                source_url: source_url.clone(),
+    let prepared: Result<(ResolvedMedia, Option<ResumedJobPlan>), EngineError> = async {
+        let resume_plan = load_resume_plan(&store, &job, &work_dir)?;
+        let source_url = SafeHttpUrl::parse(&job.source_url)?;
+        let media = if let Some(plan) = resume_plan.as_ref() {
+            ResolvedMedia {
+                title: job.title.clone(),
+                sanitized_title: SanitizedFilename::from_raw(&job.title),
+                duration_secs: job.duration_sec,
+                thumbnail_url: job
+                    .thumbnail_url
+                    .as_deref()
+                    .and_then(|u| SafeHttpUrl::parse(u).ok()),
+                summary: String::new(),
+                engine_kind: job.engine_kind,
+                container: job.format_profile.target_container(),
                 format_profile: job.format_profile,
-            },
+                audio_copy_ok: matches!(
+                    plan,
+                    ResumedJobPlan::Segmented {
+                        audio_copy_ok: true,
+                        ..
+                    } | ResumedJobPlan::DirectRange {
+                        audio_copy_ok: true,
+                        ..
+                    }
+                ),
+                plan: SelectedStreamPlan::YtdlpFallback {
+                    source_url: source_url.clone(),
+                    format_profile: job.format_profile,
+                },
+            }
+        } else {
+            resolve_media_url_with_profile(
+                &source_url,
+                &tools,
+                &process_job,
+                http_config.clone(),
+                job.format_profile,
+            )
+            .await?
+        };
+        Ok((media, resume_plan))
+    }
+    .await;
+
+    let (media, resume_plan) = match prepared {
+        Ok(value) => value,
+        Err(err) => {
+            persist_resume_failure(store.as_ref(), &job, err, &event_tx).await;
+            return Ok(());
         }
-    } else {
-        resolve_media_url_with_profile(
-            &source_url,
-            &tools,
-            &process_job,
-            http_config.clone(),
-            job.format_profile,
-        )
-        .await?
     };
 
     execute_job_pipeline(
@@ -113,4 +129,77 @@ pub async fn resume_job_pipeline(
     )
     .await;
     Ok(())
+}
+
+fn resume_progress_event(
+    job: &JobRecord,
+    state_label: &str,
+    error_message: Option<String>,
+) -> JobProgressEvent {
+    JobProgressEvent {
+        job_id: job.id.clone(),
+        title: job.title.clone(),
+        format_profile: job.format_profile,
+        engine_kind: job.engine_kind,
+        thumbnail_url: job.thumbnail_url.clone(),
+        duration_sec: job.duration_sec,
+        summary: String::new(),
+        output_dir: job.output_dir.clone(),
+        state: state_label.to_string(),
+        percent: job.progress_pct,
+        speed_bps: 0.0,
+        eta_secs: None,
+        video_done: 0,
+        video_total: 0,
+        audio_done: 0,
+        audio_total: 0,
+        rate_limit_hits: 0,
+        downloaded_bytes: job.downloaded_bytes,
+        total_bytes_est: (job.total_bytes_est > 0).then_some(job.total_bytes_est),
+        output_path: None,
+        error_message,
+    }
+}
+
+async fn persist_resume_failure(
+    store: &Store,
+    job: &JobRecord,
+    err: EngineError,
+    event_tx: &mpsc::Sender<JobProgressEvent>,
+) {
+    let code = map_engine_error(&err);
+    let message = err.to_string();
+    tracing::error!(
+        job_id = %job.id,
+        code = %code.as_str(),
+        error = %message,
+        "resumed job failed before download pipeline started"
+    );
+    let failed = transition(
+        JobState::Queued,
+        JobEvent::Fail {
+            code,
+            user_message: message.clone(),
+        },
+    )
+    .unwrap_or(JobState::Failed {
+        code,
+        user_message: message.clone(),
+    });
+    if let Err(store_err) = store.update_job_state(
+        &job.id,
+        &failed,
+        job.total_bytes_est,
+        job.downloaded_bytes,
+        job.progress_pct,
+    ) {
+        tracing::warn!(
+            job_id = %job.id,
+            error = %store_err,
+            "failed to persist resumed job failure"
+        );
+    }
+    let _ = event_tx
+        .send(resume_progress_event(job, failed.label(), Some(message)))
+        .await;
 }

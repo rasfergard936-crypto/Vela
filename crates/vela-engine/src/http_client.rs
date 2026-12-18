@@ -109,19 +109,25 @@ pub fn parse_retry_after(headers: &HeaderMap, max_secs: u64) -> Option<Duration>
     Some(Duration::from_secs(secs.clamp(1, max_secs.max(1))))
 }
 
+pub(crate) struct FetchedManifest {
+    pub(crate) final_url: SafeHttpUrl,
+    pub(crate) bytes: Vec<u8>,
+}
+
 pub(crate) async fn fetch_manifest_bytes_with_retry(
     client: &Client,
     url: &SafeHttpUrl,
     scoped: Option<&ScopedHeaders>,
     max_retry_after_secs: u64,
     stop_rx: Option<&watch::Receiver<StopSignal>>,
-) -> Result<Vec<u8>, EngineError> {
+) -> Result<FetchedManifest, EngineError> {
     const MAX_ATTEMPTS: u32 = 5;
     for attempt in 0..MAX_ATTEMPTS {
         if let Some(rx) = stop_rx {
             check_stop(rx)?;
         }
-        let resp = get_with_scoped_redirects(client, url, scoped, None).await?;
+        let (resp, final_url) =
+            get_with_scoped_redirects_resolved(client, url, scoped, None).await?;
         let status = resp.status();
         if status.as_u16() == 429 || status.as_u16() == 503 || status.is_server_error() {
             if attempt + 1 < MAX_ATTEMPTS {
@@ -142,7 +148,8 @@ pub(crate) async fn fetch_manifest_bytes_with_retry(
                 url: url.to_string(),
             });
         }
-        return Ok(resp.bytes().await?.to_vec());
+        let bytes = resp.bytes().await?.to_vec();
+        return Ok(FetchedManifest { final_url, bytes });
     }
     Err(EngineError::RateLimitExhausted {
         url: url.to_string(),

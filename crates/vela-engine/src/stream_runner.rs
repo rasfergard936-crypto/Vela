@@ -119,7 +119,8 @@ pub(crate) async fn run_stream(
         let sync = init_or_load_segment_checkpoints(
             ckpt,
             spec.kind,
-            &spec.source_url,
+            &spec.base_url,
+            &spec.request_origin,
             &spec.output_dir,
             &meta,
             &spec.manifest.segments,

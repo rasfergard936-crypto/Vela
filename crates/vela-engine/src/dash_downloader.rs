@@ -5,13 +5,15 @@ use reqwest::Client;
 use tokio::sync::watch;
 use vela_core::manifest::parse_dash_manifest;
 use vela_core::types::{FormatProfile, OutputContainer};
-use vela_core::url::{SafeHttpUrl, ScopedHeaders};
+use vela_core::url::{Origin, SafeHttpUrl, ScopedHeaders};
 use vela_core::StreamKind;
 use vela_store::Store;
 
 use crate::checkpoint::CheckpointHandle;
 use crate::error::EngineError;
-use crate::http_client::{build_http_client, fetch_manifest_bytes_with_retry, HttpClientConfig};
+use crate::http_client::{
+    build_http_client, fetch_manifest_bytes_with_retry, FetchedManifest, HttpClientConfig,
+};
 use crate::rate_control::{BandwidthLimiter, RegulatorConfig, StopSignal};
 use crate::regulator::HostRegulator;
 use crate::segment_worker::KeyCache;
@@ -68,8 +70,8 @@ impl DashEngine {
         url: &SafeHttpUrl,
         profile: FormatProfile,
     ) -> Result<DashInspection, EngineError> {
-        let bytes = self.fetch_mpd_bytes(url).await?;
-        let manifest = parse_dash_manifest(url, &bytes)?;
+        let doc = self.fetch_mpd_bytes(url).await?;
+        let manifest = parse_dash_manifest(&doc.final_url, &doc.bytes)?;
         let sel = manifest.select_tracks(profile)?;
         let resolution = sel.video.as_ref().and_then(|v| v.width.zip(v.height));
         Ok(DashInspection {
@@ -93,10 +95,11 @@ impl DashEngine {
         job_id: Option<String>,
         initial_min_pct: Option<f64>,
     ) -> Result<(DownloadReport, bool), EngineError> {
-        let bytes = self.fetch_mpd_bytes(url).await?;
+        let doc = self.fetch_mpd_bytes(url).await?;
         self.download_dash_manifest_bytes(
-            url,
-            &bytes,
+            &doc.final_url,
+            url.origin(),
+            &doc.bytes,
             profile,
             output_dir,
             progress_tx,
@@ -112,6 +115,7 @@ impl DashEngine {
     pub async fn download_dash_manifest_bytes(
         &self,
         base_url: &SafeHttpUrl,
+        request_origin: Origin,
         bytes: &[u8],
         profile: FormatProfile,
         output_dir: &Path,
@@ -131,7 +135,8 @@ impl DashEngine {
                 StreamKind::Video,
                 video.playlist,
                 output_dir.join("video"),
-                base_url.as_str(),
+                base_url,
+                &request_origin,
                 &store,
                 &job_id,
             ));
@@ -141,7 +146,8 @@ impl DashEngine {
                 StreamKind::Audio,
                 audio.playlist,
                 output_dir.join("audio"),
-                base_url.as_str(),
+                base_url,
+                &request_origin,
                 &store,
                 &job_id,
             ));
@@ -170,7 +176,8 @@ impl DashEngine {
         kind: StreamKind,
         playlist: vela_core::manifest::MediaPlaylist,
         output_dir: PathBuf,
-        source_url: &str,
+        base_url: &SafeHttpUrl,
+        request_origin: &Origin,
         store: &Option<Arc<Store>>,
         job_id: &Option<String>,
     ) -> StreamSpec {
@@ -186,7 +193,8 @@ impl DashEngine {
             kind,
             manifest: playlist,
             output_dir,
-            source_url: source_url.to_string(),
+            base_url: base_url.clone(),
+            request_origin: request_origin.clone(),
             raw_headers: self.raw_headers.clone(),
             scoped_headers: self.scoped_headers.clone(),
             checkpoint,
@@ -195,7 +203,7 @@ impl DashEngine {
         }
     }
 
-    async fn fetch_mpd_bytes(&self, url: &SafeHttpUrl) -> Result<Vec<u8>, EngineError> {
+    async fn fetch_mpd_bytes(&self, url: &SafeHttpUrl) -> Result<FetchedManifest, EngineError> {
         fetch_manifest_bytes_with_retry(
             &self.client,
             url,

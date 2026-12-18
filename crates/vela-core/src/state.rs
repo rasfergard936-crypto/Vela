@@ -147,6 +147,9 @@ pub fn transition(current: JobState, event: JobEvent) -> Result<JobState, CoreEr
         (JobState::Queued, JobEvent::BeginDownload) => JobState::Downloading,
         (JobState::Queued, JobEvent::PauseRequested) => JobState::Paused,
         (JobState::Queued, JobEvent::CancelRequested) => JobState::Cancelled,
+        (JobState::Queued, JobEvent::Fail { code, user_message }) => {
+            JobState::Failed { code, user_message }
+        }
 
         (JobState::Resolving, JobEvent::Resolved) => JobState::Downloading,
         (JobState::Resolving, JobEvent::PauseRequested) => JobState::Paused,

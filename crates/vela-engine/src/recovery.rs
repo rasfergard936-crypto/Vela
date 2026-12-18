@@ -5,7 +5,7 @@ use vela_core::error::ErrorCode;
 use vela_core::manifest::{
     ByteRange, InitSegment, KeyMethod, MediaPlaylist, MediaSegment, SegmentKey,
 };
-use vela_core::media_select::scoped_headers_from_pairs;
+use vela_core::media_select::scoped_headers_from_origin;
 use vela_core::state::{transition, JobEvent, JobState};
 use vela_core::types::SegmentState;
 use vela_core::url::SafeHttpUrl;
@@ -86,8 +86,8 @@ pub fn load_resume_plan(
         return Ok(None);
     }
 
-    let first_meta = parse_meta(&streams[0]);
-    let Some(first_meta) = first_meta else {
+    let Some(first_meta) = parse_meta(&streams[0]) else {
+        store.delete_checkpoint_for_job(&job.id)?;
         return Ok(None);
     };
 
@@ -102,12 +102,20 @@ pub fn load_resume_plan(
 
         for stream in streams {
             let Some(meta) = parse_meta(&stream) else {
+                store.delete_checkpoint_for_job(&job.id)?;
                 return Ok(None);
             };
+            if meta.mode != first_meta.mode {
+                store.delete_checkpoint_for_job(&job.id)?;
+                return Ok(None);
+            }
             if meta.source_is_aac {
                 audio_copy_ok = true;
             }
-            let spec = rebuild_segmented_spec(store, job, &stream, meta)?;
+            let Some(spec) = rebuild_segmented_spec(store, job, &stream, meta)? else {
+                store.delete_checkpoint_for_job(&job.id)?;
+                return Ok(None);
+            };
             specs.push(spec);
         }
         return Ok(Some(ResumedJobPlan::Segmented {
@@ -122,14 +130,19 @@ pub fn load_resume_plan(
         let mut audio_copy_ok = false;
         for stream in streams {
             let Some(meta) = parse_meta(&stream) else {
+                store.delete_checkpoint_for_job(&job.id)?;
                 return Ok(None);
             };
+            if meta.mode != "direct_range" || store.list_all_segments(&stream.id)?.is_empty() {
+                store.delete_checkpoint_for_job(&job.id)?;
+                return Ok(None);
+            }
             if meta.source_is_aac {
                 audio_copy_ok = true;
             }
-            let url = SafeHttpUrl::parse(&stream.stream_url)?;
-            let scoped =
-                (!meta.headers.is_empty()).then(|| scoped_headers_from_pairs(&url, &meta.headers));
+            let scoped = (!meta.headers.is_empty()).then(|| {
+                scoped_headers_from_origin(stream.request_origin.clone(), &meta.headers)
+            });
             let file_name = meta
                 .direct_output_file
                 .unwrap_or_else(|| match stream.kind {
@@ -138,7 +151,7 @@ pub fn load_resume_plan(
                 });
             specs.push(DirectStreamSpec {
                 kind: stream.kind,
-                url,
+                url: stream.base_url.clone(),
                 scoped_headers: scoped,
                 output_path: work_dir.join(file_name),
                 expected_bytes: meta.direct_total_bytes,
@@ -150,6 +163,7 @@ pub fn load_resume_plan(
         }));
     }
 
+    store.delete_checkpoint_for_job(&job.id)?;
     Ok(None)
 }
 
@@ -162,10 +176,14 @@ fn rebuild_segmented_spec(
     job: &JobRecord,
     stream: &JobStreamRecord,
     meta: StreamCheckpointMeta,
-) -> Result<StreamSpec, EngineError> {
-    let stream_url = SafeHttpUrl::parse(&stream.stream_url)?;
-    let scoped =
-        (!meta.headers.is_empty()).then(|| scoped_headers_from_pairs(&stream_url, &meta.headers));
+) -> Result<Option<StreamSpec>, EngineError> {
+    let records = store.list_all_segments(&stream.id)?;
+    if records.is_empty() {
+        return Ok(None);
+    }
+    let scoped = (!meta.headers.is_empty()).then(|| {
+        scoped_headers_from_origin(stream.request_origin.clone(), &meta.headers)
+    });
 
     let init_segment = match meta.init_url {
         Some(raw) => Some(InitSegment {
@@ -177,7 +195,6 @@ fn rebuild_segmented_spec(
         None => None,
     };
 
-    let records = store.list_all_segments(&stream.id)?;
     let temp_dir = PathBuf::from(&stream.temp_dir);
     let mut segments = Vec::with_capacity(records.len());
     let mut pre_done_count = 0usize;
@@ -219,7 +236,7 @@ fn rebuild_segmented_spec(
         });
     }
 
-    Ok(StreamSpec {
+    Ok(Some(StreamSpec {
         kind: stream.kind,
         manifest: MediaPlaylist {
             target_duration_secs: 4,
@@ -230,7 +247,8 @@ fn rebuild_segmented_spec(
             is_vod_ended: true,
         },
         output_dir: temp_dir,
-        source_url: stream.stream_url.clone(),
+        base_url: stream.base_url.clone(),
+        request_origin: stream.request_origin.clone(),
         raw_headers: meta.headers,
         scoped_headers: scoped,
         checkpoint: Some(CheckpointHandle {
@@ -240,7 +258,7 @@ fn rebuild_segmented_spec(
         }),
         pre_completed_segments: pre_done_count,
         pre_completed_bytes: pre_done_bytes,
-    })
+    }))
 }
 
 fn parse_stored_byte_range(raw: Option<&str>) -> Option<ByteRange> {

@@ -280,10 +280,12 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
                             source_is_aac: false,
                             has_discontinuity: false,
                         };
+                        let origin = url.origin();
                         let _ = init_or_load_range_checkpoints(
                             ckpt,
                             kind,
-                            url.as_str(),
+                            url,
+                            &origin,
                             chunk_dir,
                             &meta,
                             &chunks,

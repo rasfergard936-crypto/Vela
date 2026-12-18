@@ -1,6 +1,7 @@
 use rusqlite::{params, OptionalExtension, Row};
 use serde_json::Value;
 use vela_core::types::SegmentState;
+use vela_core::url::{Origin, SafeHttpUrl};
 use vela_core::StreamKind;
 
 use crate::error::StoreError;
@@ -12,14 +13,15 @@ impl Store {
         let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO job_streams (
-                id, job_id, kind, stream_url, headers_json,
+                id, job_id, kind, base_url, request_origin, headers_json,
                 total_segments, done_segments, bytes_done, temp_dir
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 stream.id,
                 stream.job_id,
                 stream.kind.as_str(),
-                stream.stream_url,
+                stream.base_url.as_str(),
+                stream.request_origin.to_string(),
                 stream.headers_json,
                 u64_to_i64(stream.total_segments),
                 u64_to_i64(stream.done_segments),
@@ -34,11 +36,12 @@ impl Store {
         let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO job_streams (
-                id, job_id, kind, stream_url, headers_json,
+                id, job_id, kind, base_url, request_origin, headers_json,
                 total_segments, done_segments, bytes_done, temp_dir
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT(id) DO UPDATE SET
-               stream_url = excluded.stream_url,
+               base_url = excluded.base_url,
+               request_origin = excluded.request_origin,
                headers_json = excluded.headers_json,
                total_segments = excluded.total_segments,
                temp_dir = excluded.temp_dir",
@@ -46,7 +49,8 @@ impl Store {
                 stream.id,
                 stream.job_id,
                 stream.kind.as_str(),
-                stream.stream_url,
+                stream.base_url.as_str(),
+                stream.request_origin.to_string(),
                 stream.headers_json,
                 u64_to_i64(stream.total_segments),
                 u64_to_i64(stream.done_segments),
@@ -60,7 +64,7 @@ impl Store {
     pub fn list_streams_for_job(&self, job_id: &str) -> Result<Vec<JobStreamRecord>, StoreError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, job_id, kind, stream_url, headers_json,
+            "SELECT id, job_id, kind, base_url, request_origin, headers_json,
                     total_segments, done_segments, bytes_done, temp_dir
              FROM job_streams
              WHERE job_id = ?1
@@ -317,16 +321,25 @@ fn row_to_stream(row: &Row<'_>) -> rusqlite::Result<JobStreamRecord> {
     let kind = kind_raw.parse::<StreamKind>().map_err(|e| {
         rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Text, Box::new(e))
     })?;
+    let base_raw: String = row.get(3)?;
+    let base_url = SafeHttpUrl::parse(&base_raw).map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e))
+    })?;
+    let origin_raw: String = row.get(4)?;
+    let request_origin = origin_raw.parse::<Origin>().map_err(|e| {
+        rusqlite::Error::FromSqlConversionFailure(4, rusqlite::types::Type::Text, Box::new(e))
+    })?;
     Ok(JobStreamRecord {
         id: row.get(0)?,
         job_id: row.get(1)?,
         kind,
-        stream_url: row.get(3)?,
-        headers_json: row.get(4)?,
-        total_segments: i64_to_u64(row.get(5)?),
-        done_segments: i64_to_u64(row.get(6)?),
-        bytes_done: i64_to_u64(row.get(7)?),
-        temp_dir: row.get(8)?,
+        base_url,
+        request_origin,
+        headers_json: row.get(5)?,
+        total_segments: i64_to_u64(row.get(6)?),
+        done_segments: i64_to_u64(row.get(7)?),
+        bytes_done: i64_to_u64(row.get(8)?),
+        temp_dir: row.get(9)?,
     })
 }
 

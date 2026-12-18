@@ -266,6 +266,7 @@ async fn aes128_hls_segments_decrypt_and_verify_over_http2() {
                 StreamKind::Video,
                 media,
                 temp.path().to_path_buf(),
+                base_url,
             )],
             &progress_tx,
             cancel_rx,

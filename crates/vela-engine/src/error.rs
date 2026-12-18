@@ -7,7 +7,7 @@ pub enum EngineError {
     Core(#[from] CoreError),
 
     #[error(transparent)]
-    Tool(#[from] vela_tools::error::ToolError),
+    Tool(vela_tools::error::ToolError),
 
     #[error("HTTP transport error: {0}")]
     Http(#[from] reqwest::Error),
@@ -48,4 +48,14 @@ pub enum EngineError {
 
     #[error("download cancelled")]
     Cancelled,
+}
+
+impl From<vela_tools::error::ToolError> for EngineError {
+    fn from(err: vela_tools::error::ToolError) -> Self {
+        match err {
+            vela_tools::error::ToolError::Paused => Self::Paused,
+            vela_tools::error::ToolError::Cancelled => Self::Cancelled,
+            other => Self::Tool(other),
+        }
+    }
 }

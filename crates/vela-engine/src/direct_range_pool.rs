@@ -72,8 +72,9 @@ pub(crate) async fn run_range_chunks<P: DirectProgressSink>(
             source_is_aac: false,
             has_discontinuity: false,
         };
+        let origin = url.origin();
         let sync =
-            init_or_load_range_checkpoints(ckpt, kind, url.as_str(), chunk_dir, &meta, &chunks)?;
+            init_or_load_range_checkpoints(ckpt, kind, url, &origin, chunk_dir, &meta, &chunks)?;
         if sync.done_bytes > 0 {
             ctx.progress
                 .seed_precompleted(kind, sync.done_bytes, total_size)

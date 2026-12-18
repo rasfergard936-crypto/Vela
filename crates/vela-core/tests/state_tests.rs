@@ -22,6 +22,17 @@ fn allows_every_valid_transition_in_state_machine() {
         transition(JobState::Queued, JobEvent::CancelRequested).unwrap(),
         JobState::Cancelled
     );
+    assert!(matches!(
+        transition(
+            JobState::Queued,
+            JobEvent::Fail {
+                code: ErrorCode::NetworkFailed,
+                user_message: "resolve failed".into(),
+            }
+        )
+        .unwrap(),
+        JobState::Failed { .. }
+    ));
 
     // Resolving -> Downloading / Failed / Paused / Cancelled
     assert_eq!(

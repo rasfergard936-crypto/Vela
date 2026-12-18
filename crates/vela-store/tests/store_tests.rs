@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use vela_core::error::ErrorCode;
 use vela_core::state::{transition, JobEvent, JobState};
 use vela_core::types::{EngineKind, FormatProfile, SegmentState};
+use vela_core::url::SafeHttpUrl;
 use vela_core::StreamKind;
+use rusqlite::Connection;
 use vela_store::models::{JobStreamRecord, NewJobRecord, SegmentRecord};
 use vela_store::Store;
 
@@ -26,11 +28,11 @@ fn file_backed_store_enables_wal_foreign_keys_and_idempotent_v1_schema() {
             "wal"
         );
         assert!(store.foreign_keys_enabled().expect("fk"));
-        assert_eq!(store.schema_version().expect("version"), 2);
+        assert_eq!(store.schema_version().expect("version"), 3);
     }
     {
         let reopened = Store::open(&db).expect("reopen store");
-        assert_eq!(reopened.schema_version().expect("version"), 2);
+        assert_eq!(reopened.schema_version().expect("version"), 3);
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -62,7 +64,10 @@ fn job_lifecycle_streams_segments_cascade_and_constraints() {
             id: "stream-v".to_string(),
             job_id: "job-1".to_string(),
             kind: StreamKind::Video,
-            stream_url: "https://cdn.example.com/v.m3u8".to_string(),
+            base_url: SafeHttpUrl::parse("https://cdn.example.com/v.m3u8").expect("base url"),
+            request_origin: SafeHttpUrl::parse("https://cdn.example.com/v.m3u8")
+                .expect("origin url")
+                .origin(),
             headers_json: "{}".to_string(),
             total_segments: 2,
             done_segments: 0,
@@ -248,7 +253,10 @@ fn checkpoint_upsert_ignore_done_and_incomplete_jobs_queries() {
         id: "j-dl:video".to_string(),
         job_id: "j-dl".to_string(),
         kind: StreamKind::Video,
-        stream_url: "https://example.com/v.m3u8".to_string(),
+        base_url: SafeHttpUrl::parse("https://example.com/v.m3u8").expect("base url"),
+        request_origin: SafeHttpUrl::parse("https://example.com/v.m3u8")
+            .expect("origin url")
+            .origin(),
         headers_json: "{}".to_string(),
         total_segments: 2,
         done_segments: 0,
@@ -304,4 +312,41 @@ fn checkpoint_upsert_ignore_done_and_incomplete_jobs_queries() {
     let after_reset = store.list_all_segments("j-dl:video").expect("after reset");
     assert_eq!(after_reset[0].state, SegmentState::Pending);
     assert_eq!(after_reset[0].actual_bytes, 0);
+}
+
+#[test]
+fn migrates_v2_job_streams_to_explicit_base_url_and_request_origin() {
+    let (dir, db) = temp_db_path("migrate_v3");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    {
+        let conn = Connection::open(&db).expect("open raw v2");
+        conn.execute_batch(
+            "CREATE TABLE job_streams (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                stream_url TEXT NOT NULL,
+                headers_json TEXT NOT NULL DEFAULT '{}',
+                total_segments INTEGER NOT NULL DEFAULT 0,
+                done_segments INTEGER NOT NULL DEFAULT 0,
+                bytes_done INTEGER NOT NULL DEFAULT 0,
+                temp_dir TEXT NOT NULL
+            );
+            INSERT INTO job_streams (id, job_id, kind, stream_url, headers_json, total_segments, done_segments, bytes_done, temp_dir)
+            VALUES ('legacy-job:video', 'legacy-job', 'video', 'https://origin.example/v.m3u8', '{}', 2, 1, 100, 'C:/Temp');
+            PRAGMA user_version = 2;",
+        )
+        .expect("seed v2");
+    }
+
+    let store = Store::open(&db).expect("open migrated store");
+    assert_eq!(store.schema_version().expect("version"), 3);
+    let streams = store
+        .list_streams_for_job("legacy-job")
+        .expect("legacy streams");
+    assert_eq!(streams.len(), 1);
+    let expected = SafeHttpUrl::parse("https://origin.example/v.m3u8").expect("expected url");
+    assert_eq!(streams[0].base_url, expected);
+    assert_eq!(streams[0].request_origin, expected.origin());
+    let _ = std::fs::remove_dir_all(dir);
 }

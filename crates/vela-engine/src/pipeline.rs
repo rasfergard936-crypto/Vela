@@ -125,7 +125,7 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
                     );
                 } else {
                     let _ = tokio::fs::remove_dir_all(&work_dir).await;
-                    let _ = ctx.store.delete_segments_for_job(&ctx.job_id);
+                    let _ = ctx.store.delete_checkpoint_for_job(&ctx.job_id);
                 }
                 return;
             }

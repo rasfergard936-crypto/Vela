@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use crate::error::CoreError;
 use crate::media_scoring::{pick_plan_for_profile, ParsedCandidate, ProtoFamily};
 pub use crate::media_types::{
-    scoped_headers_from_pairs, RawFormat, RawMediaInfo, ResolvedMedia, SelectedStreamPlan,
+    scoped_headers_from_origin, scoped_headers_from_pairs, RawFormat, RawMediaInfo, ResolvedMedia,
+    SelectedStreamPlan,
 };
 use crate::path::SanitizedFilename;
 use crate::types::{EngineKind, FormatProfile};

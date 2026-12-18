@@ -8,7 +8,7 @@ use tokio::task::JoinSet;
 use vela_core::manifest::MediaPlaylist;
 use vela_core::progress::MonotonicProgressTracker;
 use vela_core::state::{transition, JobEvent, JobState};
-use vela_core::url::ScopedHeaders;
+use vela_core::url::{Origin, SafeHttpUrl, ScopedHeaders};
 use vela_core::StreamKind;
 
 use crate::checkpoint::CheckpointHandle;
@@ -74,7 +74,8 @@ pub struct StreamSpec {
     pub kind: StreamKind,
     pub manifest: MediaPlaylist,
     pub output_dir: PathBuf,
-    pub source_url: String,
+    pub base_url: SafeHttpUrl,
+    pub request_origin: Origin,
     pub raw_headers: Vec<(String, String)>,
     pub scoped_headers: Option<ScopedHeaders>,
     pub checkpoint: Option<CheckpointHandle>,
@@ -83,12 +84,19 @@ pub struct StreamSpec {
 }
 
 impl StreamSpec {
-    pub fn simple(kind: StreamKind, manifest: MediaPlaylist, output_dir: PathBuf) -> Self {
+    pub fn simple(
+        kind: StreamKind,
+        manifest: MediaPlaylist,
+        output_dir: PathBuf,
+        base_url: SafeHttpUrl,
+    ) -> Self {
+        let request_origin = base_url.origin();
         Self {
             kind,
             manifest,
             output_dir,
-            source_url: String::new(),
+            base_url,
+            request_origin,
             raw_headers: Vec::new(),
             scoped_headers: None,
             checkpoint: None,

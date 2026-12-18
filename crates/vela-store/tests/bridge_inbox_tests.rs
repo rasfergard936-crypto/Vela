@@ -41,6 +41,17 @@ fn migrates_v1_database_sequentially_to_v2_without_losing_existing_jobs() {
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL
             );
+            CREATE TABLE job_streams (
+                id TEXT PRIMARY KEY,
+                job_id TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                stream_url TEXT NOT NULL,
+                headers_json TEXT NOT NULL DEFAULT '{}',
+                total_segments INTEGER NOT NULL DEFAULT 0,
+                done_segments INTEGER NOT NULL DEFAULT 0,
+                bytes_done INTEGER NOT NULL DEFAULT 0,
+                temp_dir TEXT NOT NULL
+            );
             INSERT INTO jobs (id, source_url, title, output_dir, output_path, format_profile, quality_target, engine_kind, state, created_at, updated_at)
             VALUES ('legacy-1', 'https://example.com/v.mp4', 'Legacy Job', 'C:\\DL', 'C:\\DL\\legacy.mp4', 'mp4_universal', 'best', 'native_direct', 'completed', 100, 100);
             PRAGMA user_version = 1;",
@@ -49,7 +60,7 @@ fn migrates_v1_database_sequentially_to_v2_without_losing_existing_jobs() {
     }
 
     let store = Store::open(&db).expect("open migrated store");
-    assert_eq!(store.schema_version().expect("version"), 2);
+    assert_eq!(store.schema_version().expect("version"), 3);
     let legacy = store.get_job("legacy-1").expect("legacy job preserved");
     assert_eq!(legacy.title, "Legacy Job");
 
@@ -75,7 +86,7 @@ fn migrates_v1_database_sequentially_to_v2_without_losing_existing_jobs() {
 #[test]
 fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
     let store = Store::open_in_memory().expect("in-memory");
-    assert_eq!(store.schema_version().expect("version"), 2);
+    assert_eq!(store.schema_version().expect("version"), 3);
 
     store
         .enqueue_bridge_item(&NewBridgeInboxItem {
