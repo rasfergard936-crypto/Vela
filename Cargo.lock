@@ -4687,7 +4687,7 @@ checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "vela-app"
-version = "0.1.0"
+version = "1.0.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4710,7 +4710,7 @@ dependencies = [
 
 [[package]]
 name = "vela-bridge"
-version = "0.1.0"
+version = "1.0.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -4723,7 +4723,7 @@ dependencies = [
 
 [[package]]
 name = "vela-core"
-version = "0.1.0"
+version = "1.0.2"
 dependencies = [
  "dash-mpd-core",
  "m3u8-rs",
@@ -4734,7 +4734,7 @@ dependencies = [
 
 [[package]]
 name = "vela-engine"
-version = "0.1.0"
+version = "1.0.2"
 dependencies = [
  "aes",
  "bytes",
@@ -4760,7 +4760,7 @@ dependencies = [
 
 [[package]]
 name = "vela-store"
-version = "0.1.0"
+version = "1.0.2"
 dependencies = [
  "rusqlite",
  "serde",
@@ -4771,7 +4771,7 @@ dependencies = [
 
 [[package]]
 name = "vela-tools"
-version = "0.1.0"
+version = "1.0.2"
 dependencies = [
  "reqwest 0.12.28",
  "serde",
