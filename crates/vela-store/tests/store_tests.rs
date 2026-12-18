@@ -1,11 +1,11 @@
 use std::path::PathBuf;
 
+use rusqlite::Connection;
 use vela_core::error::ErrorCode;
 use vela_core::state::{transition, JobEvent, JobState};
 use vela_core::types::{EngineKind, FormatProfile, SegmentState};
 use vela_core::url::SafeHttpUrl;
 use vela_core::StreamKind;
-use rusqlite::Connection;
 use vela_store::models::{JobStreamRecord, NewJobRecord, SegmentRecord};
 use vela_store::Store;
 

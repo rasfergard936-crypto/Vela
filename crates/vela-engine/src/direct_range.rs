@@ -282,13 +282,7 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
                         };
                         let origin = url.origin();
                         let _ = init_or_load_range_checkpoints(
-                            ckpt,
-                            kind,
-                            url,
-                            &origin,
-                            chunk_dir,
-                            &meta,
-                            &chunks,
+                            ckpt, kind, url, &origin, chunk_dir, &meta, &chunks,
                         )?;
                         ckpt.store
                             .mark_segment_done(&ckpt.stream_id, 0, chunk0_len)?;

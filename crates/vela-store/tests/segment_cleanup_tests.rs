@@ -21,6 +21,7 @@ fn mk_job(id: &str) -> NewJobRecord {
     }
 }
 
+#[allow(clippy::expect_used)]
 fn mk_stream(id: &str, job_id: &str, kind: StreamKind, total: u64) -> JobStreamRecord {
     let url = SafeHttpUrl::parse(&format!("https://example.com/{job_id}.m3u8")).expect("url");
     JobStreamRecord {

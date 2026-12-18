@@ -1,3 +1,10 @@
+#![allow(
+    clippy::expect_used,
+    clippy::unwrap_used,
+    clippy::panic,
+    clippy::too_many_arguments
+)]
+
 mod common;
 
 use std::collections::HashMap;
@@ -10,9 +17,7 @@ use tokio::sync::{mpsc, watch};
 use vela_core::media_select::{ResolvedMedia, SelectedStreamPlan};
 use vela_core::path::SanitizedFilename;
 use vela_core::state::JobState;
-use vela_core::types::{
-    EngineKind, FormatProfile, OutputContainer, SegmentState, TransferOptions,
-};
+use vela_core::types::{EngineKind, FormatProfile, OutputContainer, SegmentState, TransferOptions};
 use vela_core::url::SafeHttpUrl;
 use vela_engine::http_client::HttpClientConfig;
 use vela_engine::pipeline::{
@@ -71,9 +76,22 @@ fn generate_fmp4_dash_routes(
     let a_src = gen_dir.join("a_src.mp4");
     if !Command::new(ffmpeg)
         .args([
-            "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-            "color=c=blue:s=320x180:r=24:d=4", "-c:v", "libx264", "-preset",
-            "ultrafast", "-g", "12", "-keyint_min", "12",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=320x180:r=24:d=4",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-g",
+            "12",
+            "-keyint_min",
+            "12",
         ])
         .arg(&v_src)
         .status()?
@@ -83,8 +101,16 @@ fn generate_fmp4_dash_routes(
     }
     if !Command::new(ffmpeg)
         .args([
-            "-y", "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i",
-            "sine=frequency=440:sample_rate=44100:duration=4", "-c:a", "aac",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100:duration=4",
+            "-c:a",
+            "aac",
         ])
         .arg(&a_src)
         .status()?
@@ -102,10 +128,24 @@ fn generate_fmp4_dash_routes(
         .arg("-i")
         .arg(&a_src)
         .args([
-            "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-seg_duration", "0.5",
-            "-init_seg_name", "init_$RepresentationID$.m4s", "-media_seg_name",
-            "chunk_$RepresentationID$_$Number%05d$.m4s", "-use_template", "1",
-            "-use_timeline", "1", "-f", "dash",
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c",
+            "copy",
+            "-seg_duration",
+            "0.5",
+            "-init_seg_name",
+            "init_$RepresentationID$.m4s",
+            "-media_seg_name",
+            "chunk_$RepresentationID$_$Number%05d$.m4s",
+            "-use_template",
+            "1",
+            "-use_timeline",
+            "1",
+            "-f",
+            "dash",
         ])
         .arg(&mpd_path)
         .status()?
@@ -203,7 +243,10 @@ async fn pause_and_resume_across_redirect(
             let _ = stop_tx.send(StopSignal::Pause);
             break;
         }
-        assert!(Instant::now() < deadline, "timed out waiting for partial progress");
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for partial progress"
+        );
         tokio::time::sleep(Duration::from_millis(15)).await;
     }
     handle.await.expect("join paused pipeline");
@@ -278,8 +321,7 @@ async fn pause_and_resume_across_redirect(
 async fn hls_redirect_resume_keeps_sensitive_headers_scoped_to_origin_a() {
     let tools = ToolPaths::default_local_appdata().expect("tools");
     let fixture = TempDirGuard::new("hls_fixture").expect("fixture");
-    let routes_b = generate_hls_routes(&tools.ffmpeg, fixture.path(), 12, 90)
-        .expect("hls routes");
+    let routes_b = generate_hls_routes(&tools.ffmpeg, fixture.path(), 12, 90).expect("hls routes");
     let cdn_b = start_range_cdn(RangeCdnConfig {
         routes: routes_b,
         rate_limit_every_n: None,
@@ -338,8 +380,8 @@ async fn hls_redirect_resume_keeps_sensitive_headers_scoped_to_origin_a() {
 async fn dash_redirect_resume_keeps_sensitive_headers_scoped_to_origin_a() {
     let tools = ToolPaths::default_local_appdata().expect("tools");
     let fixture = TempDirGuard::new("dash_fixture").expect("fixture");
-    let routes_b = generate_fmp4_dash_routes(&tools.ffmpeg, fixture.path(), 90)
-        .expect("dash routes");
+    let routes_b =
+        generate_fmp4_dash_routes(&tools.ffmpeg, fixture.path(), 90).expect("dash routes");
     let cdn_b = start_range_cdn(RangeCdnConfig {
         routes: routes_b,
         rate_limit_every_n: None,

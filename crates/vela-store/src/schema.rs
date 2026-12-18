@@ -95,7 +95,6 @@ CREATE INDEX IF NOT EXISTS idx_bridge_inbox_status_created
     ON bridge_inbox(status, created_at ASC);
 "#;
 
-
 const V3_MIGRATION_SQL: &str = r#"
 ALTER TABLE job_streams RENAME COLUMN stream_url TO base_url;
 ALTER TABLE job_streams ADD COLUMN request_origin TEXT NOT NULL DEFAULT '';

@@ -140,9 +140,8 @@ pub fn load_resume_plan(
             if meta.source_is_aac {
                 audio_copy_ok = true;
             }
-            let scoped = (!meta.headers.is_empty()).then(|| {
-                scoped_headers_from_origin(stream.request_origin.clone(), &meta.headers)
-            });
+            let scoped = (!meta.headers.is_empty())
+                .then(|| scoped_headers_from_origin(stream.request_origin.clone(), &meta.headers));
             let file_name = meta
                 .direct_output_file
                 .unwrap_or_else(|| match stream.kind {
@@ -181,9 +180,8 @@ fn rebuild_segmented_spec(
     if records.is_empty() {
         return Ok(None);
     }
-    let scoped = (!meta.headers.is_empty()).then(|| {
-        scoped_headers_from_origin(stream.request_origin.clone(), &meta.headers)
-    });
+    let scoped = (!meta.headers.is_empty())
+        .then(|| scoped_headers_from_origin(stream.request_origin.clone(), &meta.headers));
 
     let init_segment = match meta.init_url {
         Some(raw) => Some(InitSegment {

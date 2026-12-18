@@ -124,10 +124,7 @@ pub fn scoped_headers_from_pairs(
     scoped_headers_from_origin(origin_url.origin(), headers)
 }
 
-pub fn scoped_headers_from_origin(
-    origin: Origin,
-    headers: &[(String, String)],
-) -> ScopedHeaders {
+pub fn scoped_headers_from_origin(origin: Origin, headers: &[(String, String)]) -> ScopedHeaders {
     let mut scoped = ScopedHeaders::new(origin);
     for (name, value) in headers {
         if name.eq_ignore_ascii_case("authorization")

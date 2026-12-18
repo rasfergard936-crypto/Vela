@@ -171,6 +171,7 @@ impl DashEngine {
         Ok((report, audio_copy_ok))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_spec(
         &self,
         kind: StreamKind,
