@@ -127,14 +127,32 @@ pub fn scoped_headers_from_pairs(
 pub fn scoped_headers_from_origin(origin: Origin, headers: &[(String, String)]) -> ScopedHeaders {
     let mut scoped = ScopedHeaders::new(origin);
     for (name, value) in headers {
-        if name.eq_ignore_ascii_case("authorization")
-            || name.eq_ignore_ascii_case("cookie")
-            || name.eq_ignore_ascii_case("proxy-authorization")
-        {
+        let lower = name.to_ascii_lowercase();
+        if is_sensitive_header_name(&lower) {
             scoped = scoped.with_sensitive(name.clone(), value.clone());
         } else {
             scoped = scoped.with_public(name.clone(), value.clone());
         }
     }
     scoped
+}
+
+fn is_sensitive_header_name(lower: &str) -> bool {
+    matches!(
+        lower,
+        "authorization"
+            | "cookie"
+            | "proxy-authorization"
+            | "x-api-key"
+            | "x-auth-token"
+            | "x-access-token"
+            | "x-csrf-token"
+            | "x-xsrf-token"
+            | "x-session-token"
+            | "x-token"
+    ) || lower.contains("token")
+        || lower.contains("secret")
+        || lower.contains("auth")
+        || lower.contains("key")
+        || lower.contains("session")
 }

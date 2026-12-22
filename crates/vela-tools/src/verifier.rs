@@ -82,16 +82,20 @@ pub async fn verify_media_fast(
     .arg(media_path)
     .stdin(Stdio::null())
     .stdout(Stdio::piped())
-    .stderr(Stdio::piped());
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
 
     #[cfg(windows)]
     {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let child = cmd.spawn()?;
+    let mut child = cmd.spawn()?;
     if let Some(pid) = child.id() {
-        job.assign_pid(pid)?;
+        if let Err(err) = job.assign_pid(pid) {
+            let _ = child.kill().await;
+            return Err(err);
+        }
     }
 
     let output = tokio::time::timeout(

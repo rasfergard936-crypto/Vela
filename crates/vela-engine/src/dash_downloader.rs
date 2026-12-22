@@ -53,15 +53,41 @@ impl DashEngine {
         bandwidth_limiter: Option<Arc<BandwidthLimiter>>,
         raw_headers: Vec<(String, String)>,
     ) -> Result<Self, EngineError> {
-        let client = build_http_client(&http_config)?;
         let max_retry_after_secs = regulator_config.max_retry_after.as_secs().max(1);
+        let regulator = Arc::new(HostRegulator::new(regulator_config));
+        Self::with_runtime_and_retry(
+            http_config,
+            regulator,
+            bandwidth_limiter,
+            raw_headers,
+            max_retry_after_secs,
+        )
+    }
+
+    pub fn with_runtime(
+        http_config: HttpClientConfig,
+        regulator: Arc<HostRegulator>,
+        bandwidth_limiter: Option<Arc<BandwidthLimiter>>,
+        raw_headers: Vec<(String, String)>,
+    ) -> Result<Self, EngineError> {
+        Self::with_runtime_and_retry(http_config, regulator, bandwidth_limiter, raw_headers, 30)
+    }
+
+    fn with_runtime_and_retry(
+        http_config: HttpClientConfig,
+        regulator: Arc<HostRegulator>,
+        bandwidth_limiter: Option<Arc<BandwidthLimiter>>,
+        raw_headers: Vec<(String, String)>,
+        max_retry_after_secs: u64,
+    ) -> Result<Self, EngineError> {
+        let client = build_http_client(&http_config)?;
         Ok(Self {
             client,
-            regulator: Arc::new(HostRegulator::new(regulator_config)),
+            regulator,
             bandwidth_limiter,
             scoped_headers: http_config.scoped_headers,
             raw_headers,
-            max_retry_after_secs,
+            max_retry_after_secs: max_retry_after_secs.max(1),
         })
     }
 

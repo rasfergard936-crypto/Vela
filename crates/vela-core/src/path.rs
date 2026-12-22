@@ -51,8 +51,11 @@ pub struct SafeDownloadDir(PathBuf);
 
 impl SafeDownloadDir {
     pub fn parse(path: &Path, forbidden_prefixes: &[&Path]) -> Result<Self, CoreError> {
-        validate_download_dir_rules(path, forbidden_prefixes)?;
-        Ok(Self(path.to_path_buf()))
+        let raw = path.to_string_lossy();
+        let trimmed = raw.trim();
+        let trimmed_path = Path::new(trimmed);
+        validate_download_dir_rules(trimmed_path, forbidden_prefixes)?;
+        Ok(Self(trimmed_path.to_path_buf()))
     }
 
     pub fn as_path(&self) -> &Path {
@@ -127,6 +130,11 @@ fn validate_path_segments(norm: &str) -> Result<(), CoreError> {
             return Err(CoreError::InvalidPath(
                 "relative dot segments are not allowed in download directory".to_string(),
             ));
+        }
+        if segment.ends_with('.') || segment.ends_with(' ') {
+            return Err(CoreError::InvalidPath(format!(
+                "trailing dot or space is not allowed in directory segment `{segment}`"
+            )));
         }
         if segment
             .chars()

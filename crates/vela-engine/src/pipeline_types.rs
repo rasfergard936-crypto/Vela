@@ -18,8 +18,9 @@ use crate::error::EngineError;
 use crate::hls_downloader::DownloadProgress;
 use crate::http_client::HttpClientConfig;
 use crate::output_path::allocate_unique_output_path;
-use crate::rate_control::StopSignal;
+use crate::rate_control::{BandwidthLimiter, StopSignal};
 use crate::recovery::ResumedJobPlan;
+use crate::regulator::HostRegulator;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobProgressEvent {
@@ -83,7 +84,7 @@ pub(crate) fn is_retryable_download_error(err: &EngineError) -> bool {
             | EngineError::StreamAborted(_)
             | EngineError::ContentLengthMismatch { .. }
             | EngineError::HttpStatus {
-                status: 408 | 429 | 500..=599,
+                status: 401 | 403 | 408 | 410 | 429 | 500..=599,
                 ..
             }
     )
@@ -251,6 +252,8 @@ pub struct PipelineContext {
     pub stop_rx: watch::Receiver<StopSignal>,
     pub initial_progress_pct: f64,
     pub resume_plan: Option<ResumedJobPlan>,
+    pub shared_regulator: Option<Arc<HostRegulator>>,
+    pub shared_bandwidth_limiter: Option<Arc<BandwidthLimiter>>,
 }
 
 pub(crate) enum FetchedMedia {

@@ -22,8 +22,7 @@
       badgeCount: st.badgeCount,
       version: st.version,
       captureSeq: st.captureSeq || 0,
-      items: Array.from(st.items.entries()),
-      recentHeaders: Array.from(st.recentHeaders.entries())
+      items: Array.from(st.items.entries())
     };
   }
 
@@ -36,7 +35,7 @@
       version: Number.isInteger(raw?.version) ? raw.version : 0,
       captureSeq: Number.isInteger(raw?.captureSeq) ? raw.captureSeq : 0,
       items: new Map(Array.isArray(raw?.items) ? raw.items : []),
-      recentHeaders: new Map(Array.isArray(raw?.recentHeaders) ? raw.recentHeaders : [])
+      recentHeaders: new Map()
     };
   }
 

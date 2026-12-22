@@ -1,12 +1,13 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tokio::sync::{mpsc, watch};
 use vela_core::manifest::{parse_hls_manifest, ValidatedManifest};
 use vela_core::media_select::scoped_headers_from_pairs;
 use vela_core::types::FormatProfile;
-use vela_core::url::SafeHttpUrl;
+use vela_core::url::{Origin, SafeHttpUrl, ScopedHeaders};
 use vela_core::StreamKind;
+use vela_store::Store;
 use vela_tools::ytdlp_fallback::{
     download_with_ytdlp_fallback, YtdlpDownloadRequest, YtdlpProgressEvent, YtdlpStopSignal,
 };
@@ -31,8 +32,7 @@ pub(crate) async fn dispatch_resumed_plan(
     ctx: &PipelineContext,
     work_dir: &Path,
     progress_tx: &watch::Sender<DownloadProgress>,
-    reg_cfg: RegulatorConfig,
-    bw: Arc<BandwidthLimiter>,
+    runtime: TransferRuntime,
     resume: &ResumedJobPlan,
 ) -> Result<FetchedMedia, EngineError> {
     match resume {
@@ -50,13 +50,13 @@ pub(crate) async fn dispatch_resumed_plan(
                 });
             }
             let client = build_http_client(&ctx.http_config)?;
-            let max_retry_after_secs = reg_cfg.max_retry_after.as_secs().max(1);
+            let max_retry_after_secs = runtime.reg_cfg.max_retry_after.as_secs().max(1);
             let r = run_segmented_streams(
                 specs,
                 SegmentedRunOptions {
                     client,
-                    regulator: Arc::new(HostRegulator::new(reg_cfg)),
-                    bandwidth_limiter: Some(bw),
+                    regulator: runtime.regulator,
+                    bandwidth_limiter: Some(runtime.bw),
                     key_cache: KeyCache::default(),
                     max_retry_after_secs,
                     mode_label,
@@ -78,7 +78,7 @@ pub(crate) async fn dispatch_resumed_plan(
             })
         }
         ResumedJobPlan::DirectRange { specs, .. } => {
-            run_direct_specs(ctx, work_dir, progress_tx, reg_cfg, bw, specs.clone()).await
+            run_direct_specs(ctx, work_dir, progress_tx, runtime, specs.clone()).await
         }
     }
 }
@@ -87,13 +87,12 @@ pub(crate) async fn run_direct_specs(
     ctx: &PipelineContext,
     work_dir: &Path,
     progress_tx: &watch::Sender<DownloadProgress>,
-    reg_cfg: RegulatorConfig,
-    bw: Arc<BandwidthLimiter>,
+    runtime: TransferRuntime,
     specs: Vec<DirectStreamSpec>,
 ) -> Result<FetchedMedia, EngineError> {
     let opts = DirectStreamOptions {
-        regulator: Arc::new(HostRegulator::new(reg_cfg)),
-        bandwidth_limiter: Some(bw),
+        regulator: runtime.regulator,
+        bandwidth_limiter: Some(runtime.bw),
         range_config: DirectRangeConfig::default(),
         stop_rx: ctx.stop_rx.clone(),
         store: Some(Arc::clone(&ctx.store)),
@@ -170,7 +169,7 @@ pub(crate) async fn run_ytdlp_fallback_stage(
     )
     .await;
 
-    drop(stop_bridge);
+    stop_bridge.abort();
     let _ = prog_bridge.await;
 
     let out = res?;
@@ -190,6 +189,7 @@ fn map_stop_signal(sig: StopSignal) -> YtdlpStopSignal {
 
 pub(crate) struct TransferRuntime {
     pub reg_cfg: RegulatorConfig,
+    pub regulator: Arc<HostRegulator>,
     pub bw: Arc<BandwidthLimiter>,
 }
 
@@ -243,7 +243,7 @@ pub(crate) async fn run_inline_hls_media(
         vec![spec],
         SegmentedRunOptions {
             client,
-            regulator: Arc::new(HostRegulator::new(runtime.reg_cfg)),
+            regulator: runtime.regulator,
             bandwidth_limiter: Some(runtime.bw),
             key_cache: KeyCache::default(),
             max_retry_after_secs,
@@ -281,7 +281,7 @@ pub(crate) async fn run_inline_dash_manifest(
         cfg.scoped_headers = Some(scoped_headers_from_pairs(base_url, headers));
     }
     let engine =
-        DashEngine::with_bandwidth(cfg, runtime.reg_cfg, Some(runtime.bw), headers.to_vec())?;
+        DashEngine::with_runtime(cfg, runtime.regulator, Some(runtime.bw), headers.to_vec())?;
     let (r, _copy_ok) = engine
         .download_dash_manifest_bytes(
             base_url,
@@ -306,4 +306,38 @@ pub(crate) async fn run_inline_dash_manifest(
         expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
         total_bytes: r.total_bytes,
     })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_hls_spec(
+    kind: StreamKind,
+    manifest: vela_core::manifest::MediaPlaylist,
+    output_dir: PathBuf,
+    base_url: &SafeHttpUrl,
+    request_origin: &Origin,
+    raw_headers: Vec<(String, String)>,
+    scoped_headers: Option<ScopedHeaders>,
+    store: &Option<Arc<Store>>,
+    job_id: &Option<String>,
+) -> StreamSpec {
+    let checkpoint = store
+        .as_ref()
+        .zip(job_id.as_ref())
+        .map(|(st, jid)| CheckpointHandle {
+            store: Arc::clone(st),
+            job_id: jid.clone(),
+            stream_id: format!("{jid}:{}", kind.as_str()),
+        });
+    StreamSpec {
+        kind,
+        manifest,
+        output_dir,
+        base_url: base_url.clone(),
+        request_origin: request_origin.clone(),
+        raw_headers,
+        scoped_headers,
+        checkpoint,
+        pre_completed_segments: 0,
+        pre_completed_bytes: 0,
+    }
 }

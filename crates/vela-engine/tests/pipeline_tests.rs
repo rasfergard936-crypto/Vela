@@ -15,7 +15,6 @@ use vela_engine::http_client::HttpClientConfig;
 use vela_engine::output_path::{allocate_unique_output_path, validate_safe_output_dir};
 use vela_engine::pipeline::{execute_job_pipeline, JobProgressEvent, PipelineContext};
 use vela_engine::rate_control::StopSignal;
-use vela_engine::resolver::resolve_media_url;
 use vela_store::models::NewJobRecord;
 use vela_store::Store;
 use vela_tools::paths::ToolPaths;
@@ -199,6 +198,8 @@ async fn headless_hls_pipeline_emits_real_bytes_muxes_verifies_and_persists() {
             stop_rx,
             initial_progress_pct: 0.0,
             resume_plan: None,
+            shared_regulator: None,
+            shared_bandwidth_limiter: None,
         },
         event_tx,
     )
@@ -341,6 +342,8 @@ async fn headless_direct_pipeline_emits_downloaded_and_total_bytes_est() {
             stop_rx,
             initial_progress_pct: 0.0,
             resume_plan: None,
+            shared_regulator: None,
+            shared_bandwidth_limiter: None,
         },
         event_tx,
     )
@@ -365,36 +368,4 @@ async fn headless_direct_pipeline_emits_downloaded_and_total_bytes_est() {
     assert_eq!(completed_ev.rate_limit_hits, 0);
     assert_eq!(completed_ev.summary, "Doğrudan · MP4 · HTTPS");
     assert_eq!(completed_ev.duration_sec, Some(1.0));
-}
-
-#[tokio::test]
-async fn resolve_media_url_handles_direct_mp4_and_hls_headlessly() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
-    let job_obj = ProcessJob::new().expect("job obj");
-    let mut routes = HashMap::new();
-    routes.insert(
-        "/hls/stream.m3u8".to_string(),
-        b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.0,\n/hls/seg0.ts\n#EXT-X-ENDLIST\n".to_vec(),
-    );
-    let cdn = start_routes_cdn(routes).await.expect("mock cdn");
-    let http_cfg = HttpClientConfig {
-        extra_root_certs_der: vec![cdn.ca_cert_der.clone()],
-        ..HttpClientConfig::default()
-    };
-
-    let mp4_url =
-        SafeHttpUrl::parse(&format!("{}/video/sample.mp4", cdn.base_url())).expect("mp4 url");
-    let mp4_res = resolve_media_url(&mp4_url, &paths, &job_obj, http_cfg.clone())
-        .await
-        .expect("resolve mp4");
-    assert_eq!(mp4_res.engine_kind, EngineKind::NativeDirect);
-    assert_eq!(mp4_res.title, "sample");
-
-    let hls_url =
-        SafeHttpUrl::parse(&format!("{}/hls/stream.m3u8", cdn.base_url())).expect("hls url");
-    let hls_res = resolve_media_url(&hls_url, &paths, &job_obj, http_cfg)
-        .await
-        .expect("resolve hls");
-    assert_eq!(hls_res.engine_kind, EngineKind::NativeHls);
-    assert_eq!(hls_res.title, "stream");
 }

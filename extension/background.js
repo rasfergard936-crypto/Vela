@@ -3,7 +3,8 @@
 importScripts('privacy.js', 'filters.js', 'tab_items.js', 'tab_state.js');
 
 const HOST = 'com.vela.bridge';
-const SAFE_HDR_RE = /^(referer|origin|authorization|cookie|user-agent|x-)/i;
+const NON_SECRET_HDR_RE = /^(referer|origin|user-agent)$/i;
+const FULL_MEDIA_HDR_RE = /^(referer|origin|authorization|cookie|user-agent|x-)/i;
 const frameOf = (d) => velaFrameId(d.frameId);
 const docOf = (d) => d.documentId || null;
 
@@ -21,35 +22,31 @@ chrome.webRequest.onBeforeSendHeaders.addListener((d) => {
   if (d.tabId < 0 || velaIsNoiseUrl(d.url) || velaIsSensitiveUrl(d.url) || (d.initiator && velaIsSensitiveUrl(d.initiator))) return;
   const isMedia = VELA_MEDIA_EXT_RE.test(d.url) || d.type === 'media';
   if (!isMedia && d.type !== 'xmlhttprequest') return;
-  const headers = (d.requestHeaders || [])
-    .filter((h) => h.name && h.value && SAFE_HDR_RE.test(h.name))
-    .map((h) => [h.name, h.value]);
+  const rawHeaders = d.requestHeaders || [];
   withTab(d.tabId, async () => {
     const st = ensureTab(d.tabId);
-    let dirty = false;
-    if ((isMedia || d.type === 'xmlhttprequest') && headers.length > 0) {
-      velaRememberHeaders(st, d.url, headers);
-      dirty = true;
-    }
-    if (isMedia) {
-      dirty = recordCandidate(d.tabId, {
+    if (st.pageUrl && velaIsSensitiveUrl(st.pageUrl)) return;
+    const isKnownItem = st.items.has(d.url);
+    if (isMedia || isKnownItem) {
+      const headers = rawHeaders
+        .filter((h) => h.name && h.value && FULL_MEDIA_HDR_RE.test(h.name))
+        .map((h) => [h.name, h.value]);
+      if (headers.length > 0) velaRememberHeaders(st, d.url, headers);
+      const changed = recordCandidate(d.tabId, {
         url: d.url,
-        page_url: st.pageUrl || d.initiator || null,
+        page_url: isMedia ? (st.pageUrl || d.initiator || null) : undefined,
         headers,
         frame_id: frameOf(d),
         document_id: docOf(d),
         is_request: true
-      }) || dirty;
-    } else if (st.items.has(d.url)) {
-      dirty = recordCandidate(d.tabId, {
-        url: d.url,
-        headers,
-        frame_id: frameOf(d),
-        document_id: docOf(d),
-        is_request: true
-      }) || dirty;
+      });
+      if (changed) await persistTab(d.tabId);
+    } else {
+      const nonSecret = rawHeaders
+        .filter((h) => h.name && h.value && NON_SECRET_HDR_RE.test(h.name))
+        .map((h) => [h.name, h.value]);
+      if (nonSecret.length > 0) velaRememberHeaders(st, d.url, nonSecret);
     }
-    if (dirty) await persistTab(d.tabId);
   });
 }, { urls: ['http://*/*', 'https://*/*'] }, ['requestHeaders', 'extraHeaders']);
 

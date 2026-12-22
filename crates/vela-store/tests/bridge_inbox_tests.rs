@@ -52,6 +52,14 @@ fn migrates_v1_database_sequentially_to_v2_without_losing_existing_jobs() {
                 bytes_done INTEGER NOT NULL DEFAULT 0,
                 temp_dir TEXT NOT NULL
             );
+            CREATE TABLE segments (
+                stream_id TEXT NOT NULL,
+                seq_index INTEGER NOT NULL,
+                url TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                state TEXT NOT NULL,
+                PRIMARY KEY (stream_id, seq_index)
+            );
             INSERT INTO jobs (id, source_url, title, output_dir, output_path, format_profile, quality_target, engine_kind, state, created_at, updated_at)
             VALUES ('legacy-1', 'https://example.com/v.mp4', 'Legacy Job', 'C:\\DL', 'C:\\DL\\legacy.mp4', 'mp4_universal', 'best', 'native_direct', 'completed', 100, 100);
             PRAGMA user_version = 1;",
@@ -60,7 +68,7 @@ fn migrates_v1_database_sequentially_to_v2_without_losing_existing_jobs() {
     }
 
     let store = Store::open(&db).expect("open migrated store");
-    assert_eq!(store.schema_version().expect("version"), 3);
+    assert_eq!(store.schema_version().expect("version"), 4);
     let legacy = store.get_job("legacy-1").expect("legacy job preserved");
     assert_eq!(legacy.title, "Legacy Job");
 
@@ -86,7 +94,7 @@ fn migrates_v1_database_sequentially_to_v2_without_losing_existing_jobs() {
 #[test]
 fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
     let store = Store::open_in_memory().expect("in-memory");
-    assert_eq!(store.schema_version().expect("version"), 3);
+    assert_eq!(store.schema_version().expect("version"), 4);
 
     store
         .enqueue_bridge_item(&NewBridgeInboxItem {
@@ -190,4 +198,54 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
         store.list_pending_bridge_items().expect("b-4 kept").len(),
         1
     );
+}
+
+#[test]
+fn concurrent_wal_enqueue_and_consume_do_not_fail_with_sqlite_busy() {
+    use std::sync::Arc;
+
+    let (dir, db) = temp_db_path("wal_concurrent");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let writer = Arc::new(Store::open(&db).expect("open writer"));
+    let consumer = Arc::new(Store::open(&db).expect("open consumer"));
+
+    let w = Arc::clone(&writer);
+    let wt = std::thread::spawn(move || {
+        for i in 0..40 {
+            w.enqueue_bridge_item(&NewBridgeInboxItem {
+                id: format!("conc-{i}"),
+                source_url: format!("https://cdn.example.com/{i}.mp4"),
+                base_url: None,
+                page_url: None,
+                title: format!("Item {i}"),
+                headers_json: "[]".to_string(),
+                manifest_body: None,
+                is_drm: false,
+                drm_reason: None,
+                action: BridgeAction::Preview,
+            })
+            .expect("enqueue under contention");
+        }
+    });
+
+    let c = Arc::clone(&consumer);
+    let ct = std::thread::spawn(move || {
+        let mut total = 0usize;
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while total < 40 && std::time::Instant::now() < deadline {
+            let batch = c
+                .consume_pending_bridge_items()
+                .expect("consume under contention");
+            total += batch.len();
+            std::thread::yield_now();
+        }
+        total
+    });
+
+    wt.join().expect("writer join");
+    let consumed = ct.join().expect("consumer join");
+    assert_eq!(consumed, 40);
+    drop(writer);
+    drop(consumer);
+    let _ = std::fs::remove_dir_all(dir);
 }

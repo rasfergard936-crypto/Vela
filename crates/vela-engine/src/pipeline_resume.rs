@@ -16,8 +16,9 @@ use crate::error::EngineError;
 use crate::http_client::HttpClientConfig;
 use crate::pipeline::{execute_job_pipeline, PipelineContext};
 use crate::pipeline_types::{map_engine_error, JobProgressEvent};
-use crate::rate_control::StopSignal;
+use crate::rate_control::{BandwidthLimiter, StopSignal};
 use crate::recovery::{load_resume_plan, ResumedJobPlan};
+use crate::regulator::HostRegulator;
 use crate::resolver::resolve_media_url_with_profile;
 
 #[allow(clippy::too_many_arguments)]
@@ -29,6 +30,34 @@ pub async fn resume_job_pipeline(
     http_config: HttpClientConfig,
     transfer_options: TransferOptions,
     stop_rx: watch::Receiver<StopSignal>,
+    event_tx: mpsc::Sender<JobProgressEvent>,
+) -> Result<(), EngineError> {
+    resume_job_pipeline_with_runtime(
+        job_id,
+        store,
+        tools,
+        process_job,
+        http_config,
+        transfer_options,
+        stop_rx,
+        None,
+        None,
+        event_tx,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn resume_job_pipeline_with_runtime(
+    job_id: String,
+    store: Arc<Store>,
+    tools: ToolPaths,
+    process_job: Arc<ProcessJob>,
+    http_config: HttpClientConfig,
+    transfer_options: TransferOptions,
+    stop_rx: watch::Receiver<StopSignal>,
+    shared_regulator: Option<Arc<HostRegulator>>,
+    shared_bandwidth_limiter: Option<Arc<BandwidthLimiter>>,
     event_tx: mpsc::Sender<JobProgressEvent>,
 ) -> Result<(), EngineError> {
     let job = store.get_job(&job_id)?;
@@ -124,6 +153,8 @@ pub async fn resume_job_pipeline(
             stop_rx,
             initial_progress_pct: job.progress_pct,
             resume_plan,
+            shared_regulator,
+            shared_bandwidth_limiter,
         },
         event_tx,
     )

@@ -202,3 +202,92 @@ async fn downloads_from_local_http_server_using_real_ytdlp_under_job_object() {
     .expect("verify fallback output");
     assert!(verify.has_video && verify.has_audio);
 }
+
+#[tokio::test]
+async fn ytdlp_fallback_completes_without_spin_when_stop_sender_dropped() {
+    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let job = ProcessJob::new().expect("job");
+    let temp = TempDirGuard::new("drop_stop").expect("temp");
+    let gen = temp.path().join("gen");
+    let work = temp.path().join("work");
+    std::fs::create_dir_all(&gen).expect("gen");
+    std::fs::create_dir_all(&work).expect("work");
+
+    let sample_mp4 = gen.join("clip.mp4");
+    assert!(Command::new(&paths.ffmpeg)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=green:s=160x120:r=24:d=1",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+        ])
+        .arg(&sample_mp4)
+        .status()
+        .expect("ffmpeg sample")
+        .success());
+    let payload = std::fs::read(&sample_mp4).expect("read sample");
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (shutdown_tx, mut shutdown_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut shutdown_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((mut sock, _)) = accepted else { continue };
+                    let body = payload.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 2048];
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        let req_txt = String::from_utf8_lossy(&buf[..n]);
+                        let is_head = req_txt.starts_with("HEAD ");
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        if !is_head {
+                            let _ = sock.write_all(&body).await;
+                        }
+                    });
+                }
+            }
+        }
+    });
+
+    let url = SafeHttpUrl::parse(&format!("http://127.0.0.1:{}/clip.mp4", addr.port())).unwrap();
+    let (prog_tx, _prog_rx) = mpsc::channel::<YtdlpProgressEvent>(16);
+    let (stop_tx, stop_rx) = watch::channel(YtdlpStopSignal::Running);
+    drop(stop_tx);
+
+    let res = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        download_with_ytdlp_fallback(
+            &paths.yt_dlp,
+            &job,
+            &YtdlpDownloadRequest {
+                source_url: url,
+                work_dir: work,
+                ffmpeg_path: paths.ffmpeg.clone(),
+                format_profile: FormatProfile::Mp4Universal,
+                max_bandwidth_bps: None,
+            },
+            prog_tx,
+            stop_rx,
+        ),
+    )
+    .await
+    .expect("must not hang")
+    .expect("download succeeds");
+    let _ = shutdown_tx.send(());
+    assert!(res.file_path.is_file());
+}

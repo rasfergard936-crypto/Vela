@@ -18,11 +18,12 @@
     onPause: (jobId: string) => void;
     onResume: (jobId: string) => void;
     onCancel: (jobId: string) => void;
+    onDelete: (jobId: string) => void;
     onShowFolder: (path: string | null) => void;
     onRename: (jobId: string, newTitle: string) => Promise<void>;
   }
 
-  let { job, onPause, onResume, onCancel, onShowFolder, onRename }: Props = $props();
+  let { job, onPause, onResume, onCancel, onDelete, onShowFolder, onRename }: Props = $props();
   let expanded = $state(false);
 
   const active = $derived(isActiveState(job.state));
@@ -127,9 +128,29 @@
         <button type="button" class="btn primary small" onclick={() => onResume(job.id)}>
           Tekrar Dene
         </button>
-      {:else if job.state === 'completed' && job.output_path}
-        <button type="button" class="btn ghost small" onclick={() => onShowFolder(job.output_path)}>
-          Klasörde Göster
+        <button
+          type="button"
+          class="icon-btn"
+          title="Listeden kaldır"
+          aria-label="Listeden kaldır"
+          onclick={() => onDelete(job.id)}
+        >
+          ✕
+        </button>
+      {:else if job.state === 'completed'}
+        {#if job.output_path}
+          <button type="button" class="btn ghost small" onclick={() => onShowFolder(job.output_path)}>
+            Klasörde Göster
+          </button>
+        {/if}
+        <button
+          type="button"
+          class="icon-btn"
+          title="Kayıttan kaldır"
+          aria-label="Kayıttan kaldır"
+          onclick={() => onDelete(job.id)}
+        >
+          ✕
         </button>
       {/if}
     </div>

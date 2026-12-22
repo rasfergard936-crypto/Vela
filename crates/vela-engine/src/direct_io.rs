@@ -7,10 +7,11 @@ use tokio::sync::watch;
 use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 use vela_core::StreamKind;
 
+use crate::checkpoint::CheckpointHandle;
 use crate::direct_range::{DirectProgressSink, RangeRunCtx};
 use crate::error::EngineError;
 use crate::http_client::get_with_scoped_redirects_resolved;
-use crate::rate_control::{check_stop, StopSignal};
+use crate::rate_control::{check_stop, wait_for_stop, StopSignal};
 use crate::segment_worker::part_path_for;
 
 const EMIT_CHUNK_THRESHOLD: u64 = 32 * 1024;
@@ -162,6 +163,50 @@ pub(crate) async fn rename_with_av_retry(from: &Path, to: &Path) -> std::io::Res
     Ok(())
 }
 
+pub type ChunkPlan = Vec<(u64, u64, u64)>;
+
+pub(crate) fn load_existing_range_plan(
+    ckpt: &CheckpointHandle,
+) -> Result<Option<ChunkPlan>, EngineError> {
+    let rows = ckpt.store.list_all_segments(&ckpt.stream_id)?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let mut chunks = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(ref br) = row.byte_range else {
+            return Ok(None);
+        };
+        let Some((off_s, len_s)) = br.split_once('-') else {
+            return Ok(None);
+        };
+        let (Ok(off), Ok(len)) = (off_s.parse::<u64>(), len_s.parse::<u64>()) else {
+            return Ok(None);
+        };
+        chunks.push((row.seq_index, off, len));
+    }
+    Ok(Some(chunks))
+}
+
+pub fn build_remaining_chunks(chunk0_len: u64, total_size: u64, chunk_size: u64) -> ChunkPlan {
+    let mut chunks = vec![(0u64, 0u64, chunk0_len)];
+    if chunk0_len >= total_size {
+        return chunks;
+    }
+    let remaining = total_size - chunk0_len;
+    let step = chunk_size.max(1);
+    let count = remaining.div_ceil(step);
+    let base = remaining / count;
+    let extra = remaining % count;
+    let mut offset = chunk0_len;
+    for idx in 0..count {
+        let len = base + u64::from(idx < extra);
+        chunks.push((idx + 1, offset, len));
+        offset = offset.saturating_add(len);
+    }
+    chunks
+}
+
 pub(crate) async fn cancellable_sleep(
     delay: Duration,
     stop_rx: &watch::Receiver<StopSignal>,
@@ -169,11 +214,6 @@ pub(crate) async fn cancellable_sleep(
     let mut sub = stop_rx.clone();
     tokio::select! {
         _ = tokio::time::sleep(delay) => check_stop(&sub),
-        changed = sub.changed() => {
-            if changed.is_ok() {
-                check_stop(&sub)?;
-            }
-            Ok(())
-        }
+        err = wait_for_stop(&mut sub) => Err(err),
     }
 }

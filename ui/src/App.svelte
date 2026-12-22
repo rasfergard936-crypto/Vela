@@ -7,29 +7,16 @@
   import ReadyView from './lib/components/ReadyView.svelte';
   import SettingsModal from './lib/components/SettingsModal.svelte';
   import Sidebar from './lib/components/Sidebar.svelte';
-  import { initBridgeInbox } from './lib/bridgeEvents';
   import {
-    cancelDownload,
-    ensureToolsInstalled,
-    getAppSettings,
-    getToolStatus,
-    listRecentJobs,
-    onJobProgress,
-    onToolInstallProgress,
-    onYtdlpUpdateProgress,
-    openLogsFolder,
-    pauseDownload,
-    pickDownloadDir,
-    removeResolvedMedia,
-    renameJobTitle,
-    renameResolvedMedia,
-    resolveUrl,
-    resumeDownload,
-    showInFolder,
-    startDownload,
-    updateAppSettings,
-    updateYtdlp
-  } from './lib/ipc';
+    applyThemeAttribute,
+    chooseInitialTab,
+    DEFAULT_APP_SETTINGS,
+    isTerminalJobState,
+    omitLiveKey,
+    pruneTerminalLiveEntries
+  } from './lib/appHelpers';
+  import { initBridgeInbox } from './lib/bridgeEvents';
+  import * as ipc from './lib/ipc';
   import {
     countActiveDownloads,
     createQueuedJobEvent,
@@ -53,6 +40,7 @@
     YtdlpUpdateProgressDto,
     YtdlpUpdateResultDto
   } from './lib/types';
+
   let activeTab = $state<ActiveTab>('downloads');
   let urlInput = $state('');
   let formatProfile = $state<FormatProfile>('mp4_universal');
@@ -68,15 +56,7 @@
   let ytdlpProgress = $state<YtdlpUpdateProgressDto | null>(null);
   let ytdlpResult = $state<YtdlpUpdateResultDto | null>(null);
   let ytdlpError = $state<string | null>(null);
-
-  let appSettings = $state<AppSettingsDto>({
-    download_dir: '',
-    default_format_profile: 'mp4_universal',
-    speed_profile: 'smart',
-    max_bandwidth_mbps: null,
-    theme: 'obsidian',
-    notifications_enabled: true
-  });
+  let appSettings = $state<AppSettingsDto>({ ...DEFAULT_APP_SETTINGS });
 
   let readyItems = $state<ResolvedMediaDto[]>([]);
   let recentJobs = $state<JobSummaryDto[]>([]);
@@ -102,10 +82,6 @@
   let unlistenYtdlp: UnlistenFn | null = null;
   let unlistenBridge: UnlistenFn | null = null;
 
-  function applyTheme(theme: AppSettingsDto['theme']) {
-    document.documentElement.setAttribute('data-theme', theme);
-  }
-
   function applyBridgeBatch(batch: BridgeConsumeBatchDto) {
     if (batch.ready_items.length > 0) {
       readyItems = [...batch.ready_items, ...readyItems];
@@ -113,54 +89,41 @@
     if (batch.started_jobs.length > 0) {
       const nextMap = { ...liveMap };
       for (const ev of batch.started_jobs) {
-        nextMap[ev.job_id] = ev;
+        if (!nextMap[ev.job_id]) nextMap[ev.job_id] = ev;
       }
       liveMap = nextMap;
       void refreshJobs();
     }
-    if (batch.drm_warnings.length > 0) {
-      drmWarning = batch.drm_warnings[0];
-    }
-    if (batch.errors.length > 0) {
-      errorMsg = batch.errors[0];
-    }
-    if (batch.started_jobs.length > 0) {
-      activeTab = 'downloads';
-    } else if (batch.ready_items.length > 0) {
-      activeTab = 'ready';
-    }
+    if (batch.drm_warnings.length > 0) drmWarning = batch.drm_warnings[0];
+    if (batch.errors.length > 0) errorMsg = batch.errors[0];
+    if (batch.started_jobs.length > 0) activeTab = 'downloads';
+    else if (batch.ready_items.length > 0) activeTab = 'ready';
   }
 
   onMount(async () => {
-    unlistenJob = await onJobProgress((ev) => {
+    unlistenJob = await ipc.onJobProgress((ev) => {
       liveMap = { ...liveMap, [ev.job_id]: ev };
-      if (ev.state === 'completed' || ev.state === 'failed' || ev.state === 'cancelled') {
-        void refreshJobs();
-      }
+      if (isTerminalJobState(ev.state)) void refreshJobs();
     });
-    unlistenTool = await onToolInstallProgress((ev) => {
+    unlistenTool = await ipc.onToolInstallProgress((ev) => {
       toolInstallNote = ev;
     });
-    unlistenYtdlp = await onYtdlpUpdateProgress((ev) => {
+    unlistenYtdlp = await ipc.onYtdlpUpdateProgress((ev) => {
       ytdlpProgress = ev;
     });
     unlistenBridge = await initBridgeInbox(applyBridgeBatch);
 
     try {
-      const [tools, settings] = await Promise.all([getToolStatus(), getAppSettings()]);
+      const [tools, settings] = await Promise.all([ipc.getToolStatus(), ipc.getAppSettings()]);
       toolStatus = tools;
       appSettings = settings;
       formatProfile = settings.default_format_profile;
-      applyTheme(settings.theme);
+      applyThemeAttribute(settings.theme);
     } catch (err) {
       errorMsg = String(err);
     }
     await refreshJobs();
-    if (downloadViews.length === 0 && archiveTotalCompleted > 0) {
-      activeTab = 'archive';
-    } else if (downloadViews.length === 0 && readyItems.length === 0) {
-      activeTab = 'ready';
-    }
+    activeTab = chooseInitialTab(downloadViews.length, readyItems.length, archiveTotalCompleted);
   });
 
   onDestroy(() => {
@@ -172,24 +135,26 @@
 
   async function refreshJobs() {
     try {
-      recentJobs = await listRecentJobs();
+      const list = await ipc.listRecentJobs();
+      recentJobs = list;
+      liveMap = pruneTerminalLiveEntries(liveMap, list);
     } catch {
       // ignore transient read failure
     }
   }
 
   async function handleSaveSettings(next: AppSettingsDto) {
-    const saved = await updateAppSettings(next);
+    const saved = await ipc.updateAppSettings(next);
     appSettings = saved;
     formatProfile = saved.default_format_profile;
-    applyTheme(saved.theme);
+    applyThemeAttribute(saved.theme);
   }
 
   async function handleInstallTools() {
     installingTools = true;
     errorMsg = null;
     try {
-      toolStatus = await ensureToolsInstalled();
+      toolStatus = await ipc.ensureToolsInstalled();
     } catch (err) {
       errorMsg = String(err);
     } finally {
@@ -202,7 +167,7 @@
     ytdlpError = null;
     ytdlpResult = null;
     try {
-      ytdlpResult = await updateYtdlp();
+      ytdlpResult = await ipc.updateYtdlp();
     } catch (err) {
       ytdlpError = String(err);
     } finally {
@@ -216,7 +181,7 @@
     resolving = true;
     errorMsg = null;
     try {
-      const item = await resolveUrl(target, formatProfile);
+      const item = await ipc.resolveUrl(target, formatProfile);
       readyItems = [item, ...readyItems];
       urlInput = '';
       activeTab = 'ready';
@@ -228,14 +193,14 @@
   }
 
   async function handleRenameReady(token: string, newTitle: string) {
-    const updated = await renameResolvedMedia(token, newTitle);
+    const updated = await ipc.renameResolvedMedia(token, newTitle);
     readyItems = readyItems.map((item) => (item.token === token ? updated : item));
   }
 
   async function handleRemoveReady(token: string) {
     readyItems = readyItems.filter((item) => item.token !== token);
     try {
-      await removeResolvedMedia(token);
+      await ipc.removeResolvedMedia(token);
     } catch {
       // ignore if already expired
     }
@@ -246,9 +211,11 @@
     if (!picked) return;
     errorMsg = null;
     try {
-      const jobId = await startDownload(token);
+      const jobId = await ipc.startDownload(token);
       readyItems = readyItems.filter((r) => r.token !== token);
-      liveMap = { ...liveMap, [jobId]: createQueuedJobEvent(picked, jobId) };
+      if (!liveMap[jobId]) {
+        liveMap = { ...liveMap, [jobId]: createQueuedJobEvent(picked, jobId) };
+      }
       activeTab = 'downloads';
       void refreshJobs();
     } catch (err) {
@@ -257,7 +224,7 @@
   }
 
   async function handleRenameJob(jobId: string, newTitle: string) {
-    const updated = await renameJobTitle(jobId, newTitle);
+    const updated = await ipc.renameJobTitle(jobId, newTitle);
     recentJobs = recentJobs.map((j) => (j.id === jobId ? updated : j));
     if (liveMap[jobId]) {
       liveMap = {
@@ -270,7 +237,7 @@
   async function handlePause(jobId: string) {
     errorMsg = null;
     try {
-      await pauseDownload(jobId);
+      await ipc.pauseDownload(jobId);
     } catch (err) {
       errorMsg = String(err);
     }
@@ -279,7 +246,7 @@
   async function handleResume(jobId: string) {
     errorMsg = null;
     try {
-      await resumeDownload(jobId);
+      await ipc.resumeDownload(jobId);
       activeTab = 'downloads';
     } catch (err) {
       errorMsg = String(err);
@@ -288,8 +255,19 @@
 
   async function handleCancel(jobId: string) {
     try {
-      await cancelDownload(jobId);
+      await ipc.cancelDownload(jobId);
       void refreshJobs();
+    } catch (err) {
+      errorMsg = String(err);
+    }
+  }
+
+  async function handleDeleteJob(jobId: string) {
+    errorMsg = null;
+    try {
+      await ipc.deleteJob(jobId);
+      recentJobs = recentJobs.filter((j) => j.id !== jobId);
+      liveMap = omitLiveKey(liveMap, jobId);
     } catch (err) {
       errorMsg = String(err);
     }
@@ -298,7 +276,7 @@
   async function handleShowFolder(path: string | null) {
     if (!path) return;
     try {
-      await showInFolder(path);
+      await ipc.showInFolder(path);
     } catch (err) {
       errorMsg = String(err);
     }
@@ -357,6 +335,7 @@
           onPause={handlePause}
           onResume={handleResume}
           onCancel={handleCancel}
+          onDelete={handleDeleteJob}
           onShowFolder={handleShowFolder}
           onRename={handleRenameJob}
         />
@@ -376,6 +355,7 @@
           onPause={handlePause}
           onResume={handleResume}
           onCancel={handleCancel}
+          onDelete={handleDeleteJob}
           onShowFolder={handleShowFolder}
           onRename={handleRenameJob}
         />
@@ -393,8 +373,8 @@
     {ytdlpError}
     onClose={() => (settingsOpen = false)}
     onSave={handleSaveSettings}
-    onPickDir={pickDownloadDir}
+    onPickDir={ipc.pickDownloadDir}
     onUpdateYtdlp={handleUpdateYtdlp}
-    onOpenLogs={openLogsFolder}
+    onOpenLogs={ipc.openLogsFolder}
   />
 </div>

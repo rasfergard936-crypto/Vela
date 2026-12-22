@@ -1,8 +1,9 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{watch, Mutex};
+use tokio::sync::watch;
 use vela_core::types::SpeedProfile;
+use vela_core::StreamKind;
 
 use crate::error::EngineError;
 
@@ -19,6 +20,18 @@ pub fn check_stop(stop_rx: &watch::Receiver<StopSignal>) -> Result<(), EngineErr
         StopSignal::Pause => Err(EngineError::Paused),
         StopSignal::Cancel => Err(EngineError::Cancelled),
     }
+}
+
+pub async fn wait_for_stop(stop_rx: &mut watch::Receiver<StopSignal>) -> EngineError {
+    if let Err(err) = check_stop(stop_rx) {
+        return err;
+    }
+    while stop_rx.changed().await.is_ok() {
+        if let Err(err) = check_stop(stop_rx) {
+            return err;
+        }
+    }
+    std::future::pending().await
 }
 
 pub fn stop_from_cancel_rx(mut cancel_rx: watch::Receiver<bool>) -> watch::Receiver<StopSignal> {
@@ -136,23 +149,20 @@ struct BucketState {
 
 #[derive(Debug, Clone)]
 pub struct BandwidthLimiter {
-    inner: Option<Arc<Mutex<BucketState>>>,
+    inner: Arc<Mutex<Option<BucketState>>>,
 }
 
 impl BandwidthLimiter {
     pub fn new(max_bytes_per_sec: Option<u64>) -> Self {
-        let inner = max_bytes_per_sec.filter(|&b| b > 0).map(|bps| {
-            let rate = bps as f64;
-            let capacity = (rate * 0.5).max(32_768.0);
-            let initial_tokens = (rate * 0.25).min(capacity);
-            Arc::new(Mutex::new(BucketState {
-                tokens: initial_tokens,
-                capacity,
-                rate_bps: rate,
-                last_refill: Instant::now(),
-            }))
-        });
-        Self { inner }
+        Self {
+            inner: Arc::new(Mutex::new(build_bucket_state(max_bytes_per_sec))),
+        }
+    }
+
+    pub fn set_limit(&self, max_bytes_per_sec: Option<u64>) {
+        if let Ok(mut guard) = self.inner.lock() {
+            *guard = build_bucket_state(max_bytes_per_sec);
+        }
     }
 
     pub async fn consume(
@@ -161,9 +171,6 @@ impl BandwidthLimiter {
         stop_rx: &watch::Receiver<StopSignal>,
     ) -> Result<(), EngineError> {
         check_stop(stop_rx)?;
-        let Some(bucket) = &self.inner else {
-            return Ok(());
-        };
         if bytes == 0 {
             return Ok(());
         }
@@ -173,34 +180,49 @@ impl BandwidthLimiter {
         loop {
             check_stop(&stop_sub)?;
             let wait = {
-                let mut guard = bucket.lock().await;
+                let Ok(mut opt) = self.inner.lock() else {
+                    return Ok(());
+                };
+                let Some(bucket) = opt.as_mut() else {
+                    return Ok(());
+                };
                 let now = Instant::now();
-                let elapsed = now.duration_since(guard.last_refill).as_secs_f64();
-                guard.tokens = (guard.tokens + elapsed * guard.rate_bps).min(guard.capacity);
-                guard.last_refill = now;
+                let elapsed = now.duration_since(bucket.last_refill).as_secs_f64();
+                bucket.tokens = (bucket.tokens + elapsed * bucket.rate_bps).min(bucket.capacity);
+                bucket.last_refill = now;
 
-                if guard.tokens >= remaining {
-                    guard.tokens -= remaining;
+                if bucket.tokens >= remaining {
+                    bucket.tokens -= remaining;
                     return Ok(());
                 }
-                if guard.tokens > 0.0 {
-                    remaining -= guard.tokens;
-                    guard.tokens = 0.0;
+                if bucket.tokens > 0.0 {
+                    remaining -= bucket.tokens;
+                    bucket.tokens = 0.0;
                 }
-                let need = remaining.min(guard.capacity);
-                Duration::from_secs_f64((need / guard.rate_bps).max(0.005))
+                let need = remaining.min(bucket.capacity);
+                Duration::from_secs_f64((need / bucket.rate_bps).max(0.005))
             };
 
             tokio::select! {
                 _ = tokio::time::sleep(wait) => {}
-                changed = stop_sub.changed() => {
-                    if changed.is_ok() {
-                        check_stop(&stop_sub)?;
-                    }
-                }
+                err = wait_for_stop(&mut stop_sub) => return Err(err),
             }
         }
     }
+}
+
+fn build_bucket_state(max_bytes_per_sec: Option<u64>) -> Option<BucketState> {
+    max_bytes_per_sec.filter(|&b| b > 0).map(|bps| {
+        let rate = bps as f64;
+        let capacity = (rate * 0.5).max(32_768.0);
+        let initial_tokens = (rate * 0.25).min(capacity);
+        BucketState {
+            tokens: initial_tokens,
+            capacity,
+            rate_bps: rate,
+            last_refill: Instant::now(),
+        }
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -210,6 +232,27 @@ pub struct HostRegulatorStats {
     pub audio_concurrency: usize,
     pub rate_limit_hits: u64,
     pub transport_errors: u64,
+}
+
+impl HostRegulatorStats {
+    pub(crate) fn from_defaults(cfg: &RegulatorConfig) -> Self {
+        Self {
+            host_rps: cfg.host_initial_rps,
+            video_concurrency: cfg.video_initial_concurrency,
+            audio_concurrency: cfg.audio_initial_concurrency,
+            rate_limit_hits: 0,
+            transport_errors: 0,
+        }
+    }
+}
+
+pub(crate) fn limits_for_kind(cfg: &RegulatorConfig, kind: StreamKind) -> (usize, usize) {
+    match kind {
+        StreamKind::Video => (cfg.video_initial_concurrency, cfg.video_max_concurrency),
+        StreamKind::Audio | StreamKind::Subtitle => {
+            (cfg.audio_initial_concurrency, cfg.audio_max_concurrency)
+        }
+    }
 }
 
 pub(crate) fn default_backoff_for(attempt: u32) -> Duration {

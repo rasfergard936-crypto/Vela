@@ -5,8 +5,8 @@
   "version": "1.0.4",
   "identifier": "app.vela.desktop",
   "build": {
-    "beforeDevCommand": "npm.cmd --prefix ../ui run dev",
-    "beforeBuildCommand": "npm.cmd --prefix ../ui run build",
+    "beforeDevCommand": "npm.cmd --prefix ../../ui run dev",
+    "beforeBuildCommand": "npm.cmd --prefix ../../ui run build",
     "devUrl": "http://localhost:5173",
     "frontendDist": "../../ui/dist"
   },

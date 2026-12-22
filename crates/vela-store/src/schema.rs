@@ -1,8 +1,8 @@
-use rusqlite::Connection;
+use rusqlite::{Connection, TransactionBehavior};
 
 use crate::error::StoreError;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 3;
+pub const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 const V1_MIGRATION_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS jobs (
@@ -101,7 +101,13 @@ ALTER TABLE job_streams ADD COLUMN request_origin TEXT NOT NULL DEFAULT '';
 UPDATE job_streams SET request_origin = base_url WHERE request_origin = '';
 "#;
 
-pub fn configure_and_migrate(conn: &Connection) -> Result<(), StoreError> {
+const V4_MIGRATION_SQL: &str = r#"
+CREATE INDEX IF NOT EXISTS idx_job_streams_job_id ON job_streams(job_id);
+CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_segments_pending_seq ON segments(stream_id, seq_index) WHERE state != 'done';
+"#;
+
+pub fn configure_and_migrate(conn: &mut Connection) -> Result<(), StoreError> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
@@ -110,17 +116,34 @@ pub fn configure_and_migrate(conn: &Connection) -> Result<(), StoreError> {
     )?;
 
     let version: i64 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+    if version > CURRENT_SCHEMA_VERSION {
+        return Err(StoreError::InvalidData(format!(
+            "database schema version {version} is newer than supported version {CURRENT_SCHEMA_VERSION}"
+        )));
+    }
     if version < 1 {
-        conn.execute_batch(V1_MIGRATION_SQL)?;
-        conn.execute_batch("PRAGMA user_version = 1;")?;
+        apply_migration(conn, V1_MIGRATION_SQL, 1)?;
     }
     if version < 2 {
-        conn.execute_batch(V2_MIGRATION_SQL)?;
-        conn.execute_batch("PRAGMA user_version = 2;")?;
+        apply_migration(conn, V2_MIGRATION_SQL, 2)?;
     }
     if version < 3 {
-        conn.execute_batch(V3_MIGRATION_SQL)?;
-        conn.execute_batch(&format!("PRAGMA user_version = {CURRENT_SCHEMA_VERSION};"))?;
+        apply_migration(conn, V3_MIGRATION_SQL, 3)?;
     }
+    if version < 4 {
+        apply_migration(conn, V4_MIGRATION_SQL, CURRENT_SCHEMA_VERSION)?;
+    }
+    Ok(())
+}
+
+fn apply_migration(
+    conn: &mut Connection,
+    sql: &str,
+    target_version: i64,
+) -> Result<(), StoreError> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(sql)?;
+    tx.execute_batch(&format!("PRAGMA user_version = {target_version};"))?;
+    tx.commit()?;
     Ok(())
 }

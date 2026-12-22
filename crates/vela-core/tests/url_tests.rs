@@ -127,3 +127,31 @@ fn scoped_headers_isolate_auth_and_cookies_by_exact_origin() {
         assert_eq!(headers[0].0, "User-Agent");
     }
 }
+
+#[test]
+fn scoped_headers_from_pairs_keeps_api_keys_and_tokens_origin_scoped() {
+    use vela_core::media_types::scoped_headers_from_pairs;
+
+    let origin_url = SafeHttpUrl::parse("https://origin-a.test/video.m3u8").unwrap();
+    let other_cdn = SafeHttpUrl::parse("https://cdn-b.test/seg1.ts").unwrap();
+    let scoped = scoped_headers_from_pairs(
+        &origin_url,
+        &[
+            ("X-Api-Key".to_string(), "secret-1".to_string()),
+            ("X-Auth-Token".to_string(), "secret-2".to_string()),
+            ("X-Access-Token".to_string(), "secret-3".to_string()),
+            ("X-CSRF-Token".to_string(), "secret-4".to_string()),
+            ("X-Session-Token".to_string(), "secret-5".to_string()),
+            ("Referer".to_string(), "https://origin-a.test/".to_string()),
+        ],
+    );
+
+    let same_headers = scoped.headers_for(&origin_url);
+    assert_eq!(same_headers.len(), 6);
+
+    let foreign_headers = scoped.headers_for(&other_cdn);
+    assert_eq!(
+        foreign_headers,
+        vec![("Referer".to_string(), "https://origin-a.test/".to_string())]
+    );
+}

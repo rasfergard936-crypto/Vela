@@ -10,9 +10,9 @@ use vela_core::types::TransferOptions;
 use vela_engine::http_client::HttpClientConfig;
 use vela_engine::output_path::validate_safe_output_dir;
 use vela_engine::pipeline::{
-    execute_job_pipeline, resume_job_pipeline, JobProgressEvent, PipelineContext,
+    execute_job_pipeline, resume_job_pipeline_with_runtime, JobProgressEvent, PipelineContext,
 };
-use vela_engine::rate_control::StopSignal;
+use vela_engine::rate_control::{wait_for_stop, StopSignal};
 use vela_store::models::NewJobRecord;
 
 use crate::desktop::maybe_send_job_toast;
@@ -42,7 +42,14 @@ pub async fn spawn_new_job(
     transfer_options: TransferOptions,
 ) {
     let (stop_tx, stop_rx) = watch::channel(StopSignal::Running);
-    state.register_active_job(job_id.clone(), stop_tx).await;
+    if !state.try_register_active_job(job_id.clone(), stop_tx).await {
+        return;
+    }
+
+    let regulator = Arc::clone(&state.regulator);
+    let bandwidth_limiter = Arc::clone(&state.bandwidth_limiter);
+    let job_slots = Arc::clone(&state.job_slots);
+    let mut stop_sub = stop_rx.clone();
 
     let ctx = PipelineContext {
         job_id: job_id.clone(),
@@ -56,6 +63,8 @@ pub async fn spawn_new_job(
         stop_rx,
         initial_progress_pct: 0.0,
         resume_plan: None,
+        shared_regulator: Some(regulator),
+        shared_bandwidth_limiter: Some(bandwidth_limiter),
     };
 
     let cleanup = ActiveJobCleanup {
@@ -66,7 +75,18 @@ pub async fn spawn_new_job(
     let forwarder = spawn_progress_forwarder(app);
 
     tokio::spawn(async move {
-        execute_job_pipeline(ctx, forwarder.tx).await;
+        let permit = tokio::select! {
+            p = job_slots.acquire_owned() => p.ok(),
+            sig = wait_for_stop(&mut stop_sub) => {
+                handle_queued_stop(&ctx.store, &ctx.job_id, sig, &forwarder.tx).await;
+                None
+            }
+        };
+        if permit.is_some() {
+            execute_job_pipeline(ctx, forwarder.tx).await;
+        } else {
+            drop(forwarder.tx);
+        }
         let _ = forwarder.task.await;
         cleanup.release().await;
     });
@@ -158,11 +178,17 @@ pub async fn spawn_resumed_job(
     transfer_options: TransferOptions,
 ) {
     let (stop_tx, stop_rx) = watch::channel(StopSignal::Running);
-    state.register_active_job(job_id.clone(), stop_tx).await;
+    if !state.try_register_active_job(job_id.clone(), stop_tx).await {
+        return;
+    }
 
     let store = Arc::clone(&state.store);
     let tools = state.tools.clone();
     let process_job = Arc::clone(&state.process_job);
+    let regulator = Arc::clone(&state.regulator);
+    let bandwidth_limiter = Arc::clone(&state.bandwidth_limiter);
+    let job_slots = Arc::clone(&state.job_slots);
+    let mut stop_sub = stop_rx.clone();
     let cleanup = ActiveJobCleanup {
         job_id: job_id.clone(),
         controls: state.active_controls_handle(),
@@ -171,23 +197,91 @@ pub async fn spawn_resumed_job(
     let forwarder = spawn_progress_forwarder(app);
 
     tokio::spawn(async move {
-        if let Err(err) = resume_job_pipeline(
-            job_id.clone(),
-            store,
-            tools,
-            process_job,
-            HttpClientConfig::default(),
-            transfer_options,
-            stop_rx,
-            forwarder.tx,
-        )
-        .await
-        {
-            tracing::error!(job_id = %job_id, error = %err, "failed to resume download job");
+        let permit = tokio::select! {
+            p = job_slots.acquire_owned() => p.ok(),
+            sig = wait_for_stop(&mut stop_sub) => {
+                handle_queued_stop(&store, &job_id, sig, &forwarder.tx).await;
+                None
+            }
+        };
+        if permit.is_some() {
+            if let Err(err) = resume_job_pipeline_with_runtime(
+                job_id.clone(),
+                store,
+                tools,
+                process_job,
+                HttpClientConfig::default(),
+                transfer_options,
+                stop_rx,
+                Some(regulator),
+                Some(bandwidth_limiter),
+                forwarder.tx,
+            )
+            .await
+            {
+                tracing::error!(job_id = %job_id, error = %err, "failed to resume download job");
+            }
+        } else {
+            drop(forwarder.tx);
         }
         let _ = forwarder.task.await;
         cleanup.release().await;
     });
+}
+
+async fn handle_queued_stop(
+    store: &vela_store::Store,
+    job_id: &str,
+    err: vela_engine::error::EngineError,
+    event_tx: &mpsc::Sender<JobProgressEvent>,
+) {
+    let Ok(job) = store.get_job(job_id) else {
+        return;
+    };
+    let ev = if matches!(err, vela_engine::error::EngineError::Paused) {
+        vela_core::state::JobEvent::PauseRequested
+    } else {
+        vela_core::state::JobEvent::CancelRequested
+    };
+    if let Ok(next) = vela_core::state::transition(job.state, ev) {
+        let _ = store.update_job_state(
+            job_id,
+            &next,
+            job.total_bytes_est,
+            job.downloaded_bytes,
+            job.progress_pct,
+        );
+        if matches!(next, vela_core::state::JobState::Cancelled) {
+            let work_dir = PathBuf::from(&job.output_dir).join(format!(".vela_tmp_{job_id}"));
+            let _ = tokio::fs::remove_dir_all(&work_dir).await;
+            let _ = store.delete_checkpoint_for_job(job_id);
+        }
+        let _ = event_tx
+            .send(JobProgressEvent {
+                job_id: job.id,
+                title: job.title,
+                format_profile: job.format_profile,
+                engine_kind: job.engine_kind,
+                thumbnail_url: job.thumbnail_url,
+                duration_sec: job.duration_sec,
+                summary: String::new(),
+                output_dir: job.output_dir,
+                state: next.label().to_string(),
+                percent: job.progress_pct,
+                speed_bps: 0.0,
+                eta_secs: None,
+                video_done: 0,
+                video_total: 0,
+                audio_done: 0,
+                audio_total: 0,
+                rate_limit_hits: 0,
+                downloaded_bytes: job.downloaded_bytes,
+                total_bytes_est: (job.total_bytes_est > 0).then_some(job.total_bytes_est),
+                output_path: None,
+                error_message: None,
+            })
+            .await;
+    }
 }
 
 struct ProgressForwarder {

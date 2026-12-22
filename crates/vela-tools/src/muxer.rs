@@ -4,7 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
+use tokio::io::AsyncReadExt;
 use tokio::process::Command;
+use tokio::sync::watch;
 use vela_core::types::OutputContainer;
 
 use crate::error::ToolError;
@@ -39,6 +41,18 @@ pub async fn mux_single_pass(
     job: &ProcessJob,
     req: &MuxRequest,
 ) -> Result<PathBuf, ToolError> {
+    mux_single_pass_cancellable(ffmpeg_path, job, req, None).await
+}
+
+pub async fn mux_single_pass_cancellable(
+    ffmpeg_path: &Path,
+    job: &ProcessJob,
+    req: &MuxRequest,
+    mut cancel_rx: Option<watch::Receiver<bool>>,
+) -> Result<PathBuf, ToolError> {
+    if cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+        return Err(ToolError::Cancelled);
+    }
     if !ffmpeg_path.is_file() {
         return Err(ToolError::ToolMissing(format!(
             "ffmpeg.exe not found at {}",
@@ -77,27 +91,76 @@ pub async fn mux_single_pass(
     )?;
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
     #[cfg(windows)]
     {
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let child = cmd.spawn()?;
+    let mut child = cmd.spawn()?;
     if let Some(pid) = child.id() {
-        job.assign_pid(pid)?;
+        if let Err(err) = job.assign_pid(pid) {
+            let _ = child.kill().await;
+            return Err(err);
+        }
     }
 
-    let output = tokio::time::timeout(
-        Duration::from_secs(MUX_TIMEOUT_SECS),
-        child.wait_with_output(),
-    )
-    .await
-    .map_err(|_| ToolError::Timeout {
-        tool: "ffmpeg.exe".to_string(),
-        secs: MUX_TIMEOUT_SECS,
-    })??;
+    let output = match cancel_rx.as_mut() {
+        Some(rx) => {
+            let stdout_pipe = child.stdout.take();
+            let stderr_pipe = child.stderr.take();
+            let stdout_task = tokio::spawn(async move {
+                let mut buf = Vec::new();
+                if let Some(mut s) = stdout_pipe {
+                    let _ = s.read_to_end(&mut buf).await;
+                }
+                buf
+            });
+            let stderr_task = tokio::spawn(async move {
+                let mut buf = Vec::new();
+                if let Some(mut s) = stderr_pipe {
+                    let _ = s.read_to_end(&mut buf).await;
+                }
+                buf
+            });
+            let status = tokio::select! {
+                _ = wait_bool_cancel(rx) => {
+                    let _ = child.kill().await;
+                    stdout_task.abort();
+                    stderr_task.abort();
+                    let _ = tokio::fs::remove_file(&temp_out).await;
+                    return Err(ToolError::Cancelled);
+                }
+                res = tokio::time::timeout(
+                    Duration::from_secs(MUX_TIMEOUT_SECS),
+                    child.wait(),
+                ) => {
+                    res.map_err(|_| ToolError::Timeout {
+                        tool: "ffmpeg.exe".to_string(),
+                        secs: MUX_TIMEOUT_SECS,
+                    })??
+                }
+            };
+            let stdout = stdout_task.await.unwrap_or_default();
+            let stderr = stderr_task.await.unwrap_or_default();
+            std::process::Output {
+                status,
+                stdout,
+                stderr,
+            }
+        }
+        None => tokio::time::timeout(
+            Duration::from_secs(MUX_TIMEOUT_SECS),
+            child.wait_with_output(),
+        )
+        .await
+        .map_err(|_| ToolError::Timeout {
+            tool: "ffmpeg.exe".to_string(),
+            secs: MUX_TIMEOUT_SECS,
+        })??,
+    };
 
     if !output.status.success() {
         let _ = tokio::fs::remove_file(&temp_out).await;
@@ -242,4 +305,16 @@ async fn rename_with_av_retry(from: &Path, to: &Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+async fn wait_bool_cancel(rx: &mut watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+    std::future::pending().await
 }

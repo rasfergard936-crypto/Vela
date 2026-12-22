@@ -278,6 +278,8 @@ async fn pipeline_rejects_forbidden_output_dir_before_network_io() {
             stop_rx,
             initial_progress_pct: 0.0,
             resume_plan: None,
+            shared_regulator: None,
+            shared_bandwidth_limiter: None,
         },
         ev_tx,
     )

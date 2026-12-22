@@ -123,11 +123,13 @@ function recordCandidate(tabId, entry) {
   return true;
 }
 
+const UTF8_ENCODER = new TextEncoder();
+
 function buildBoundedCandidates(items) {
   const out = [];
   let bytes = 64;
   for (const item of items.values()) {
-    const size = JSON.stringify(item).length;
+    const size = UTF8_ENCODER.encode(JSON.stringify(item)).length;
     if (bytes + size > MAX_ANALYZE_BYTES) continue;
     bytes += size + 1;
     out.push(item);

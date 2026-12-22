@@ -215,6 +215,8 @@ async fn resolves_and_downloads_dash_mpd_with_rate_limits_and_audio_mp3_profile(
             stop_rx,
             initial_progress_pct: 0.0,
             resume_plan: None,
+            shared_regulator: None,
+            shared_bandwidth_limiter: None,
         },
         ev_tx,
     )
@@ -286,6 +288,8 @@ async fn resolves_and_downloads_dash_mpd_with_rate_limits_and_audio_mp3_profile(
             stop_rx: stop_rx2,
             initial_progress_pct: 0.0,
             resume_plan: None,
+            shared_regulator: None,
+            shared_bandwidth_limiter: None,
         },
         ev_tx2,
     )

@@ -170,7 +170,8 @@ pub async fn download_with_ytdlp_fallback(
     cmd.args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
     #[cfg(windows)]
     {
@@ -179,7 +180,10 @@ pub async fn download_with_ytdlp_fallback(
 
     let mut child = cmd.spawn()?;
     if let Some(pid) = child.id() {
-        job.assign_pid(pid)?;
+        if let Err(err) = job.assign_pid(pid) {
+            let _ = child.kill().await;
+            return Err(err);
+        }
     }
 
     let stdout = child
@@ -205,15 +209,10 @@ pub async fn download_with_ytdlp_fallback(
 
     loop {
         tokio::select! {
-            changed = stop_rx.changed() => {
-                if changed.is_ok() {
-                    let sig = *stop_rx.borrow();
-                    if sig != YtdlpStopSignal::Running {
-                        stop_reason = Some(sig);
-                        let _ = child.kill().await;
-                        break;
-                    }
-                }
+            sig = wait_ytdlp_stop(&mut stop_rx) => {
+                stop_reason = Some(sig);
+                let _ = child.kill().await;
+                break;
             }
             line_res = stdout_lines.next_line() => {
                 match line_res {
@@ -265,6 +264,20 @@ pub async fn download_with_ytdlp_fallback(
         file_path,
         total_bytes,
     })
+}
+
+async fn wait_ytdlp_stop(rx: &mut watch::Receiver<YtdlpStopSignal>) -> YtdlpStopSignal {
+    let cur = *rx.borrow();
+    if cur != YtdlpStopSignal::Running {
+        return cur;
+    }
+    while rx.changed().await.is_ok() {
+        let sig = *rx.borrow();
+        if sig != YtdlpStopSignal::Running {
+            return sig;
+        }
+    }
+    std::future::pending().await
 }
 
 async fn find_downloaded_output(work_dir: &Path) -> Result<PathBuf, ToolError> {

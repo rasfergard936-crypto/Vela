@@ -5,7 +5,7 @@ use std::time::Duration;
 use vela_core::types::{EngineKind, OutputContainer};
 use vela_core::url::SafeHttpUrl;
 use vela_tools::error::ToolError;
-use vela_tools::muxer::{mux_single_pass, MuxInput, MuxRequest};
+use vela_tools::muxer::{mux_single_pass, mux_single_pass_cancellable, MuxInput, MuxRequest};
 use vela_tools::paths::ToolPaths;
 use vela_tools::verifier::{verify_media_fast, VerifyExpectation};
 use vela_tools::win_job::ProcessJob;
@@ -268,4 +268,60 @@ fn build_resolve_args_passes_js_runtimes_and_omits_no_warnings() {
     let no_rt_args = build_resolve_args(&url, &[]);
     assert!(!no_rt_args.iter().any(|a| a == "--js-runtimes"));
     assert!(!no_rt_args.iter().any(|a| a == "--no-warnings"));
+}
+
+#[tokio::test]
+async fn mux_single_pass_cancellable_aborts_and_cleans_temp_file() {
+    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let job = ProcessJob::new().expect("job");
+    let temp = TempDirGuard::new("mux_cancel").expect("temp dir");
+    let gen = temp.path().join("gen");
+    let work = temp.path().join("work");
+    std::fs::create_dir_all(&gen).expect("gen dir");
+    std::fs::create_dir_all(&work).expect("work dir");
+
+    let sample_ts = gen.join("v.ts");
+    assert!(Command::new(&paths.ffmpeg)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=blue:s=160x120:r=24:d=1",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "ultrafast",
+            "-f",
+            "mpegts",
+        ])
+        .arg(&sample_ts)
+        .status()
+        .expect("ffmpeg sample")
+        .success());
+
+    let out_mp4 = temp.path().join("cancelled.mp4");
+    let (_tx, rx) = tokio::sync::watch::channel(true);
+    let err = mux_single_pass_cancellable(
+        &paths.ffmpeg,
+        &job,
+        &MuxRequest {
+            video: Some(MuxInput::SingleFile(sample_ts)),
+            audio: None,
+            subtitles: Vec::new(),
+            output_path: out_mp4.clone(),
+            work_dir: work,
+            container: OutputContainer::Mp4,
+            audio_copy_ok: false,
+        },
+        Some(rx),
+    )
+    .await
+    .expect_err("pre-cancelled mux must error");
+    assert!(matches!(err, ToolError::Cancelled));
+    assert!(!out_mp4.exists());
+    assert!(!temp.path().join(".vela_mux_cancelled.mp4").exists());
 }

@@ -16,7 +16,7 @@ use crate::checkpoint::{
     init_or_load_segment_checkpoints, log_stream_summary, CheckpointHandle, StreamCheckpointMeta,
 };
 use crate::error::EngineError;
-use crate::rate_control::{check_stop, BandwidthLimiter, StopSignal};
+use crate::rate_control::{check_stop, wait_for_stop, BandwidthLimiter, StopSignal};
 use crate::regulator::HostRegulator;
 use crate::segment_worker::{KeyCache, SegmentOutcome};
 use crate::segmented::{DownloadProgress, StreamSpec};
@@ -181,22 +181,14 @@ pub(crate) async fn run_stream(
                 let target = tokio::time::Instant::from_std(*next_ready);
                 tokio::select! {
                     _ = sleep_until(target) => {}
-                    changed = stop_sub.changed() => {
-                        if changed.is_ok() {
-                            check_stop(&stop_sub)?;
-                        }
-                    }
+                    err = wait_for_stop(&mut stop_sub) => return Err(err),
                 }
             }
             continue;
         }
 
         tokio::select! {
-            changed = stop_sub.changed() => {
-                if changed.is_ok() {
-                    check_stop(&stop_sub)?;
-                }
-            }
+            err = wait_for_stop(&mut stop_sub) => return Err(err),
             Some(joined) = st.in_flight.join_next() => {
                 let (item, out_path, outcome) =
                     joined.map_err(|e| EngineError::StreamAborted(e.to_string()))?;

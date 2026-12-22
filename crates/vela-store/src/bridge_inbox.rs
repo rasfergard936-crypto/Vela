@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use rusqlite::{params, Row};
+use rusqlite::{params, Row, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use vela_core::bridge::BridgeAction;
 use vela_core::error::CoreError;
@@ -115,7 +115,7 @@ impl Store {
     pub fn consume_pending_bridge_items(&self) -> Result<Vec<BridgeInboxRecord>, StoreError> {
         let now = now_unix_ms();
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
 
         let mut records = {
             let mut stmt = tx.prepare(

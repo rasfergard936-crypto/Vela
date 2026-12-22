@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
 use vela_core::state::JobState;
 use vela_core::types::{EngineKind, FormatProfile};
 
@@ -21,16 +21,16 @@ impl Store {
                 std::fs::create_dir_all(parent)?;
             }
         }
-        let conn = Connection::open(path)?;
-        configure_and_migrate(&conn)?;
+        let mut conn = Connection::open(path)?;
+        configure_and_migrate(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
     }
 
     pub fn open_in_memory() -> Result<Self, StoreError> {
-        let conn = Connection::open_in_memory()?;
-        configure_and_migrate(&conn)?;
+        let mut conn = Connection::open_in_memory()?;
+        configure_and_migrate(&mut conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -111,12 +111,13 @@ impl Store {
 
         let est = total_bytes_override.unwrap_or(total_bytes_est);
         let dl = total_bytes_override.unwrap_or(downloaded_bytes);
+        let clear_output = matches!(state, JobState::Queued);
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let affected = tx.execute(
             "UPDATE jobs
              SET state = ?2,
-                 output_path = COALESCE(?3, output_path),
+                 output_path = CASE WHEN ?10 = 1 THEN NULL ELSE COALESCE(?3, output_path) END,
                  total_bytes_est = ?4,
                  downloaded_bytes = ?5,
                  progress_pct = ?6,
@@ -134,6 +135,7 @@ impl Store {
                 error_code,
                 error_message,
                 now,
+                i64::from(clear_output),
             ],
         )?;
         if affected == 0 {

@@ -244,3 +244,107 @@ fn desktop_tray_close_and_notification_policies_match_spec() {
 
     let _ = ErrorCode::NetworkFailed;
 }
+
+#[tokio::test]
+async fn try_register_active_job_prevents_duplicate_resume_race() {
+    use std::sync::Arc;
+    use tokio::sync::watch;
+    use vela_app::state::AppState;
+    use vela_engine::rate_control::StopSignal;
+    use vela_tools::paths::ToolPaths;
+    use vela_tools::win_job::ProcessJob;
+
+    let temp = TempDirGuard::new("dup_reg").expect("temp");
+    let store = Arc::new(Store::open_in_memory().expect("store"));
+    let tools = ToolPaths::from_bin_dir(temp.path().join("bin"));
+    let pjob = Arc::new(ProcessJob::new().expect("job"));
+    let state = AppState::new(
+        store,
+        tools,
+        pjob,
+        temp.path().to_path_buf(),
+        temp.path().to_path_buf(),
+        temp.path().join("logs"),
+    );
+
+    let (tx1, _rx1) = watch::channel(StopSignal::Running);
+    let (tx2, _rx2) = watch::channel(StopSignal::Running);
+    assert!(
+        state
+            .try_register_active_job("job-x".to_string(), tx1)
+            .await
+    );
+    assert!(
+        !state
+            .try_register_active_job("job-x".to_string(), tx2)
+            .await
+    );
+    assert_eq!(state.active_job_count(), 1);
+}
+
+#[test]
+fn delete_persisted_job_rejects_active_cleans_temp_and_keeps_final_media() {
+    use vela_app::commands::delete_persisted_job;
+
+    let temp = TempDirGuard::new("del_job").expect("temp");
+    let out_dir = temp.path().join("out");
+    std::fs::create_dir_all(&out_dir).expect("out");
+    let store = Store::open_in_memory().expect("store");
+    let mk_job = |id: &str| NewJobRecord {
+        id: id.to_string(),
+        source_url: "https://example.com/v.mp4".to_string(),
+        title: id.to_string(),
+        thumbnail_url: None,
+        output_dir: out_dir.to_string_lossy().into_owned(),
+        format_profile: FormatProfile::Mp4Universal,
+        quality_target: "best".to_string(),
+        engine_kind: EngineKind::NativeDirect,
+        duration_sec: None,
+    };
+
+    store.insert_job(&mk_job("j-act")).expect("ins");
+    store.insert_job(&mk_job("j-fail")).expect("ins");
+    store.insert_job(&mk_job("j-done")).expect("ins");
+
+    let final_mp4 = out_dir.join("j-done.mp4");
+    std::fs::write(&final_mp4, b"final-video").expect("write final");
+    let tmp_fail = out_dir.join(".vela_tmp_j-fail");
+    std::fs::create_dir_all(&tmp_fail).expect("tmp fail");
+    std::fs::write(tmp_fail.join("seg_0.ts"), b"partial").expect("partial");
+
+    store
+        .update_job_state(
+            "j-fail",
+            &JobState::Failed {
+                code: ErrorCode::NetworkFailed,
+                user_message: "boom".to_string(),
+            },
+            100,
+            10,
+            10.0,
+        )
+        .expect("fail");
+    store
+        .update_job_state(
+            "j-done",
+            &JobState::Completed {
+                output_path: final_mp4.clone(),
+                total_bytes: 11,
+            },
+            11,
+            11,
+            100.0,
+        )
+        .expect("complete");
+
+    let active = HashSet::from(["j-act".to_string()]);
+    assert!(delete_persisted_job(&store, &active, "j-act").is_err());
+
+    delete_persisted_job(&store, &active, "j-fail").expect("delete failed");
+    assert!(!tmp_fail.exists());
+    assert!(store.get_job("j-fail").is_err());
+
+    delete_persisted_job(&store, &active, "j-done").expect("delete completed");
+    assert!(store.get_job("j-done").is_err());
+    assert!(final_mp4.is_file(), "completed final media must be kept");
+}

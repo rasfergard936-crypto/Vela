@@ -79,3 +79,34 @@ fn rejects_forbidden_download_directories() {
             .is_ok()
     );
 }
+
+#[test]
+fn rejects_trailing_dots_and_spaces_in_directory_segments() {
+    use vela_core::path::SafeDownloadDir;
+
+    let windows_dir = Path::new(r"C:\Windows");
+    let forbidden = [windows_dir];
+
+    for bad in [
+        r"C:\Windows.\TempVela",
+        r"C:\Windows \TempVela",
+        r"C:\Users\Halil\Downloads.\Vela",
+        r"C:\Users\Halil\Downloads \Vela",
+    ] {
+        assert!(
+            matches!(
+                SafeDownloadDir::parse(Path::new(bad), &forbidden),
+                Err(CoreError::InvalidPath(_))
+            ),
+            "expected invalid path for {bad:?}"
+        );
+    }
+
+    let trimmed =
+        SafeDownloadDir::parse(Path::new(r"  C:\Users\Halil\Downloads\Vela  "), &forbidden)
+            .unwrap();
+    assert_eq!(
+        trimmed.as_path(),
+        Path::new(r"C:\Users\Halil\Downloads\Vela")
+    );
+}

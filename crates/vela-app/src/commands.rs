@@ -85,10 +85,12 @@ pub async fn start_download(
         .resolved_cache
         .lock()
         .await
-        .remove(&token)
+        .get(&token)
+        .cloned()
         .ok_or_else(|| "Çözümlenen bağlantı süresi doldu; lütfen tekrar çözümleyin.".to_string())?;
 
     let (job_id, _) = create_and_spawn_job(app, &state, entry).await?;
+    state.resolved_cache.lock().await.remove(&token);
     Ok(job_id)
 }
 
@@ -109,9 +111,6 @@ pub async fn resume_download(
 ) -> Result<(), String> {
     if !state.tools.status().all_ready() {
         return Err("Önce gerekli araçları (yt-dlp / FFmpeg) kurun.".to_string());
-    }
-    if state.active_controls.lock().await.contains_key(&job_id) {
-        return Ok(());
     }
     tracing::info!(job_id = %job_id, "resume requested");
     let settings = load_app_settings(&state.store, &state.default_output_dir);
@@ -142,6 +141,7 @@ pub async fn cancel_download(
             let _ = state.store.update_job_state(&job_id, &cancelled, 0, 0, 0.0);
             let work_dir = PathBuf::from(&job.output_dir).join(format!(".vela_tmp_{job_id}"));
             let _ = tokio::fs::remove_dir_all(&work_dir).await;
+            let _ = state.store.delete_checkpoint_for_job(&job_id);
             let _ = app.emit(
                 "vela://job-progress",
                 JobProgressEvent {
@@ -171,6 +171,28 @@ pub async fn cancel_download(
         }
     }
     Ok(())
+}
+
+#[tauri::command]
+pub async fn delete_job(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
+    let active_ids: HashSet<String> = state.active_controls.lock().await.keys().cloned().collect();
+    delete_persisted_job(&state.store, &active_ids, &job_id)
+}
+
+pub fn delete_persisted_job(
+    store: &vela_store::Store,
+    active_ids: &HashSet<String>,
+    job_id: &str,
+) -> Result<(), String> {
+    if active_ids.contains(job_id) {
+        return Err("Aktif indirme silinemez; önce duraklatın veya iptal edin.".to_string());
+    }
+    let job = store.get_job(job_id).map_err(|e| e.to_string())?;
+    let work_dir = PathBuf::from(&job.output_dir).join(format!(".vela_tmp_{job_id}"));
+    if work_dir.exists() {
+        let _ = std::fs::remove_dir_all(&work_dir);
+    }
+    store.delete_job(job_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

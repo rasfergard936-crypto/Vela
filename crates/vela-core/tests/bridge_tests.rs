@@ -329,3 +329,28 @@ fn detects_all_drm_variants_and_rejects_xxe_in_inline_manifests() {
         Err(CoreError::ManifestSecurityViolation(_))
     ));
 }
+
+#[test]
+fn sanitize_bridge_headers_drops_range_and_conditional_headers() {
+    let raw = vec![
+        ("Range".to_string(), "bytes=0-1023".to_string()),
+        ("If-Range".to_string(), "\"etag-1\"".to_string()),
+        ("If-None-Match".to_string(), "\"etag-1\"".to_string()),
+        (
+            "If-Modified-Since".to_string(),
+            "Wed, 21 Oct 2015 07:28:00 GMT".to_string(),
+        ),
+        (
+            "If-Unmodified-Since".to_string(),
+            "Wed, 21 Oct 2015 07:28:00 GMT".to_string(),
+        ),
+        ("If-Match".to_string(), "\"etag-1\"".to_string()),
+        ("Referer".to_string(), "https://player.test/".to_string()),
+    ];
+
+    let sanitized = sanitize_bridge_headers(&raw);
+    assert_eq!(
+        sanitized,
+        vec![("Referer".to_string(), "https://player.test/".to_string())]
+    );
+}

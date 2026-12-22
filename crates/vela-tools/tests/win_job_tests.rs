@@ -1,4 +1,4 @@
-use std::os::windows::io::AsRawHandle;
+use std::os::windows::io::AsHandle;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -15,7 +15,7 @@ fn dropping_process_job_terminates_assigned_child_process() {
         .spawn()
         .expect("spawn sleeping child");
 
-    job.assign_raw_handle(child.as_raw_handle())
+    job.assign_handle(child.as_handle())
         .expect("assign child to job");
 
     // Child must still be running right after assignment

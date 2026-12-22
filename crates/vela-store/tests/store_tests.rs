@@ -28,11 +28,11 @@ fn file_backed_store_enables_wal_foreign_keys_and_idempotent_v1_schema() {
             "wal"
         );
         assert!(store.foreign_keys_enabled().expect("fk"));
-        assert_eq!(store.schema_version().expect("version"), 3);
+        assert_eq!(store.schema_version().expect("version"), 4);
     }
     {
         let reopened = Store::open(&db).expect("reopen store");
-        assert_eq!(reopened.schema_version().expect("version"), 3);
+        assert_eq!(reopened.schema_version().expect("version"), 4);
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -332,6 +332,16 @@ fn migrates_v2_job_streams_to_explicit_base_url_and_request_origin() {
                 bytes_done INTEGER NOT NULL DEFAULT 0,
                 temp_dir TEXT NOT NULL
             );
+            CREATE TABLE jobs (
+                id TEXT PRIMARY KEY,
+                created_at INTEGER NOT NULL
+            );
+            CREATE TABLE segments (
+                stream_id TEXT NOT NULL,
+                seq_index INTEGER NOT NULL,
+                state TEXT NOT NULL,
+                PRIMARY KEY (stream_id, seq_index)
+            );
             INSERT INTO job_streams (id, job_id, kind, stream_url, headers_json, total_segments, done_segments, bytes_done, temp_dir)
             VALUES ('legacy-job:video', 'legacy-job', 'video', 'https://origin.example/v.m3u8', '{}', 2, 1, 100, 'C:/Temp');
             PRAGMA user_version = 2;",
@@ -340,7 +350,7 @@ fn migrates_v2_job_streams_to_explicit_base_url_and_request_origin() {
     }
 
     let store = Store::open(&db).expect("open migrated store");
-    assert_eq!(store.schema_version().expect("version"), 3);
+    assert_eq!(store.schema_version().expect("version"), 4);
     let streams = store
         .list_streams_for_job("legacy-job")
         .expect("legacy streams");

@@ -250,6 +250,8 @@ async fn pipeline_executes_ytdlp_fallback_and_verifies_output() {
             stop_rx,
             initial_progress_pct: 0.0,
             resume_plan: None,
+            shared_regulator: None,
+            shared_bandwidth_limiter: None,
         },
         ev_tx,
     )
@@ -263,4 +265,121 @@ async fn pipeline_executes_ytdlp_fallback_and_verifies_output() {
         done.state
     );
     assert_ne!(ErrorCode::InsufficientDiskSpace.as_str(), "");
+}
+
+#[tokio::test]
+async fn shared_bandwidth_limiter_throttles_two_concurrent_jobs_together() {
+    let two_mib = vec![0x55u8; 1024 * 1024];
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let (sd_tx, mut sd_rx) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = &mut sd_rx => break,
+                accepted = listener.accept() => {
+                    let Ok((mut sock, _)) = accepted else { continue };
+                    let b = two_mib.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 1024];
+                        let _ = sock.read(&mut buf).await;
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            b.len()
+                        );
+                        let _ = sock.write_all(hdr.as_bytes()).await;
+                        let _ = sock.write_all(&b).await;
+                    });
+                }
+            }
+        }
+    });
+
+    let temp = TempDirGuard::new("shared_bw").expect("temp");
+    let out_dir = temp.path().join("out");
+    std::fs::create_dir_all(&out_dir).expect("out");
+    let store = Arc::new(Store::open(&temp.path().join("bw.db")).expect("db"));
+    let pjob = Arc::new(ProcessJob::new().expect("job"));
+    let tools = ToolPaths::from_bin_dir(temp.path().join("no_tools"));
+    let shared_bw = Arc::new(BandwidthLimiter::new(Some(1_048_576)));
+    let shared_reg = Arc::new(HostRegulator::new(RegulatorConfig::default()));
+
+    let run_one = |id: &str| {
+        let store = Arc::clone(&store);
+        let pjob = Arc::clone(&pjob);
+        let tools = tools.clone();
+        let out_dir = out_dir.clone();
+        let shared_bw = Arc::clone(&shared_bw);
+        let shared_reg = Arc::clone(&shared_reg);
+        let url =
+            SafeHttpUrl::parse(&format!("http://127.0.0.1:{}/{id}.mp4", addr.port())).unwrap();
+        let jid = id.to_string();
+        async move {
+            store
+                .insert_job(&NewJobRecord {
+                    id: jid.clone(),
+                    source_url: url.as_str().to_string(),
+                    title: jid.clone(),
+                    thumbnail_url: None,
+                    output_dir: out_dir.to_string_lossy().into_owned(),
+                    format_profile: FormatProfile::Mp4Universal,
+                    quality_target: "best".to_string(),
+                    engine_kind: EngineKind::NativeDirect,
+                    duration_sec: None,
+                })
+                .expect("insert");
+            let (ev_tx, _ev_rx) = mpsc::channel::<JobProgressEvent>(64);
+            let (_stop_tx, stop_rx) = watch::channel(StopSignal::Running);
+            execute_job_pipeline(
+                PipelineContext {
+                    job_id: jid.clone(),
+                    media: ResolvedMedia {
+                        title: jid.clone(),
+                        sanitized_title: SanitizedFilename::from_raw(&jid),
+                        duration_secs: None,
+                        thumbnail_url: None,
+                        summary: String::new(),
+                        engine_kind: EngineKind::NativeDirect,
+                        container: OutputContainer::Mp4,
+                        format_profile: FormatProfile::Mp4Universal,
+                        audio_copy_ok: false,
+                        plan: SelectedStreamPlan::DirectSeparate {
+                            video_url: url,
+                            audio_url: None,
+                            video_headers: vec![],
+                            audio_headers: vec![],
+                            expected_video_bytes: Some(1024 * 1024),
+                            expected_audio_bytes: None,
+                        },
+                    },
+                    output_dir: out_dir,
+                    store,
+                    tools,
+                    process_job: pjob,
+                    http_config: HttpClientConfig::default(),
+                    transfer_options: TransferOptions {
+                        speed_profile: SpeedProfile::Smart,
+                        max_bandwidth_mbps: Some(1),
+                    },
+                    stop_rx,
+                    initial_progress_pct: 0.0,
+                    resume_plan: None,
+                    shared_regulator: Some(shared_reg),
+                    shared_bandwidth_limiter: Some(shared_bw),
+                },
+                ev_tx,
+            )
+            .await;
+        }
+    };
+
+    let t0 = Instant::now();
+    tokio::join!(run_one("sbw1"), run_one("sbw2"));
+    let _ = sd_tx.send(());
+    let secs = t0.elapsed().as_secs_f64();
+    let agg_mib_s = 2.0 / secs;
+    assert!(
+        agg_mib_s <= 1.35,
+        "shared 1 MiB/s cap exceeded: {agg_mib_s:.2} MiB/s ({secs:.2}s)"
+    );
 }

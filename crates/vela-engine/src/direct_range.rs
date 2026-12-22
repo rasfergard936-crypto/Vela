@@ -11,8 +11,10 @@ use vela_core::StreamKind;
 use crate::checkpoint::{
     init_or_load_range_checkpoints, log_stream_summary, CheckpointHandle, StreamCheckpointMeta,
 };
+pub use crate::direct_io::{build_remaining_chunks, ChunkPlan};
 use crate::direct_io::{
-    cancellable_sleep, download_single_unranged, rename_with_av_retry, stream_response_to_path,
+    cancellable_sleep, download_single_unranged, load_existing_range_plan, rename_with_av_retry,
+    stream_response_to_path,
 };
 use crate::direct_range_pool::run_range_chunks;
 use crate::error::EngineError;
@@ -21,8 +23,6 @@ use crate::rate_control::{check_stop, BandwidthLimiter, StopSignal};
 use crate::regulator::HostRegulator;
 
 const MAX_CHUNK_RETRIES: u32 = 12;
-
-type ChunkPlan = Vec<(u64, u64, u64)>;
 
 #[derive(Debug, Clone, Copy)]
 pub struct DirectRangeConfig {
@@ -221,6 +221,31 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
                 .and_then(|v| v.to_str().ok())
             {
                 if let Some((0, end, total_opt)) = parse_content_range(cr_raw) {
+                    if total_opt.is_none() && expected_bytes.is_none() {
+                        drop(resp);
+                        drop(slot);
+                        let bytes = download_single_unranged(
+                            ctx,
+                            kind,
+                            url,
+                            scoped_headers,
+                            output_path,
+                            expected_bytes,
+                        )
+                        .await?;
+                        log_stream_summary(
+                            kind,
+                            "direct_single",
+                            bytes,
+                            started.elapsed(),
+                            rl_hits,
+                        );
+                        return Ok(DirectStreamOutcome {
+                            bytes,
+                            range_chunks: 0,
+                            rate_limit_hits: rl_hits,
+                        });
+                    }
                     let chunk0_len = end + 1;
                     let total_size = total_opt.or(expected_bytes).unwrap_or(chunk0_len);
                     let chunk0_path = chunk_dir.join("chunk_000000.bin");
@@ -350,44 +375,4 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
     Err(EngineError::RateLimitExhausted {
         url: url.to_string(),
     })
-}
-
-fn load_existing_range_plan(ckpt: &CheckpointHandle) -> Result<Option<ChunkPlan>, EngineError> {
-    let rows = ckpt.store.list_all_segments(&ckpt.stream_id)?;
-    if rows.is_empty() {
-        return Ok(None);
-    }
-    let mut chunks = Vec::with_capacity(rows.len());
-    for row in rows {
-        let Some(ref br) = row.byte_range else {
-            return Ok(None);
-        };
-        let Some((off_s, len_s)) = br.split_once('-') else {
-            return Ok(None);
-        };
-        let (Ok(off), Ok(len)) = (off_s.parse::<u64>(), len_s.parse::<u64>()) else {
-            return Ok(None);
-        };
-        chunks.push((row.seq_index, off, len));
-    }
-    Ok(Some(chunks))
-}
-
-pub fn build_remaining_chunks(chunk0_len: u64, total_size: u64, chunk_size: u64) -> ChunkPlan {
-    let mut chunks = vec![(0u64, 0u64, chunk0_len)];
-    if chunk0_len >= total_size {
-        return chunks;
-    }
-    let remaining = total_size - chunk0_len;
-    let step = chunk_size.max(1);
-    let count = remaining.div_ceil(step);
-    let base = remaining / count;
-    let extra = remaining % count;
-    let mut offset = chunk0_len;
-    for idx in 0..count {
-        let len = base + u64::from(idx < extra);
-        chunks.push((idx + 1, offset, len));
-        offset = offset.saturating_add(len);
-    }
-    chunks
 }

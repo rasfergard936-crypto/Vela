@@ -17,10 +17,12 @@ use std::sync::Arc;
 use desktop::{
     apply_window_theme, decide_window_close_action, reveal_main_window, setup_tray, CloseAction,
 };
-use settings::load_app_settings;
+use settings::{load_app_settings, transfer_options_from_settings};
 use state::AppState;
 use tauri::{Manager, WindowEvent};
+use vela_engine::rate_control::{BandwidthLimiter, RegulatorConfig};
 use vela_engine::recovery::recover_interrupted_jobs;
+use vela_engine::regulator::HostRegulator;
 use vela_store::Store;
 use vela_tools::paths::ToolPaths;
 use vela_tools::win_job::ProcessJob;
@@ -116,6 +118,7 @@ pub fn run() {
             commands::pause_download,
             commands::resume_download,
             commands::cancel_download,
+            commands::delete_job,
             commands::rename_job_title,
             commands::show_in_folder,
             commands::list_recent_jobs,
@@ -165,14 +168,22 @@ fn build_app_state(vela_data_dir: &Path, log_dir: &Path) -> Result<AppState, Str
     let process_job = Arc::new(ProcessJob::new().map_err(|e| e.to_string())?);
     let default_output_dir = default_downloads_dir();
     let _ = std::fs::create_dir_all(&default_output_dir);
+    let initial_settings = load_app_settings(&store, &default_output_dir);
+    let transfer_opts = transfer_options_from_settings(&initial_settings);
+    let regulator = Arc::new(HostRegulator::new(RegulatorConfig::for_profile(
+        initial_settings.speed_profile,
+    )));
+    let bandwidth_limiter = Arc::new(BandwidthLimiter::new(transfer_opts.max_bandwidth_bps()));
 
-    Ok(AppState::new(
+    Ok(AppState::with_runtime(
         store,
         tools,
         process_job,
         vela_data_dir.to_path_buf(),
         default_output_dir,
         log_dir.to_path_buf(),
+        regulator,
+        bandwidth_limiter,
     ))
 }
 

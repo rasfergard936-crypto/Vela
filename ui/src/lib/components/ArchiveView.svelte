@@ -13,6 +13,7 @@
     onPause: (jobId: string) => void;
     onResume: (jobId: string) => void;
     onCancel: (jobId: string) => void;
+    onDelete: (jobId: string) => void;
     onShowFolder: (path: string | null) => void;
     onRename: (jobId: string, newTitle: string) => Promise<void>;
   }
@@ -28,6 +29,7 @@
     onPause,
     onResume,
     onCancel,
+    onDelete,
     onShowFolder,
     onRename
   }: Props = $props();
@@ -86,6 +88,7 @@
         {onPause}
         {onResume}
         {onCancel}
+        {onDelete}
         {onShowFolder}
         {onRename}
       />

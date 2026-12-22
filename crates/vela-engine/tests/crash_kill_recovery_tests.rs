@@ -225,6 +225,8 @@ async fn crash_recovery_child_worker() {
             stop_rx,
             initial_progress_pct: 0.0,
             resume_plan: None,
+            shared_regulator: None,
+            shared_bandwidth_limiter: None,
         },
         ev_tx,
     )

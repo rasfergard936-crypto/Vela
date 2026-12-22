@@ -1,14 +1,14 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use reqwest::Client;
 use tokio::sync::watch;
 use vela_core::manifest::{parse_hls_manifest, ValidatedManifest};
-use vela_core::url::{Origin, SafeHttpUrl, ScopedHeaders};
+use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 use vela_core::StreamKind;
 use vela_store::Store;
 
-use crate::checkpoint::CheckpointHandle;
+use crate::download_dispatch::build_hls_spec;
 use crate::error::EngineError;
 use crate::http_client::{
     build_http_client, fetch_manifest_bytes_with_retry, FetchedManifest, HttpClientConfig,
@@ -52,15 +52,38 @@ impl HlsEngine {
         regulator_config: RegulatorConfig,
         bandwidth_limiter: Option<Arc<BandwidthLimiter>>,
     ) -> Result<Self, EngineError> {
-        let client = build_http_client(&http_config)?;
         let max_retry_after_secs = regulator_config.max_retry_after.as_secs().max(1);
+        let regulator = Arc::new(HostRegulator::new(regulator_config));
+        Self::with_runtime_and_retry(
+            http_config,
+            regulator,
+            bandwidth_limiter,
+            max_retry_after_secs,
+        )
+    }
+
+    pub fn with_runtime(
+        http_config: HttpClientConfig,
+        regulator: Arc<HostRegulator>,
+        bandwidth_limiter: Option<Arc<BandwidthLimiter>>,
+    ) -> Result<Self, EngineError> {
+        Self::with_runtime_and_retry(http_config, regulator, bandwidth_limiter, 30)
+    }
+
+    fn with_runtime_and_retry(
+        http_config: HttpClientConfig,
+        regulator: Arc<HostRegulator>,
+        bandwidth_limiter: Option<Arc<BandwidthLimiter>>,
+        max_retry_after_secs: u64,
+    ) -> Result<Self, EngineError> {
+        let client = build_http_client(&http_config)?;
         Ok(Self {
             client,
-            regulator: Arc::new(HostRegulator::new(regulator_config)),
+            regulator,
             bandwidth_limiter,
             key_cache: KeyCache::default(),
             scoped_headers: http_config.scoped_headers,
-            max_retry_after_secs,
+            max_retry_after_secs: max_retry_after_secs.max(1),
         })
     }
 
@@ -362,39 +385,5 @@ impl HlsEngine {
     ) -> Result<FetchedManifest, EngineError> {
         fetch_manifest_bytes_with_retry(&self.client, url, scoped, self.max_retry_after_secs, None)
             .await
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_hls_spec(
-    kind: StreamKind,
-    manifest: vela_core::manifest::MediaPlaylist,
-    output_dir: PathBuf,
-    base_url: &SafeHttpUrl,
-    request_origin: &Origin,
-    raw_headers: Vec<(String, String)>,
-    scoped_headers: Option<ScopedHeaders>,
-    store: &Option<Arc<Store>>,
-    job_id: &Option<String>,
-) -> StreamSpec {
-    let checkpoint = store
-        .as_ref()
-        .zip(job_id.as_ref())
-        .map(|(st, jid)| CheckpointHandle {
-            store: Arc::clone(st),
-            job_id: jid.clone(),
-            stream_id: format!("{jid}:{}", kind.as_str()),
-        });
-    StreamSpec {
-        kind,
-        manifest,
-        output_dir,
-        base_url: base_url.clone(),
-        request_origin: request_origin.clone(),
-        raw_headers,
-        scoped_headers,
-        checkpoint,
-        pre_completed_segments: 0,
-        pre_completed_bytes: 0,
     }
 }

@@ -3,7 +3,7 @@ mod imp {
     use std::ffi::c_void;
     use std::mem::{size_of, zeroed};
     use std::os::windows::ffi::OsStrExt;
-    use std::os::windows::io::RawHandle;
+    use std::os::windows::io::{AsRawHandle, BorrowedHandle};
     use std::path::Path;
 
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
@@ -76,9 +76,12 @@ mod imp {
             Ok(Self { handle })
         }
 
-        pub fn assign_raw_handle(&self, process_handle: RawHandle) -> Result<(), ToolError> {
-            let proc_handle = process_handle as HANDLE;
-            // SAFETY: `self.handle` is a valid Job Object and `proc_handle` is a caller-owned live process handle.
+        pub fn assign_handle(&self, process_handle: BorrowedHandle<'_>) -> Result<(), ToolError> {
+            self.assign_raw_handle_inner(process_handle.as_raw_handle() as HANDLE)
+        }
+
+        fn assign_raw_handle_inner(&self, proc_handle: HANDLE) -> Result<(), ToolError> {
+            // SAFETY: `self.handle` is a valid Job Object and callers pass a live process handle.
             let ok = unsafe { AssignProcessToJobObject(self.handle, proc_handle) };
             if ok == 0 {
                 // SAFETY: `GetLastError` reads the last Win32 error on this thread.
@@ -100,7 +103,7 @@ mod imp {
                     "OpenProcess({pid}) failed with error {code}"
                 )));
             }
-            let res = self.assign_raw_handle(proc_handle as RawHandle);
+            let res = self.assign_raw_handle_inner(proc_handle);
             // SAFETY: `proc_handle` was opened above and is closed immediately after assignment.
             unsafe {
                 CloseHandle(proc_handle);

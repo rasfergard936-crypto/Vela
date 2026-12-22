@@ -27,3 +27,4 @@ pub mod segmented;
 pub(crate) mod stream_helpers;
 pub(crate) mod stream_progress;
 pub(crate) mod stream_runner;
+pub(crate) mod url_refresh;

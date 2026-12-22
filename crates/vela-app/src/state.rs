@@ -4,10 +4,11 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::{watch, Mutex};
+use tokio::sync::{watch, Mutex, Semaphore};
 use vela_core::media_select::ResolvedMedia;
 use vela_core::types::{EngineKind, FormatProfile, SpeedProfile};
-use vela_engine::rate_control::StopSignal;
+use vela_engine::rate_control::{BandwidthLimiter, RegulatorConfig, StopSignal};
+use vela_engine::regulator::HostRegulator;
 use vela_store::models::JobRecord;
 use vela_store::{JobStreamSummary, Store};
 use vela_tools::paths::{ToolPaths, ToolStatus};
@@ -152,6 +153,8 @@ pub struct ResolvedEntry {
     pub media: ResolvedMedia,
 }
 
+pub const MAX_CONCURRENT_JOBS: usize = 3;
+
 pub struct AppState {
     pub store: Arc<Store>,
     pub tools: ToolPaths,
@@ -159,6 +162,9 @@ pub struct AppState {
     pub vela_data_dir: PathBuf,
     pub default_output_dir: PathBuf,
     pub log_dir: PathBuf,
+    pub regulator: Arc<HostRegulator>,
+    pub bandwidth_limiter: Arc<BandwidthLimiter>,
+    pub job_slots: Arc<Semaphore>,
     pub resolved_cache: Arc<Mutex<HashMap<String, ResolvedEntry>>>,
     pub active_controls: Arc<Mutex<HashMap<String, watch::Sender<StopSignal>>>>,
     active_job_count: Arc<AtomicUsize>,
@@ -174,6 +180,29 @@ impl AppState {
         default_output_dir: PathBuf,
         log_dir: PathBuf,
     ) -> Self {
+        Self::with_runtime(
+            store,
+            tools,
+            process_job,
+            vela_data_dir,
+            default_output_dir,
+            log_dir,
+            Arc::new(HostRegulator::new(RegulatorConfig::default())),
+            Arc::new(BandwidthLimiter::new(None)),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_runtime(
+        store: Arc<Store>,
+        tools: ToolPaths,
+        process_job: Arc<ProcessJob>,
+        vela_data_dir: PathBuf,
+        default_output_dir: PathBuf,
+        log_dir: PathBuf,
+        regulator: Arc<HostRegulator>,
+        bandwidth_limiter: Arc<BandwidthLimiter>,
+    ) -> Self {
         Self {
             store,
             tools,
@@ -181,6 +210,9 @@ impl AppState {
             vela_data_dir,
             default_output_dir,
             log_dir,
+            regulator,
+            bandwidth_limiter,
+            job_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_JOBS)),
             resolved_cache: Arc::new(Mutex::new(HashMap::new())),
             active_controls: Arc::new(Mutex::new(HashMap::new())),
             active_job_count: Arc::new(AtomicUsize::new(0)),
@@ -200,10 +232,18 @@ impl AppState {
         self.quitting.store(true, Ordering::SeqCst);
     }
 
-    pub async fn register_active_job(&self, job_id: String, tx: watch::Sender<StopSignal>) {
+    pub async fn try_register_active_job(
+        &self,
+        job_id: String,
+        tx: watch::Sender<StopSignal>,
+    ) -> bool {
         let mut guard = self.active_controls.lock().await;
+        if guard.contains_key(&job_id) {
+            return false;
+        }
         guard.insert(job_id, tx);
         self.active_job_count.store(guard.len(), Ordering::SeqCst);
+        true
     }
 
     pub fn active_controls_handle(&self) -> Arc<Mutex<HashMap<String, watch::Sender<StopSignal>>>> {

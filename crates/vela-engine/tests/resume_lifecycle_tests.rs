@@ -114,6 +114,8 @@ async fn run_fallback_with_initial_signal(signal: StopSignal) -> (JobState, Vec<
             stop_rx,
             initial_progress_pct: 0.0,
             resume_plan: None,
+            shared_regulator: None,
+            shared_bandwidth_limiter: None,
         },
         ev_tx,
     )

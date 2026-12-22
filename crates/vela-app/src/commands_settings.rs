@@ -4,6 +4,7 @@ use tauri::{AppHandle, Emitter, State};
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::watch;
 use vela_engine::output_path::validate_safe_output_dir;
+use vela_engine::rate_control::RegulatorConfig;
 use vela_tools::installer::{ensure_tools_installed as run_installer, ToolInstallProgress};
 use vela_tools::paths::open_in_explorer;
 use vela_tools::ytdlp_update::{
@@ -11,7 +12,9 @@ use vela_tools::ytdlp_update::{
 };
 
 use crate::desktop::apply_window_theme;
-use crate::settings::{load_app_settings, save_app_settings, AppSettingsDto};
+use crate::settings::{
+    load_app_settings, save_app_settings, transfer_options_from_settings, AppSettingsDto,
+};
 use crate::state::{AppState, ToolInstallProgressDto, ToolStatusDto, TransferSettingsDto};
 
 #[tauri::command]
@@ -88,6 +91,12 @@ pub async fn update_app_settings(
     settings: AppSettingsDto,
 ) -> Result<AppSettingsDto, String> {
     let saved = save_app_settings(&state.store, &settings, &state.default_output_dir)?;
+    state
+        .regulator
+        .update_config(RegulatorConfig::for_profile(saved.speed_profile));
+    state
+        .bandwidth_limiter
+        .set_limit(transfer_options_from_settings(&saved).max_bandwidth_bps());
     apply_window_theme(&app, saved.theme);
     Ok(saved)
 }
@@ -112,6 +121,12 @@ pub async fn update_transfer_settings(
     current.speed_profile = settings.speed_profile;
     current.max_bandwidth_mbps = settings.max_bandwidth_mbps.filter(|&v| v > 0);
     let saved = save_app_settings(&state.store, &current, &state.default_output_dir)?;
+    state
+        .regulator
+        .update_config(RegulatorConfig::for_profile(saved.speed_profile));
+    state
+        .bandwidth_limiter
+        .set_limit(transfer_options_from_settings(&saved).max_bandwidth_bps());
     Ok(TransferSettingsDto {
         speed_profile: saved.speed_profile,
         max_bandwidth_mbps: saved.max_bandwidth_mbps,

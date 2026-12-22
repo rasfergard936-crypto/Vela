@@ -1,0 +1,152 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+function loadBackground() {
+  const listeners = {};
+  const sessionWrites = [];
+  const sandbox = {
+    console,
+    URL,
+    Map,
+    Set,
+    Array,
+    Object,
+    Promise,
+    Date,
+    Number,
+    Boolean,
+    String,
+    RegExp,
+    JSON,
+    Math,
+    TextEncoder,
+    importScripts: (...files) => {
+      for (const f of files) {
+        const code = fs.readFileSync(path.join(__dirname, '..', f), 'utf8');
+        vm.runInContext(code, ctx, { filename: f });
+      }
+    },
+    chrome: {
+      runtime: {
+        id: 'a'.repeat(32),
+        onMessage: { addListener: (fn) => { listeners.onMessage = fn; } },
+        sendNativeMessage: () => {},
+        sendMessage: () => Promise.resolve()
+      },
+      action: {
+        setBadgeText: () => Promise.resolve(),
+        setBadgeBackgroundColor: () => Promise.resolve()
+      },
+      tabs: {
+        query: async () => [],
+        onUpdated: { addListener: (fn) => { listeners.onUpdated = fn; } },
+        onRemoved: { addListener: (fn) => { listeners.onRemoved = fn; } }
+      },
+      storage: {
+        session: {
+          get: async () => ({}),
+          set: async (obj) => { sessionWrites.push(JSON.parse(JSON.stringify(obj))); },
+          remove: async () => {}
+        }
+      },
+      webRequest: {
+        onBeforeRequest: { addListener: () => {} },
+        onBeforeSendHeaders: { addListener: (fn) => { listeners.onBeforeSendHeaders = fn; } },
+        onHeadersReceived: { addListener: () => {} }
+      },
+      scripting: { executeScript: async () => {} }
+    }
+  };
+  const ctx = vm.createContext(sandbox);
+  const bgCode = fs.readFileSync(path.join(__dirname, '..', 'background.js'), 'utf8');
+  vm.runInContext(bgCode, ctx, { filename: 'background.js' });
+  return { ctx, listeners, sessionWrites };
+}
+
+test('ordinary XHR never captures Cookie/Authorization/X-* or persists to storage.session', async () => {
+  const { ctx, listeners, sessionWrites } = loadBackground();
+  listeners.onBeforeSendHeaders({
+    tabId: 42,
+    frameId: 0,
+    type: 'xmlhttprequest',
+    url: 'https://api.github.com/user/repos',
+    initiator: 'https://github.com',
+    requestHeaders: [
+      { name: 'Cookie', value: 'user_session=SUPER_SECRET_COOKIE' },
+      { name: 'Authorization', value: 'Bearer ghp_SUPER_SECRET_TOKEN' },
+      { name: 'X-Custom-Auth', value: 'secret-api-key' },
+      { name: 'Referer', value: 'https://github.com/' }
+    ]
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(sessionWrites.length, 0);
+  const rawStored = vm.runInContext('JSON.stringify(Array.from(ensureTab(42).recentHeaders.entries()))', ctx);
+  assert.ok(!rawStored.includes('SUPER_SECRET_COOKIE'));
+  assert.ok(!rawStored.includes('ghp_SUPER_SECRET_TOKEN'));
+  assert.ok(!rawStored.includes('secret-api-key'));
+  assert.ok(rawStored.includes('Referer'));
+});
+
+test('media request captures full headers, but velaSerializeTab omits recentHeaders', async () => {
+  const { ctx, listeners, sessionWrites } = loadBackground();
+  listeners.onBeforeSendHeaders({
+    tabId: 7,
+    frameId: 0,
+    type: 'xmlhttprequest',
+    url: 'https://cdn.example.com/hls/master.m3u8',
+    initiator: 'https://watch.example.com',
+    requestHeaders: [
+      { name: 'Cookie', value: 'media_sid=abc' },
+      { name: 'Authorization', value: 'Bearer media_tok' },
+      { name: 'Referer', value: 'https://watch.example.com/' }
+    ]
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.ok(sessionWrites.length >= 1);
+  const serialized = sessionWrites[sessionWrites.length - 1].tab_7;
+  assert.equal('recentHeaders' in serialized, false);
+  const storedItem = serialized.items[0][1];
+  const headerNames = storedItem.headers.map((h) => h[0]);
+  assert.deepEqual(headerNames.sort(), ['Authorization', 'Cookie', 'Referer']);
+
+  const deserialized = vm.runInContext('velaDeserializeTab({ pageUrl: "", items: [], recentHeaders: [["x", [["Cookie","bad"]]]] })', ctx);
+  assert.equal(deserialized.recentHeaders.size, 0);
+});
+
+test('sensitive tab pageUrl prevents capturing even non-secret headers', async () => {
+  const { ctx, listeners, sessionWrites } = loadBackground();
+  vm.runInContext('ensureTab(9).pageUrl = "https://mail.google.com/mail/u/0/"', ctx);
+  listeners.onBeforeSendHeaders({
+    tabId: 9,
+    frameId: 0,
+    type: 'xmlhttprequest',
+    url: 'https://cdn.example.com/video.mp4',
+    requestHeaders: [
+      { name: 'Cookie', value: 'gmail_cookie=secret' }
+    ]
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(sessionWrites.length, 0);
+  const itemCount = vm.runInContext('ensureTab(9).items.size', ctx);
+  assert.equal(itemCount, 0);
+});
+
+test('buildBoundedCandidates measures UTF-8 byte length rather than UTF-16 code units', () => {
+  const { ctx } = loadBackground();
+  const res = vm.runInContext(`
+    const items = new Map();
+    const emojiTitle = '😀'.repeat(210000);
+    items.set('https://cdn.example.com/v.mp4', { url: 'https://cdn.example.com/v.mp4', title: emojiTitle });
+    buildBoundedCandidates(items).length;
+  `, ctx);
+  // 210,000 emojis = 420,000 UTF-16 chars (< 800 KiB), but 840,000 UTF-8 bytes (> 800 KiB cap)
+  assert.equal(res, 0);
+});

@@ -115,6 +115,13 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
             is_transport: false,
         };
     }
+    if req.byte_range.is_some() && status != reqwest::StatusCode::PARTIAL_CONTENT {
+        return SegmentOutcome::FatalError(EngineError::StreamAborted(format!(
+            "expected HTTP 206 Partial Content for byte-range segment, got {} ({})",
+            status.as_u16(),
+            req.url
+        )));
+    }
     if !status.is_success() {
         return SegmentOutcome::FatalError(EngineError::HttpStatus {
             status: status.as_u16(),
@@ -123,7 +130,7 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
     }
 
     let http2 = resp.version() == reqwest::Version::HTTP_2;
-    let expected_len = resp.content_length();
+    let expected_len = req.byte_range.map(|br| br.length).or(resp.content_length());
     let mut body = Vec::with_capacity(expected_len.map_or(0, |n| n.min(4 * 1024 * 1024) as usize));
 
     loop {
@@ -132,6 +139,15 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
         }
         match resp.chunk().await {
             Ok(Some(chunk)) => {
+                if let Some(br) = req.byte_range {
+                    if (body.len() as u64).saturating_add(chunk.len() as u64) > br.length {
+                        return SegmentOutcome::FatalError(EngineError::ContentLengthMismatch {
+                            url: req.url.to_string(),
+                            expected: br.length,
+                            actual: (body.len() as u64).saturating_add(chunk.len() as u64),
+                        });
+                    }
+                }
                 if let Some(limiter) = req.bandwidth_limiter {
                     if let Err(err) = limiter.consume(chunk.len() as u64, req.stop_rx).await {
                         return SegmentOutcome::FatalError(err);

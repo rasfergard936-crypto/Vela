@@ -87,6 +87,10 @@ export function cancelDownload(jobId: string): Promise<void> {
   return invoke<void>('cancel_download', { jobId });
 }
 
+export function deleteJob(jobId: string): Promise<void> {
+  return invoke<void>('delete_job', { jobId });
+}
+
 export function renameJobTitle(jobId: string, newTitle: string): Promise<JobSummaryDto> {
   return invoke<JobSummaryDto>('rename_job_title', { jobId, newTitle });
 }

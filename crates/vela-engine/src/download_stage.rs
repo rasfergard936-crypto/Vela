@@ -18,6 +18,7 @@ use crate::error::EngineError;
 use crate::hls_downloader::{DownloadProgress, HlsEngine};
 use crate::pipeline_types::{FetchedMedia, JobProgressEvent, PipelineContext};
 use crate::rate_control::{BandwidthLimiter, RegulatorConfig};
+use crate::regulator::HostRegulator;
 
 pub(crate) enum DownloadStageOutcome {
     Completed(FetchedMedia, DownloadProgress),
@@ -130,12 +131,23 @@ async fn dispatch_plan(
     progress_tx: &watch::Sender<DownloadProgress>,
 ) -> Result<FetchedMedia, EngineError> {
     let reg_cfg = RegulatorConfig::for_profile(ctx.transfer_options.speed_profile);
-    let bw = Arc::new(BandwidthLimiter::new(
-        ctx.transfer_options.max_bandwidth_bps(),
-    ));
+    let regulator = ctx
+        .shared_regulator
+        .clone()
+        .unwrap_or_else(|| Arc::new(HostRegulator::new(reg_cfg.clone())));
+    let bw = ctx.shared_bandwidth_limiter.clone().unwrap_or_else(|| {
+        Arc::new(BandwidthLimiter::new(
+            ctx.transfer_options.max_bandwidth_bps(),
+        ))
+    });
+    let runtime = TransferRuntime {
+        reg_cfg,
+        regulator: Arc::clone(&regulator),
+        bw: Arc::clone(&bw),
+    };
 
     if let Some(resume) = &ctx.resume_plan {
-        return dispatch_resumed_plan(ctx, work_dir, progress_tx, reg_cfg, bw, resume).await;
+        return dispatch_resumed_plan(ctx, work_dir, progress_tx, runtime, resume).await;
     }
 
     match &ctx.media.plan {
@@ -144,7 +156,7 @@ async fn dispatch_plan(
             if !headers.is_empty() {
                 cfg.scoped_headers = Some(scoped_headers_from_pairs(url, headers));
             }
-            let engine = HlsEngine::with_bandwidth(cfg, reg_cfg, Some(bw))?;
+            let engine = HlsEngine::with_runtime(cfg, regulator, Some(bw))?;
             let prefer_mkv = ctx.media.format_profile == FormatProfile::MkvOriginal;
             let r = engine
                 .resolve_and_download_master_controlled(
@@ -181,7 +193,7 @@ async fn dispatch_plan(
                 .as_ref()
                 .filter(|_| !audio_headers.is_empty())
                 .map(|u| scoped_headers_from_pairs(u, audio_headers));
-            let engine = HlsEngine::with_bandwidth(ctx.http_config.clone(), reg_cfg, Some(bw))?;
+            let engine = HlsEngine::with_runtime(ctx.http_config.clone(), regulator, Some(bw))?;
             let r = engine
                 .download_hls_urls_controlled(
                     video_url,
@@ -217,7 +229,7 @@ async fn dispatch_plan(
             if !audio_headers.is_empty() {
                 cfg.scoped_headers = Some(scoped_headers_from_pairs(audio_url, audio_headers));
             }
-            let engine = HlsEngine::with_bandwidth(cfg, reg_cfg, Some(bw))?;
+            let engine = HlsEngine::with_runtime(cfg, regulator, Some(bw))?;
             let r = engine
                 .download_hls_urls_controlled(
                     audio_url,
@@ -253,7 +265,7 @@ async fn dispatch_plan(
             if !headers.is_empty() {
                 cfg.scoped_headers = Some(scoped_headers_from_pairs(url, headers));
             }
-            let engine = DashEngine::with_bandwidth(cfg, reg_cfg, Some(bw), headers.clone())?;
+            let engine = DashEngine::with_runtime(cfg, regulator, Some(bw), headers.clone())?;
             let (r, _copy_ok) = engine
                 .download_dash_url(
                     url,
@@ -303,7 +315,7 @@ async fn dispatch_plan(
                     expected_bytes: *expected_audio_bytes,
                 });
             }
-            run_direct_specs(ctx, work_dir, progress_tx, reg_cfg, bw, specs).await
+            run_direct_specs(ctx, work_dir, progress_tx, runtime, specs).await
         }
         SelectedStreamPlan::AudioOnlyDirect {
             audio_url,
@@ -319,7 +331,7 @@ async fn dispatch_plan(
                 output_path: work_dir.join("audio_raw.bin"),
                 expected_bytes: *expected_audio_bytes,
             }];
-            run_direct_specs(ctx, work_dir, progress_tx, reg_cfg, bw, specs).await
+            run_direct_specs(ctx, work_dir, progress_tx, runtime, specs).await
         }
         SelectedStreamPlan::YtdlpFallback {
             source_url,
@@ -336,7 +348,7 @@ async fn dispatch_plan(
                 ctx,
                 work_dir,
                 progress_tx,
-                TransferRuntime { reg_cfg, bw },
+                runtime,
                 base_url,
                 raw_manifest,
                 headers,
@@ -353,7 +365,7 @@ async fn dispatch_plan(
                 ctx,
                 work_dir,
                 progress_tx,
-                TransferRuntime { reg_cfg, bw },
+                runtime,
                 base_url,
                 raw_xml,
                 headers,

@@ -1,15 +1,16 @@
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use vela_core::error::ErrorCode;
 use vela_core::progress::MonotonicProgressTracker;
 use vela_core::state::{transition, JobEvent, JobState};
-use vela_tools::muxer::mux_single_pass;
+use vela_tools::error::ToolError;
+use vela_tools::muxer::mux_single_pass_cancellable;
 use vela_tools::verifier::{verify_media_fast, VerifyExpectation};
 
 use crate::direct_io::rename_with_av_retry;
 use crate::download_stage::{run_download_stage, DownloadStageOutcome};
 use crate::hls_downloader::DownloadProgress;
 use crate::output_path::{allocate_unique_output_path, parse_safe_output_dir};
-pub use crate::pipeline_resume::resume_job_pipeline;
+pub use crate::pipeline_resume::{resume_job_pipeline, resume_job_pipeline_with_runtime};
 use crate::pipeline_types::{
     build_mux_request, estimate_media_bytes, fail_job, is_retryable_download_error,
     map_engine_error, map_tool_error, persist_and_emit, resolve_preserved_progress, FetchedMedia,
@@ -17,8 +18,13 @@ use crate::pipeline_types::{
 };
 pub use crate::pipeline_types::{JobProgressEvent, PipelineContext};
 use crate::preflight::check_output_dir_disk_space;
+use crate::rate_control::StopSignal;
+use crate::url_refresh::{is_url_expired_error, refresh_resumed_plan_urls};
 
-pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<JobProgressEvent>) {
+pub async fn execute_job_pipeline(
+    mut ctx: PipelineContext,
+    event_tx: mpsc::Sender<JobProgressEvent>,
+) {
     let work_dir = ctx.output_dir.join(format!(".vela_tmp_{}", ctx.job_id));
     if let Err(err) = parse_safe_output_dir(&ctx.output_dir) {
         fail_job(
@@ -78,58 +84,77 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
         ..DownloadProgress::default()
     };
 
-    let (fetched, last_snap) =
-        match run_download_stage(&ctx, &work_dir, initial_dl_progress, &event_tx).await {
-            DownloadStageOutcome::Completed(f, snap) => (f, snap),
-            DownloadStageOutcome::Paused(snap) => {
-                if let Ok(paused) = transition(state, JobEvent::PauseRequested) {
-                    let preserved = resolve_preserved_progress(&ctx, Some(&snap), est_bytes);
-                    tracing::info!(
-                        job_id = %ctx.job_id,
-                        downloaded_bytes = preserved.downloaded_bytes,
-                        percent = preserved.percent,
-                        "job paused with checkpoint preserved"
-                    );
-                    persist_and_emit(&ctx, &paused, preserved, None, None, &event_tx).await;
+    let mut stage_out =
+        run_download_stage(&ctx, &work_dir, initial_dl_progress.clone(), &event_tx).await;
+    if let DownloadStageOutcome::Failed(ref err, _) = stage_out {
+        if ctx.resume_plan.is_some() && is_url_expired_error(err) {
+            tracing::info!(job_id = %ctx.job_id, error = %err, "attempting URL refresh on expired resumed job");
+            match refresh_resumed_plan_urls(&ctx, &work_dir).await {
+                Ok(Some(fresh_plan)) => {
+                    ctx.resume_plan = Some(fresh_plan);
+                    stage_out =
+                        run_download_stage(&ctx, &work_dir, initial_dl_progress, &event_tx).await;
                 }
-                return;
-            }
-            DownloadStageOutcome::Cancelled => {
-                if let Ok(cancelled) = transition(state, JobEvent::CancelRequested) {
-                    tracing::warn!(job_id = %ctx.job_id, "job cancelled by user");
-                    persist_and_emit(
-                        &ctx,
-                        &cancelled,
-                        ProgressSnapshotValues::default(),
-                        None,
-                        None,
-                        &event_tx,
-                    )
-                    .await;
+                Ok(None) => {}
+                Err(refresh_err) => {
+                    tracing::warn!(job_id = %ctx.job_id, error = %refresh_err, "URL refresh failed; checkpoint preserved");
                 }
-                let _ = tokio::fs::remove_dir_all(&work_dir).await;
-                return;
             }
-            DownloadStageOutcome::Failed(err, snap) => {
-                let code = map_engine_error(&err);
-                let preserve = is_retryable_download_error(&err);
+        }
+    }
+
+    let (fetched, last_snap) = match stage_out {
+        DownloadStageOutcome::Completed(f, snap) => (f, snap),
+        DownloadStageOutcome::Paused(snap) => {
+            if let Ok(paused) = transition(state, JobEvent::PauseRequested) {
                 let preserved = resolve_preserved_progress(&ctx, Some(&snap), est_bytes);
-                fail_job(&ctx, state, code, err.to_string(), preserved, &event_tx).await;
-                if preserve {
-                    tracing::info!(
-                        job_id = %ctx.job_id,
-                        code = %code.as_str(),
-                        downloaded_bytes = preserved.downloaded_bytes,
-                        percent = preserved.percent,
-                        "preserving work_dir and segment checkpoint after retryable failure"
-                    );
-                } else {
-                    let _ = tokio::fs::remove_dir_all(&work_dir).await;
-                    let _ = ctx.store.delete_checkpoint_for_job(&ctx.job_id);
-                }
-                return;
+                tracing::info!(
+                    job_id = %ctx.job_id,
+                    downloaded_bytes = preserved.downloaded_bytes,
+                    percent = preserved.percent,
+                    "job paused with checkpoint preserved"
+                );
+                persist_and_emit(&ctx, &paused, preserved, None, None, &event_tx).await;
             }
-        };
+            return;
+        }
+        DownloadStageOutcome::Cancelled => {
+            if let Ok(cancelled) = transition(state, JobEvent::CancelRequested) {
+                tracing::warn!(job_id = %ctx.job_id, "job cancelled by user");
+                persist_and_emit(
+                    &ctx,
+                    &cancelled,
+                    ProgressSnapshotValues::default(),
+                    None,
+                    None,
+                    &event_tx,
+                )
+                .await;
+            }
+            let _ = tokio::fs::remove_dir_all(&work_dir).await;
+            let _ = ctx.store.delete_checkpoint_for_job(&ctx.job_id);
+            return;
+        }
+        DownloadStageOutcome::Failed(err, snap) => {
+            let code = map_engine_error(&err);
+            let preserve = is_retryable_download_error(&err);
+            let preserved = resolve_preserved_progress(&ctx, Some(&snap), est_bytes);
+            fail_job(&ctx, state, code, err.to_string(), preserved, &event_tx).await;
+            if preserve {
+                tracing::info!(
+                    job_id = %ctx.job_id,
+                    code = %code.as_str(),
+                    downloaded_bytes = preserved.downloaded_bytes,
+                    percent = preserved.percent,
+                    "preserving work_dir and segment checkpoint after retryable failure"
+                );
+            } else {
+                let _ = tokio::fs::remove_dir_all(&work_dir).await;
+                let _ = ctx.store.delete_checkpoint_for_job(&ctx.job_id);
+            }
+            return;
+        }
+    };
 
     state = match transition(state.clone(), JobEvent::AllStreamsFetched) {
         Ok(s) => s,
@@ -203,7 +228,7 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
                 let _ = tokio::fs::remove_dir_all(&work_dir).await;
                 return;
             }
-            (total_bytes, true, dest)
+            (total_bytes, !expect_video, dest)
         }
         other => {
             let (dl_bytes, has_audio, mux_req) = build_mux_request(&ctx, &work_dir, other);
@@ -221,8 +246,43 @@ pub async fn execute_job_pipeline(ctx: PipelineContext, event_tx: mpsc::Sender<J
                 &event_tx,
             )
             .await;
-            match mux_single_pass(&ctx.tools.ffmpeg, &ctx.process_job, &mux_req).await {
+            let (cancel_tx, cancel_rx) =
+                watch::channel(*ctx.stop_rx.borrow() == StopSignal::Cancel);
+            let mut stop_sub = ctx.stop_rx.clone();
+            let cancel_bridge = tokio::spawn(async move {
+                while stop_sub.changed().await.is_ok() {
+                    if *stop_sub.borrow() == StopSignal::Cancel {
+                        let _ = cancel_tx.send(true);
+                        break;
+                    }
+                }
+            });
+            let mux_res = mux_single_pass_cancellable(
+                &ctx.tools.ffmpeg,
+                &ctx.process_job,
+                &mux_req,
+                Some(cancel_rx),
+            )
+            .await;
+            cancel_bridge.abort();
+            match mux_res {
                 Ok(p) => (dl_bytes, has_audio || !expect_video, p),
+                Err(ToolError::Cancelled) => {
+                    if let Ok(cancelled) = transition(state, JobEvent::CancelRequested) {
+                        persist_and_emit(
+                            &ctx,
+                            &cancelled,
+                            ProgressSnapshotValues::default(),
+                            None,
+                            None,
+                            &event_tx,
+                        )
+                        .await;
+                    }
+                    let _ = tokio::fs::remove_dir_all(&work_dir).await;
+                    let _ = ctx.store.delete_checkpoint_for_job(&ctx.job_id);
+                    return;
+                }
                 Err(err) => {
                     let preserved =
                         resolve_preserved_progress(&ctx, Some(&last_snap), Some(dl_bytes));

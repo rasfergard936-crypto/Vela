@@ -6,6 +6,7 @@ use reqwest::{Certificate, Client, Response};
 use tokio::sync::watch;
 use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 
+use crate::direct_io::cancellable_sleep;
 use crate::error::EngineError;
 use crate::rate_control::{check_stop, StopSignal};
 
@@ -133,7 +134,11 @@ pub(crate) async fn fetch_manifest_bytes_with_retry(
             if attempt + 1 < MAX_ATTEMPTS {
                 let delay = parse_retry_after(resp.headers(), max_retry_after_secs)
                     .unwrap_or_else(|| Duration::from_secs(u64::from(attempt + 1)));
-                tokio::time::sleep(delay).await;
+                if let Some(rx) = stop_rx {
+                    cancellable_sleep(delay, rx).await?;
+                } else {
+                    tokio::time::sleep(delay).await;
+                }
                 continue;
             }
             if status.as_u16() == 429 || status.as_u16() == 503 {

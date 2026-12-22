@@ -6,6 +6,7 @@ pub mod jobs;
 pub mod models;
 pub mod queries;
 pub mod schema;
+pub mod settings;
 pub mod streams;
 
 pub use bridge_inbox::{BridgeInboxRecord, BridgeInboxStatus, NewBridgeInboxItem};

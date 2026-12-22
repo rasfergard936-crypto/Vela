@@ -1,12 +1,11 @@
-use rusqlite::{params, OptionalExtension, Row};
-use serde_json::Value;
+use rusqlite::{params, OptionalExtension, Row, TransactionBehavior};
 use vela_core::types::SegmentState;
 use vela_core::url::{Origin, SafeHttpUrl};
 use vela_core::StreamKind;
 
 use crate::error::StoreError;
-use crate::jobs::{i64_to_u64, now_unix_ms, u64_to_i64, Store};
-use crate::models::{HostLimitRecord, JobStreamRecord, SegmentRecord};
+use crate::jobs::{i64_to_u64, u64_to_i64, Store};
+use crate::models::{JobStreamRecord, SegmentRecord};
 
 impl Store {
     pub fn insert_stream(&self, stream: &JobStreamRecord) -> Result<(), StoreError> {
@@ -109,7 +108,7 @@ impl Store {
              ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
         };
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         {
             let mut stmt = tx.prepare(sql)?;
             for seg in segments {
@@ -139,21 +138,91 @@ impl Store {
         actual_bytes: u64,
     ) -> Result<(), StoreError> {
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
-        let updated = tx.execute(
-            "UPDATE segments
-             SET state = 'done', actual_bytes = ?3
-             WHERE stream_id = ?1 AND seq_index = ?2",
-            params![stream_id, u64_to_i64(seq_index), u64_to_i64(actual_bytes)],
-        )?;
-        if updated == 0 {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let prev: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT state, actual_bytes FROM segments WHERE stream_id = ?1 AND seq_index = ?2",
+                params![stream_id, u64_to_i64(seq_index)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((prev_state, prev_bytes)) = prev else {
             return Err(StoreError::NotFound(format!(
                 "segment {stream_id}:{seq_index}"
             )));
+        };
+        let new_bytes = u64_to_i64(actual_bytes);
+        tx.execute(
+            "UPDATE segments
+             SET state = 'done', actual_bytes = ?3
+             WHERE stream_id = ?1 AND seq_index = ?2",
+            params![stream_id, u64_to_i64(seq_index), new_bytes],
+        )?;
+        let was_done = prev_state == "done";
+        let done_delta = i64::from(!was_done);
+        let bytes_delta = new_bytes.saturating_sub(if was_done { prev_bytes } else { 0 });
+        if done_delta != 0 || bytes_delta != 0 {
+            tx.execute(
+                "UPDATE job_streams
+                 SET done_segments = MAX(0, done_segments + ?2),
+                     bytes_done = MAX(0, bytes_done + ?3)
+                 WHERE id = ?1",
+                params![stream_id, done_delta, bytes_delta],
+            )?;
         }
-        refresh_stream_totals(&tx, stream_id)?;
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn update_stream_source(
+        &self,
+        stream_id: &str,
+        base_url: &SafeHttpUrl,
+        request_origin: &Origin,
+        headers_json: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.lock_conn()?;
+        let updated = conn.execute(
+            "UPDATE job_streams
+             SET base_url = ?2, request_origin = ?3, headers_json = ?4
+             WHERE id = ?1",
+            params![
+                stream_id,
+                base_url.as_str(),
+                request_origin.to_string(),
+                headers_json
+            ],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::NotFound(format!("stream {stream_id}")));
+        }
+        Ok(())
+    }
+
+    pub fn update_pending_segment_urls(
+        &self,
+        stream_id: &str,
+        updates: &[(u64, String, Option<String>)],
+    ) -> Result<usize, StoreError> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.lock_conn()?;
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut changed = 0usize;
+        {
+            let mut stmt = tx.prepare(
+                "UPDATE segments
+                 SET url = ?3, key_uri = ?4
+                 WHERE stream_id = ?1 AND seq_index = ?2 AND state != 'done'",
+            )?;
+            for (seq_index, url, key_uri) in updates {
+                changed +=
+                    stmt.execute(params![stream_id, u64_to_i64(*seq_index), url, key_uri])?;
+            }
+        }
+        tx.commit()?;
+        Ok(changed)
     }
 
     pub fn mark_segment_failed(
@@ -179,19 +248,34 @@ impl Store {
 
     pub fn reset_segment_pending(&self, stream_id: &str, seq_index: u64) -> Result<(), StoreError> {
         let mut conn = self.lock_conn()?;
-        let tx = conn.transaction()?;
-        let updated = tx.execute(
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let prev: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT state, actual_bytes FROM segments WHERE stream_id = ?1 AND seq_index = ?2",
+                params![stream_id, u64_to_i64(seq_index)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((prev_state, prev_bytes)) = prev else {
+            return Err(StoreError::NotFound(format!(
+                "segment {stream_id}:{seq_index}"
+            )));
+        };
+        tx.execute(
             "UPDATE segments
              SET state = 'pending', actual_bytes = 0
              WHERE stream_id = ?1 AND seq_index = ?2",
             params![stream_id, u64_to_i64(seq_index)],
         )?;
-        if updated == 0 {
-            return Err(StoreError::NotFound(format!(
-                "segment {stream_id}:{seq_index}"
-            )));
+        if prev_state == "done" {
+            tx.execute(
+                "UPDATE job_streams
+                 SET done_segments = MAX(0, done_segments - 1),
+                     bytes_done = MAX(0, bytes_done - ?2)
+                 WHERE id = ?1",
+                params![stream_id, prev_bytes.max(0)],
+            )?;
         }
-        refresh_stream_totals(&tx, stream_id)?;
         tx.commit()?;
         Ok(())
     }
@@ -231,89 +315,6 @@ impl Store {
         }
         Ok(out)
     }
-
-    pub fn get_setting(&self, key: &str) -> Result<Option<Value>, StoreError> {
-        let conn = self.lock_conn()?;
-        let raw: Option<String> = conn
-            .query_row(
-                "SELECT value_json FROM settings WHERE key = ?1",
-                params![key],
-                |r| r.get(0),
-            )
-            .optional()?;
-        match raw {
-            Some(s) => Ok(Some(serde_json::from_str(&s)?)),
-            None => Ok(None),
-        }
-    }
-
-    pub fn set_setting(&self, key: &str, value: &Value) -> Result<(), StoreError> {
-        let encoded = serde_json::to_string(value)?;
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "INSERT INTO settings (key, value_json) VALUES (?1, ?2)
-             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
-            params![key, encoded],
-        )?;
-        Ok(())
-    }
-
-    pub fn upsert_host_limit(
-        &self,
-        host: &str,
-        stream_kind: StreamKind,
-        rps_limit: f64,
-        max_concurrent: u32,
-    ) -> Result<(), StoreError> {
-        let now = now_unix_ms();
-        let conn = self.lock_conn()?;
-        conn.execute(
-            "INSERT INTO host_limits (host, stream_kind, rps_limit, max_concurrent, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
-             ON CONFLICT(host, stream_kind) DO UPDATE SET
-               rps_limit = excluded.rps_limit,
-               max_concurrent = excluded.max_concurrent,
-               updated_at = excluded.updated_at",
-            params![
-                host,
-                stream_kind.as_str(),
-                rps_limit,
-                max_concurrent as i64,
-                now
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn get_host_limit(
-        &self,
-        host: &str,
-        stream_kind: StreamKind,
-    ) -> Result<Option<HostLimitRecord>, StoreError> {
-        let conn = self.lock_conn()?;
-        conn.query_row(
-            "SELECT host, stream_kind, rps_limit, max_concurrent, updated_at
-             FROM host_limits WHERE host = ?1 AND stream_kind = ?2",
-            params![host, stream_kind.as_str()],
-            row_to_host_limit,
-        )
-        .optional()
-        .map_err(StoreError::from)
-    }
-}
-
-fn refresh_stream_totals(
-    tx: &rusqlite::Transaction<'_>,
-    stream_id: &str,
-) -> Result<(), StoreError> {
-    tx.execute(
-        "UPDATE job_streams
-         SET done_segments = (SELECT COUNT(*) FROM segments WHERE stream_id = ?1 AND state = 'done'),
-             bytes_done = (SELECT COALESCE(SUM(actual_bytes), 0) FROM segments WHERE stream_id = ?1 AND state = 'done')
-         WHERE id = ?1",
-        params![stream_id],
-    )?;
-    Ok(())
 }
 
 fn row_to_stream(row: &Row<'_>) -> rusqlite::Result<JobStreamRecord> {
@@ -362,20 +363,5 @@ fn row_to_segment(row: &Row<'_>) -> rusqlite::Result<SegmentRecord> {
         file_name: row.get(8)?,
         state,
         retries: u32::try_from(retries).unwrap_or(0),
-    })
-}
-
-fn row_to_host_limit(row: &Row<'_>) -> rusqlite::Result<HostLimitRecord> {
-    let kind_raw: String = row.get(1)?;
-    let stream_kind = kind_raw.parse::<StreamKind>().map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(1, rusqlite::types::Type::Text, Box::new(e))
-    })?;
-    let max_conc: i64 = row.get(3)?;
-    Ok(HostLimitRecord {
-        host: row.get(0)?,
-        stream_kind,
-        rps_limit: row.get(2)?,
-        max_concurrent: u32::try_from(max_conc).unwrap_or(1),
-        updated_at: row.get(4)?,
     })
 }

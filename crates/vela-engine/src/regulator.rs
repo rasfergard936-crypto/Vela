@@ -1,12 +1,14 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::sync::{watch, Mutex, Notify};
+use tokio::sync::{watch, Notify};
 use vela_core::StreamKind;
 
 use crate::error::EngineError;
-use crate::rate_control::{check_stop, default_backoff_for, StopSignal};
+use crate::rate_control::{
+    check_stop, default_backoff_for, limits_for_kind, wait_for_stop, StopSignal,
+};
 pub use crate::rate_control::{HostRegulatorStats, RegulatorConfig};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -60,12 +62,7 @@ impl HostState {
         now: Instant,
     ) -> &mut StreamBucket {
         self.streams.entry(StreamKey { kind }).or_insert_with(|| {
-            let (limit, max_limit) = match kind {
-                StreamKind::Video => (cfg.video_initial_concurrency, cfg.video_max_concurrency),
-                StreamKind::Audio | StreamKind::Subtitle => {
-                    (cfg.audio_initial_concurrency, cfg.audio_max_concurrency)
-                }
-            };
+            let (limit, max_limit) = limits_for_kind(cfg, kind);
             StreamBucket {
                 in_flight: 0,
                 limit,
@@ -79,8 +76,23 @@ impl HostState {
     }
 }
 
+#[derive(Debug)]
+struct RegulatorInner {
+    config: RegulatorConfig,
+    hosts: HashMap<String, HostState>,
+}
+
+impl RegulatorInner {
+    fn host_mut(&mut self, host: &str, now: Instant) -> &mut HostState {
+        let cfg = &self.config;
+        self.hosts
+            .entry(host.to_string())
+            .or_insert_with(|| HostState::new(cfg, now))
+    }
+}
+
 pub struct SlotGuard {
-    state: Arc<Mutex<HashMap<String, HostState>>>,
+    inner: Arc<Mutex<RegulatorInner>>,
     host: String,
     kind: StreamKind,
     notify: Arc<Notify>,
@@ -88,63 +100,76 @@ pub struct SlotGuard {
 
 impl Drop for SlotGuard {
     fn drop(&mut self) {
-        let state = Arc::clone(&self.state);
-        let host = self.host.clone();
-        let kind = self.kind;
-        let notify = Arc::clone(&self.notify);
-
-        if let Ok(mut map) = state.try_lock() {
-            if let Some(h) = map.get_mut(&host) {
-                if let Some(bucket) = h.streams.get_mut(&StreamKey { kind }) {
+        if let Ok(mut inner) = self.inner.lock() {
+            if let Some(h) = inner.hosts.get_mut(&self.host) {
+                if let Some(bucket) = h.streams.get_mut(&StreamKey { kind: self.kind }) {
                     bucket.in_flight = bucket.in_flight.saturating_sub(1);
                 }
             }
-            drop(map);
-            notify.notify_waiters();
-            return;
         }
-
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                let mut map = state.lock().await;
-                if let Some(h) = map.get_mut(&host) {
-                    if let Some(bucket) = h.streams.get_mut(&StreamKey { kind }) {
-                        bucket.in_flight = bucket.in_flight.saturating_sub(1);
-                    }
-                }
-                drop(map);
-                notify.notify_waiters();
-            });
-        }
+        self.notify.notify_waiters();
     }
 }
 
 #[derive(Debug, Clone)]
 pub struct HostRegulator {
-    config: RegulatorConfig,
-    hosts: Arc<Mutex<HashMap<String, HostState>>>,
+    inner: Arc<Mutex<RegulatorInner>>,
 }
 
 impl HostRegulator {
     pub fn new(config: RegulatorConfig) -> Self {
         Self {
-            config,
-            hosts: Arc::new(Mutex::new(HashMap::new())),
+            inner: Arc::new(Mutex::new(RegulatorInner {
+                config,
+                hosts: HashMap::new(),
+            })),
+        }
+    }
+
+    pub fn update_config(&self, config: RegulatorConfig) {
+        let mut notifies = Vec::new();
+        if let Ok(mut inner) = self.inner.lock() {
+            inner.config = config;
+            let cfg = inner.config.clone();
+            for host in inner.hosts.values_mut() {
+                host.host_rps = host.host_rps.clamp(cfg.host_min_rps, cfg.host_max_rps);
+                for (key, bucket) in &mut host.streams {
+                    let (_, max_limit) = limits_for_kind(&cfg, key.kind);
+                    let prev = bucket.limit;
+                    bucket.max_limit = max_limit;
+                    bucket.limit = bucket.limit.clamp(1, max_limit.max(1));
+                    if bucket.limit > prev {
+                        notifies.push(Arc::clone(&bucket.notify));
+                    }
+                }
+            }
+        }
+        for n in notifies {
+            n.notify_waiters();
         }
     }
 
     pub fn max_concurrency(&self, kind: StreamKind) -> usize {
-        match kind {
-            StreamKind::Video => self.config.video_max_concurrency,
-            StreamKind::Audio | StreamKind::Subtitle => self.config.audio_max_concurrency,
-        }
+        let Ok(inner) = self.inner.lock() else {
+            return 1;
+        };
+        limits_for_kind(&inner.config, kind).1
     }
 
     pub async fn acquire_slot(&self, host: &str, kind: StreamKind) -> SlotGuard {
         let (_tx, rx) = watch::channel(StopSignal::Running);
         match self.acquire_slot_cancellable(host, kind, &rx).await {
             Ok(guard) => guard,
-            Err(_) => unreachable!(),
+            Err(_) => {
+                // Unreachable when sender is held alive above.
+                let notify = Arc::new(Notify::new());
+                SlotGuard {
+                    inner: Arc::clone(&self.inner),
+                    host: host.to_string(),
+                    kind,
+                    notify,
+                }
+            }
         }
     }
 
@@ -158,75 +183,65 @@ impl HostRegulator {
         let (guard, wait_until) = loop {
             check_stop(&stop_sub)?;
             let now = Instant::now();
-            let mut map = self.hosts.lock().await;
-            let host_state = map
-                .entry(host.to_string())
-                .or_insert_with(|| HostState::new(&self.config, now));
+            let acquired = {
+                let mut inner = self
+                    .inner
+                    .lock()
+                    .map_err(|_| EngineError::StreamAborted("regulator mutex poisoned".into()))?;
+                let cfg = inner.config.clone();
+                let host_state = inner.host_mut(host, now);
+                let host_rps = host_state.host_rps.max(cfg.host_min_rps);
+                let cooldown_until = host_state.cooldown_until;
+                let kind_rps = match kind {
+                    StreamKind::Video => cfg.video_initial_rps,
+                    StreamKind::Audio | StreamKind::Subtitle => cfg.audio_initial_rps,
+                }
+                .min(host_rps.max(1.0));
 
-            let host_rps = host_state.host_rps.max(self.config.host_min_rps);
-            let cooldown_until = host_state.cooldown_until;
-            let kind_rps = match kind {
-                StreamKind::Video => self.config.video_initial_rps,
-                StreamKind::Audio | StreamKind::Subtitle => self.config.audio_initial_rps,
-            }
-            .min(host_rps.max(1.0));
-
-            let notify = {
-                let bucket = host_state.bucket_mut(kind, &self.config, now);
-                if bucket.in_flight < bucket.limit {
-                    bucket.in_flight += 1;
-                    Arc::clone(&bucket.notify)
+                let host_slot = host_state.next_host_slot.max(now).max(cooldown_until);
+                let bucket = host_state.bucket_mut(kind, &cfg, now);
+                if bucket.in_flight >= bucket.limit {
+                    Err(Arc::clone(&bucket.notify))
                 } else {
-                    let n = Arc::clone(&bucket.notify);
-                    let notified = n.notified();
-                    tokio::pin!(notified);
-                    notified.as_mut().enable();
-                    drop(map);
-                    tokio::select! {
-                        _ = &mut notified => {}
-                        changed = stop_sub.changed() => {
-                            if changed.is_ok() {
-                                check_stop(&stop_sub)?;
-                            }
-                        }
-                    }
-                    continue;
+                    bucket.in_flight += 1;
+                    let notify = Arc::clone(&bucket.notify);
+                    let host_interval = Duration::from_secs_f64(1.0 / host_rps);
+                    let kind_interval = Duration::from_secs_f64(1.0 / kind_rps.max(0.5));
+                    let kind_slot = bucket.next_slot.max(now).max(cooldown_until);
+                    let dispatch_at = host_slot.max(kind_slot);
+                    bucket.next_slot = dispatch_at + kind_interval;
+                    host_state.next_host_slot = dispatch_at + host_interval;
+                    Ok((notify, dispatch_at))
                 }
             };
 
-            let host_interval = Duration::from_secs_f64(1.0 / host_rps);
-            let kind_interval = Duration::from_secs_f64(1.0 / kind_rps.max(0.5));
-
-            let host_slot = host_state.next_host_slot.max(now).max(cooldown_until);
-            let kind_slot = {
-                let bucket = host_state.bucket_mut(kind, &self.config, now);
-                bucket.next_slot.max(now).max(cooldown_until)
-            };
-
-            let dispatch_at = host_slot.max(kind_slot);
-            host_state.next_host_slot = dispatch_at + host_interval;
-            if let Some(bucket) = host_state.streams.get_mut(&StreamKey { kind }) {
-                bucket.next_slot = dispatch_at + kind_interval;
+            match acquired {
+                Ok((notify, dispatch_at)) => {
+                    let guard = SlotGuard {
+                        inner: Arc::clone(&self.inner),
+                        host: host.to_string(),
+                        kind,
+                        notify,
+                    };
+                    break (guard, dispatch_at);
+                }
+                Err(n) => {
+                    let notified = n.notified();
+                    tokio::pin!(notified);
+                    notified.as_mut().enable();
+                    tokio::select! {
+                        _ = &mut notified => {}
+                        err = wait_for_stop(&mut stop_sub) => return Err(err),
+                    }
+                }
             }
-
-            let guard = SlotGuard {
-                state: Arc::clone(&self.hosts),
-                host: host.to_string(),
-                kind,
-                notify,
-            };
-            break (guard, dispatch_at);
         };
 
         let now = Instant::now();
         if wait_until > now {
             tokio::select! {
                 _ = tokio::time::sleep_until(tokio::time::Instant::from_std(wait_until)) => {}
-                changed = stop_sub.changed() => {
-                    if changed.is_ok() {
-                        check_stop(&stop_sub)?;
-                    }
-                }
+                err = wait_for_stop(&mut stop_sub) => return Err(err),
             }
         }
         Ok(guard)
@@ -234,37 +249,36 @@ impl HostRegulator {
 
     pub async fn on_success(&self, host: &str, kind: StreamKind) {
         let now = Instant::now();
-        let mut map = self.hosts.lock().await;
-        let host_state = map
-            .entry(host.to_string())
-            .or_insert_with(|| HostState::new(&self.config, now));
-
-        let streak_threshold = self.config.concurrency_recovery_streak;
         let notify = {
-            let bucket = host_state.bucket_mut(kind, &self.config, now);
-            bucket.consecutive_transport_errors = 0;
-            bucket.clean_streak = bucket.clean_streak.saturating_add(1);
-            if bucket.clean_streak >= streak_threshold && bucket.limit < bucket.max_limit {
-                bucket.limit += 1;
-                bucket.clean_streak = 0;
-                Some(Arc::clone(&bucket.notify))
-            } else {
-                None
+            let Ok(mut inner) = self.inner.lock() else {
+                return;
+            };
+            let cfg = inner.config.clone();
+            let host_state = inner.host_mut(host, now);
+            let n = {
+                let bucket = host_state.bucket_mut(kind, &cfg, now);
+                bucket.consecutive_transport_errors = 0;
+                bucket.clean_streak = bucket.clean_streak.saturating_add(1);
+                if bucket.clean_streak >= cfg.concurrency_recovery_streak
+                    && bucket.limit < bucket.max_limit
+                {
+                    bucket.limit += 1;
+                    bucket.clean_streak = 0;
+                    Some(Arc::clone(&bucket.notify))
+                } else {
+                    None
+                }
+            };
+            let climb_ready = now.duration_since(host_state.last_climb_at) >= cfg.climb_interval;
+            let rl_clear = host_state
+                .last_rate_limit_at
+                .is_none_or(|t| now.duration_since(t) >= cfg.climb_interval);
+            if climb_ready && rl_clear {
+                host_state.host_rps = (host_state.host_rps + cfg.climb_step).min(cfg.host_max_rps);
+                host_state.last_climb_at = now;
             }
+            n
         };
-
-        let climb_ready =
-            now.duration_since(host_state.last_climb_at) >= self.config.climb_interval;
-        let rl_clear = host_state
-            .last_rate_limit_at
-            .is_none_or(|t| now.duration_since(t) >= self.config.climb_interval);
-        if climb_ready && rl_clear {
-            host_state.host_rps =
-                (host_state.host_rps + self.config.climb_step).min(self.config.host_max_rps);
-            host_state.last_climb_at = now;
-        }
-
-        drop(map);
         if let Some(n) = notify {
             n.notify_waiters();
         }
@@ -279,21 +293,18 @@ impl HostRegulator {
     ) -> Duration {
         let now = Instant::now();
         let raw_backoff = retry_after.unwrap_or_else(|| default_backoff_for(attempt));
-        let backoff = raw_backoff.clamp(Duration::from_millis(10), self.config.max_retry_after);
-
-        let mut map = self.hosts.lock().await;
-        let host_state = map
-            .entry(host.to_string())
-            .or_insert_with(|| HostState::new(&self.config, now));
+        let Ok(mut inner) = self.inner.lock() else {
+            return raw_backoff;
+        };
+        let cfg = inner.config.clone();
+        let backoff = raw_backoff.clamp(Duration::from_millis(10), cfg.max_retry_after);
+        let host_state = inner.host_mut(host, now);
 
         host_state.rate_limit_hits = host_state.rate_limit_hits.saturating_add(1);
-        host_state.bucket_mut(kind, &self.config, now).clean_streak = 0;
+        host_state.bucket_mut(kind, &cfg, now).clean_streak = 0;
 
-        let should_penalize = host_state.penalty_gate_until.is_none_or(|gate| now >= gate);
-
-        if should_penalize {
-            host_state.host_rps =
-                (host_state.host_rps * self.config.backoff_factor).max(self.config.host_min_rps);
+        if host_state.penalty_gate_until.is_none_or(|gate| now >= gate) {
+            host_state.host_rps = (host_state.host_rps * cfg.backoff_factor).max(cfg.host_min_rps);
             for bucket in host_state.streams.values_mut() {
                 bucket.clean_streak = 0;
                 if bucket.limit > 1 {
@@ -312,27 +323,23 @@ impl HostRegulator {
         }
         host_state.last_rate_limit_at = Some(now);
         host_state.last_climb_at = now;
-
         backoff
     }
 
     pub async fn on_transport_error(&self, host: &str, kind: StreamKind) {
         let now = Instant::now();
-        let mut map = self.hosts.lock().await;
-        let host_state = map
-            .entry(host.to_string())
-            .or_insert_with(|| HostState::new(&self.config, now));
-
+        let Ok(mut inner) = self.inner.lock() else {
+            return;
+        };
+        let cfg = inner.config.clone();
+        let host_state = inner.host_mut(host, now);
         host_state.transport_errors = host_state.transport_errors.saturating_add(1);
-        let threshold = self.config.consecutive_transport_error_threshold;
-        let min_rps = self.config.host_min_rps;
-
         let sustained = {
-            let bucket = host_state.bucket_mut(kind, &self.config, now);
+            let bucket = host_state.bucket_mut(kind, &cfg, now);
             bucket.clean_streak = 0;
             bucket.consecutive_transport_errors =
                 bucket.consecutive_transport_errors.saturating_add(1);
-            if bucket.consecutive_transport_errors >= threshold {
+            if bucket.consecutive_transport_errors >= cfg.consecutive_transport_error_threshold {
                 bucket.consecutive_transport_errors = 0;
                 if bucket.limit > 1 {
                     bucket.limit -= 1;
@@ -342,15 +349,17 @@ impl HostRegulator {
                 false
             }
         };
-
         if sustained {
-            host_state.host_rps = (host_state.host_rps * 0.85).max(min_rps);
+            host_state.host_rps = (host_state.host_rps * 0.85).max(cfg.host_min_rps);
         }
     }
 
     pub async fn stats_for(&self, host: &str) -> HostRegulatorStats {
-        let map = self.hosts.lock().await;
-        match map.get(host) {
+        let Ok(inner) = self.inner.lock() else {
+            return HostRegulatorStats::from_defaults(&RegulatorConfig::default());
+        };
+        let cfg = &inner.config;
+        match inner.hosts.get(host) {
             Some(h) => HostRegulatorStats {
                 host_rps: h.host_rps,
                 video_concurrency: h
@@ -358,23 +367,17 @@ impl HostRegulator {
                     .get(&StreamKey {
                         kind: StreamKind::Video,
                     })
-                    .map_or(self.config.video_initial_concurrency, |b| b.limit),
+                    .map_or(cfg.video_initial_concurrency, |b| b.limit),
                 audio_concurrency: h
                     .streams
                     .get(&StreamKey {
                         kind: StreamKind::Audio,
                     })
-                    .map_or(self.config.audio_initial_concurrency, |b| b.limit),
+                    .map_or(cfg.audio_initial_concurrency, |b| b.limit),
                 rate_limit_hits: h.rate_limit_hits,
                 transport_errors: h.transport_errors,
             },
-            None => HostRegulatorStats {
-                host_rps: self.config.host_initial_rps,
-                video_concurrency: self.config.video_initial_concurrency,
-                audio_concurrency: self.config.audio_initial_concurrency,
-                rate_limit_hits: 0,
-                transport_errors: 0,
-            },
+            None => HostRegulatorStats::from_defaults(cfg),
         }
     }
 }

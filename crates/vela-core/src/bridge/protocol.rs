@@ -230,6 +230,12 @@ fn is_allowed_bridge_header_name(name: &str) -> bool {
             | "te"
             | "trailer"
             | "accept-encoding"
+            | "range"
+            | "if-range"
+            | "if-none-match"
+            | "if-modified-since"
+            | "if-unmodified-since"
+            | "if-match"
     )
 }
 
@@ -246,7 +252,6 @@ fn canonical_header_name(lower: &str, original: &str) -> String {
         "user-agent" => "User-Agent".to_string(),
         "accept" => "Accept".to_string(),
         "accept-language" => "Accept-Language".to_string(),
-        "range" => "Range".to_string(),
         _ => original.to_string(),
     }
 }

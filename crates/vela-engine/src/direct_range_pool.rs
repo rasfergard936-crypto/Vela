@@ -15,7 +15,7 @@ use crate::direct_io::assemble_chunks;
 use crate::direct_range::{DirectProgressSink, DirectStreamOutcome, RangeRunCtx};
 use crate::error::EngineError;
 use crate::http_client::{get_with_scoped_redirects_resolved, parse_retry_after};
-use crate::rate_control::{check_stop, BandwidthLimiter, StopSignal};
+use crate::rate_control::{check_stop, wait_for_stop, BandwidthLimiter, StopSignal};
 use crate::regulator::HostRegulator;
 use crate::segment_worker::write_atomic;
 
@@ -24,6 +24,7 @@ const EMIT_CHUNK_THRESHOLD: u64 = 32 * 1024;
 
 #[derive(Debug, Clone, Eq, PartialEq)]
 struct PendingChunk {
+    pos: usize,
     seq_index: u64,
     offset: u64,
     length: u64,
@@ -86,6 +87,7 @@ pub(crate) async fn run_range_chunks<P: DirectProgressSink>(
         for idx in sync.pending_indices {
             let (seq_index, offset, length) = chunks[idx];
             pending.push_back(PendingChunk {
+                pos: idx,
                 seq_index,
                 offset,
                 length,
@@ -102,6 +104,7 @@ pub(crate) async fn run_range_chunks<P: DirectProgressSink>(
                 completed_paths[idx] = Some(path);
             } else {
                 pending.push_back(PendingChunk {
+                    pos: idx,
                     seq_index,
                     offset,
                     length,
@@ -167,22 +170,14 @@ pub(crate) async fn run_range_chunks<P: DirectProgressSink>(
                 let target = tokio::time::Instant::from_std(*next_ready);
                 tokio::select! {
                     _ = sleep_until(target) => {}
-                    changed = stop_sub.changed() => {
-                        if changed.is_ok() {
-                            check_stop(&stop_sub)?;
-                        }
-                    }
+                    err = wait_for_stop(&mut stop_sub) => return Err(err),
                 }
             }
             continue;
         }
 
         tokio::select! {
-            changed = stop_sub.changed() => {
-                if changed.is_ok() {
-                    check_stop(&stop_sub)?;
-                }
-            }
+            err = wait_for_stop(&mut stop_sub) => return Err(err),
             Some(joined) = in_flight.join_next() => {
                 let (mut item, out_path, outcome) =
                     joined.map_err(|e| EngineError::StreamAborted(e.to_string()))?;
@@ -192,7 +187,9 @@ pub(crate) async fn run_range_chunks<P: DirectProgressSink>(
                         if let Some(ref ckpt) = ctx.checkpoint {
                             ckpt.store.mark_segment_done(&ckpt.stream_id, item.seq_index, bytes)?;
                         }
-                        completed_paths[item.seq_index as usize] = Some(out_path);
+                        if let Some(slot) = completed_paths.get_mut(item.pos) {
+                            *slot = Some(out_path);
+                        }
                     }
                     ChunkOutcome::RateLimited(ra) => {
                         rl_hits = rl_hits.saturating_add(1);
@@ -293,11 +290,11 @@ async fn fetch_range_chunk<P: DirectProgressSink>(
     if status.is_server_error() {
         return ChunkOutcome::Transient(format!("HTTP {}", status.as_u16()), false);
     }
-    if status != reqwest::StatusCode::PARTIAL_CONTENT && !status.is_success() {
-        return ChunkOutcome::Fatal(EngineError::HttpStatus {
-            status: status.as_u16(),
-            url: url.to_string(),
-        });
+    if status != reqwest::StatusCode::PARTIAL_CONTENT {
+        return ChunkOutcome::Fatal(EngineError::StreamAborted(format!(
+            "expected HTTP 206 Partial Content for range chunk, got {} ({url})",
+            status.as_u16()
+        )));
     }
 
     let mut resp = resp;
@@ -310,6 +307,14 @@ async fn fetch_range_chunk<P: DirectProgressSink>(
         match resp.chunk().await {
             Ok(Some(chunk)) => {
                 let len = chunk.len() as u64;
+                let next_len = (buf.len() as u64).saturating_add(len);
+                if next_len > expected_len {
+                    return ChunkOutcome::Fatal(EngineError::ContentLengthMismatch {
+                        url: url.to_string(),
+                        expected: expected_len,
+                        actual: next_len,
+                    });
+                }
                 if let Some(lim) = limiter {
                     if let Err(e) = lim.consume(len, stop_rx).await {
                         return ChunkOutcome::Fatal(e);
