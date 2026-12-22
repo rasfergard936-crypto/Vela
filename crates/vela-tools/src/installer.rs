@@ -1,17 +1,19 @@
-use std::io::{Cursor, Read};
-use std::path::{Path, PathBuf};
-use std::time::Duration;
+mod archive;
+
+use std::time::{Duration, Instant};
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use subtle::ConstantTimeEq;
 use tokio::sync::watch;
 use vela_core::url::SafeHttpUrl;
-use zip::ZipArchive;
 
 use crate::error::ToolError;
 use crate::paths::{ToolPaths, ToolStatus};
+
+use archive::write_atomic_sync;
+pub use archive::{
+    extract_ffmpeg_bins_from_zip, parse_sha256_for_filename, verify_sha256_constant_time,
+};
 
 const ALLOWED_TOOL_HOSTS: &[&str] = &[
     "github.com",
@@ -21,12 +23,39 @@ const ALLOWED_TOOL_HOSTS: &[&str] = &[
     "gyan.dev",
 ];
 
+#[derive(Debug, Clone, Copy)]
+pub struct FfmpegDownloadSource {
+    pub name: &'static str,
+    pub zip_url: &'static str,
+    pub sha_url: &'static str,
+    pub checksum_filename: &'static str,
+}
+
 const YTDLP_EXE_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
 const YTDLP_SUMS_URL: &str =
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
-const FFMPEG_ZIP_URL: &str = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
-const FFMPEG_SHA_URL: &str =
-    "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256";
+
+pub const FFMPEG_SOURCES: &[FfmpegDownloadSource] = &[
+    FfmpegDownloadSource {
+        name: "GitHub (BtbN)",
+        zip_url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+        sha_url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/checksums.sha256",
+        checksum_filename: "ffmpeg-master-latest-win64-gpl.zip",
+    },
+    FfmpegDownloadSource {
+        name: "gyan.dev",
+        zip_url: "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+        sha_url: "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256",
+        checksum_filename: "ffmpeg-release-essentials.zip",
+    },
+];
+
+#[derive(Debug, Clone, Copy)]
+struct ProgressSpan {
+    label: &'static str,
+    start_pct: f64,
+    end_pct: f64,
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ToolInstallProgress {
@@ -48,89 +77,6 @@ pub fn validate_tool_download_url(url: &SafeHttpUrl) -> Result<(), ToolError> {
         .any(|allowed| host.eq_ignore_ascii_case(allowed))
     {
         return Err(ToolError::UntrustedHost(host.to_string()));
-    }
-    Ok(())
-}
-
-pub fn verify_sha256_constant_time(data: &[u8], expected_hex: &str) -> Result<(), ToolError> {
-    let expected = decode_sha256_hex(expected_hex)?;
-    let actual_bytes = Sha256::digest(data);
-    if expected.ct_eq(actual_bytes.as_slice()).into() {
-        Ok(())
-    } else {
-        Err(ToolError::ChecksumMismatch {
-            file: "binary".to_string(),
-            expected: expected_hex.trim().to_ascii_lowercase(),
-            actual: format!("{actual_bytes:x}"),
-        })
-    }
-}
-
-pub fn parse_sha256_for_filename(text: &str, filename: &str) -> Result<String, ToolError> {
-    let trimmed = text.trim();
-    if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Ok(trimmed.to_ascii_lowercase());
-    }
-
-    for line in trimmed.lines() {
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() >= 2 {
-            let hash = parts[0].trim();
-            let target = parts[1].trim_start_matches('*');
-            let base = target.rsplit(['/', '\\']).next().unwrap_or(target);
-            if base.eq_ignore_ascii_case(filename)
-                && hash.len() == 64
-                && hash.bytes().all(|b| b.is_ascii_hexdigit())
-            {
-                return Ok(hash.to_ascii_lowercase());
-            }
-        }
-    }
-
-    Err(ToolError::ChecksumMismatch {
-        file: filename.to_string(),
-        expected: "64-hex SHA-256".to_string(),
-        actual: "not found in checksum manifest".to_string(),
-    })
-}
-
-pub fn extract_ffmpeg_bins_from_zip(zip_bytes: &[u8], bin_dir: &Path) -> Result<(), ToolError> {
-    std::fs::create_dir_all(bin_dir)?;
-    let mut archive = ZipArchive::new(Cursor::new(zip_bytes))?;
-    let mut found_ffmpeg = false;
-    let mut found_ffprobe = false;
-
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i)?;
-        let entry_name = entry.name().to_string();
-        if entry_name.contains("..") || entry_name.starts_with(['/', '\\']) {
-            return Err(ToolError::ProcessFailed(format!(
-                "unsafe path in zip archive: {entry_name}"
-            )));
-        }
-        if entry.is_dir() {
-            continue;
-        }
-        let file_name = entry_name.rsplit(['/', '\\']).next().unwrap_or("");
-        let target = if file_name.eq_ignore_ascii_case("ffmpeg.exe") {
-            found_ffmpeg = true;
-            bin_dir.join("ffmpeg.exe")
-        } else if file_name.eq_ignore_ascii_case("ffprobe.exe") {
-            found_ffprobe = true;
-            bin_dir.join("ffprobe.exe")
-        } else {
-            continue;
-        };
-
-        let mut contents = Vec::new();
-        entry.read_to_end(&mut contents)?;
-        write_atomic_sync(&target, &contents)?;
-    }
-
-    if !found_ffmpeg || !found_ffprobe {
-        return Err(ToolError::ToolMissing(
-            "archive did not contain both ffmpeg.exe and ffprobe.exe".to_string(),
-        ));
     }
     Ok(())
 }
@@ -158,24 +104,22 @@ pub async fn ensure_tools_installed(
         emit_progress(progress_tx, "yt-dlp.exe indiriliyor...", 15.0, false);
         let sum_url = SafeHttpUrl::parse(YTDLP_SUMS_URL)?;
         let bin_url = SafeHttpUrl::parse(YTDLP_EXE_URL)?;
-        let sums_bytes = fetch_allowlisted_bytes(&client, &sum_url).await?;
+        let sums_bytes = fetch_allowlisted_bytes(&client, &sum_url, None, None).await?;
         let sums_text = String::from_utf8_lossy(&sums_bytes);
         let expected = parse_sha256_for_filename(&sums_text, "yt-dlp.exe")?;
-        let exe_bytes = fetch_allowlisted_bytes(&client, &bin_url).await?;
+        let ytdlp_span = ProgressSpan {
+            label: "yt-dlp.exe indiriliyor",
+            start_pct: 15.0,
+            end_pct: 40.0,
+        };
+        let exe_bytes =
+            fetch_allowlisted_bytes(&client, &bin_url, progress_tx, Some(ytdlp_span)).await?;
         verify_sha256_constant_time(&exe_bytes, &expected)?;
         write_atomic_sync(&paths.yt_dlp, &exe_bytes)?;
     }
 
     if !current.ffmpeg_ready || !current.ffprobe_ready {
-        emit_progress(progress_tx, "FFmpeg paketi indiriliyor...", 55.0, false);
-        let sha_url = SafeHttpUrl::parse(FFMPEG_SHA_URL)?;
-        let zip_url = SafeHttpUrl::parse(FFMPEG_ZIP_URL)?;
-        let sha_bytes = fetch_allowlisted_bytes(&client, &sha_url).await?;
-        let sha_text = String::from_utf8_lossy(&sha_bytes);
-        let expected = parse_sha256_for_filename(&sha_text, "ffmpeg-release-essentials.zip")?;
-        let zip_bytes = fetch_allowlisted_bytes(&client, &zip_url).await?;
-        verify_sha256_constant_time(&zip_bytes, &expected)?;
-
+        let zip_bytes = download_verified_ffmpeg_zip(&client, progress_tx).await?;
         emit_progress(progress_tx, "FFmpeg çıkarılıyor...", 85.0, false);
         let bin_dir = paths.bin_dir.clone();
         tokio::task::spawn_blocking(move || extract_ffmpeg_bins_from_zip(&zip_bytes, &bin_dir))
@@ -193,7 +137,56 @@ pub async fn ensure_tools_installed(
     Ok(final_status)
 }
 
-async fn fetch_allowlisted_bytes(client: &Client, url: &SafeHttpUrl) -> Result<Vec<u8>, ToolError> {
+async fn download_verified_ffmpeg_zip(
+    client: &Client,
+    progress_tx: Option<&watch::Sender<ToolInstallProgress>>,
+) -> Result<Vec<u8>, ToolError> {
+    let mut last_err = None;
+    for source in FFMPEG_SOURCES {
+        match try_download_ffmpeg_source(client, source, progress_tx).await {
+            Ok(bytes) => return Ok(bytes),
+            Err(err) => {
+                tracing::warn!(
+                    source = source.name,
+                    error = %err,
+                    "FFmpeg source failed, trying next"
+                );
+                last_err = Some(err);
+            }
+        }
+    }
+    Err(last_err.unwrap_or_else(|| {
+        ToolError::ProcessFailed("no FFmpeg download sources configured".to_string())
+    }))
+}
+
+async fn try_download_ffmpeg_source(
+    client: &Client,
+    source: &FfmpegDownloadSource,
+    progress_tx: Option<&watch::Sender<ToolInstallProgress>>,
+) -> Result<Vec<u8>, ToolError> {
+    let sha_url = SafeHttpUrl::parse(source.sha_url)?;
+    let zip_url = SafeHttpUrl::parse(source.zip_url)?;
+    emit_progress(progress_tx, "FFmpeg paketi indiriliyor...", 45.0, false);
+    let sha_bytes = fetch_allowlisted_bytes(client, &sha_url, None, None).await?;
+    let sha_text = String::from_utf8_lossy(&sha_bytes);
+    let expected = parse_sha256_for_filename(&sha_text, source.checksum_filename)?;
+    let span = ProgressSpan {
+        label: "FFmpeg paketi indiriliyor",
+        start_pct: 45.0,
+        end_pct: 85.0,
+    };
+    let zip_bytes = fetch_allowlisted_bytes(client, &zip_url, progress_tx, Some(span)).await?;
+    verify_sha256_constant_time(&zip_bytes, &expected)?;
+    Ok(zip_bytes)
+}
+
+async fn fetch_allowlisted_bytes(
+    client: &Client,
+    url: &SafeHttpUrl,
+    progress_tx: Option<&watch::Sender<ToolInstallProgress>>,
+    span: Option<ProgressSpan>,
+) -> Result<Vec<u8>, ToolError> {
     const MAX_REDIRECTS: usize = 6;
     let mut current = url.clone();
 
@@ -216,7 +209,7 @@ async fn fetch_allowlisted_bytes(client: &Client, url: &SafeHttpUrl) -> Result<V
                 current
             )));
         }
-        return Ok(resp.bytes().await?.to_vec());
+        return read_response_bytes(resp, progress_tx, span).await;
     }
 
     Err(ToolError::ProcessFailed(format!(
@@ -224,53 +217,54 @@ async fn fetch_allowlisted_bytes(client: &Client, url: &SafeHttpUrl) -> Result<V
     )))
 }
 
-fn decode_sha256_hex(hex: &str) -> Result<[u8; 32], ToolError> {
-    let clean = hex.trim();
-    if clean.len() != 64 {
-        return Err(ToolError::ChecksumMismatch {
-            file: "sha256".to_string(),
-            expected: "64 hex chars".to_string(),
-            actual: format!("{} chars", clean.len()),
-        });
+async fn read_response_bytes(
+    mut resp: reqwest::Response,
+    progress_tx: Option<&watch::Sender<ToolInstallProgress>>,
+    span: Option<ProgressSpan>,
+) -> Result<Vec<u8>, ToolError> {
+    let total = resp.content_length();
+    let initial_cap = total
+        .and_then(|n| usize::try_from(n).ok())
+        .map_or(0, |n| n.min(256 * 1024 * 1024));
+    let mut out = Vec::with_capacity(initial_cap);
+    let mut last_emit = Instant::now();
+
+    while let Some(chunk) = resp.chunk().await? {
+        out.extend_from_slice(&chunk);
+        match span {
+            Some(s) if last_emit.elapsed() >= Duration::from_millis(250) => {
+                emit_download_progress(progress_tx, s, out.len() as u64, total);
+                last_emit = Instant::now();
+            }
+            _ => {}
+        }
     }
-    let mut out = [0u8; 32];
-    let (chunks, _) = clean.as_bytes().as_chunks::<2>();
-    for (i, pair) in chunks.iter().enumerate() {
-        let s = std::str::from_utf8(pair).map_err(|_| ToolError::ChecksumMismatch {
-            file: "sha256".to_string(),
-            expected: "hex".to_string(),
-            actual: "non-utf8".to_string(),
-        })?;
-        out[i] = u8::from_str_radix(s, 16).map_err(|_| ToolError::ChecksumMismatch {
-            file: "sha256".to_string(),
-            expected: "hex".to_string(),
-            actual: s.to_string(),
-        })?;
+    if let Some(s) = span {
+        emit_download_progress(progress_tx, s, out.len() as u64, total);
     }
     Ok(out)
 }
 
-fn write_atomic_sync(target: &Path, data: &[u8]) -> std::io::Result<()> {
-    let mut part_os = target.as_os_str().to_os_string();
-    part_os.push(".part");
-    let part = PathBuf::from(part_os);
-    std::fs::write(&part, data)?;
-    for attempt in 0..6u32 {
-        match std::fs::rename(&part, target) {
-            Ok(()) => return Ok(()),
-            Err(e)
-                if attempt < 5
-                    && matches!(
-                        e.kind(),
-                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
-                    ) =>
-            {
-                std::thread::sleep(Duration::from_millis(20 * u64::from(attempt + 1)));
-            }
-            Err(e) => return Err(e),
+fn emit_download_progress(
+    tx: Option<&watch::Sender<ToolInstallProgress>>,
+    span: ProgressSpan,
+    downloaded: u64,
+    total: Option<u64>,
+) {
+    let dl_mb = downloaded as f64 / (1024.0 * 1024.0);
+    let (step, pct) = match total {
+        Some(t) if t > 0 => {
+            let ratio = (downloaded as f64 / t as f64).clamp(0.0, 1.0);
+            let tot_mb = t as f64 / (1024.0 * 1024.0);
+            let pct = span.start_pct + ratio * (span.end_pct - span.start_pct);
+            (
+                format!("{}... ({dl_mb:.1} / {tot_mb:.1} MB)", span.label),
+                pct,
+            )
         }
-    }
-    Ok(())
+        _ => (format!("{}... ({dl_mb:.1} MB)", span.label), span.start_pct),
+    };
+    emit_progress(tx, &step, pct, false);
 }
 
 fn emit_progress(

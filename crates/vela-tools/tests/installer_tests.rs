@@ -6,7 +6,7 @@ use vela_core::url::SafeHttpUrl;
 use vela_tools::error::ToolError;
 use vela_tools::installer::{
     ensure_tools_installed, extract_ffmpeg_bins_from_zip, parse_sha256_for_filename,
-    validate_tool_download_url, verify_sha256_constant_time,
+    validate_tool_download_url, verify_sha256_constant_time, FFMPEG_SOURCES,
 };
 use vela_tools::paths::ToolPaths;
 use zip::write::SimpleFileOptions;
@@ -74,6 +74,40 @@ fn enforces_strict_https_allowlisted_hosts() {
         validate_tool_download_url(&evil),
         Err(ToolError::UntrustedHost(_))
     ));
+}
+
+#[test]
+fn prioritizes_github_ffmpeg_source_with_valid_allowlisted_fallback() {
+    assert!(
+        FFMPEG_SOURCES.len() >= 2,
+        "expected primary GitHub source and fallback source"
+    );
+
+    let primary = FFMPEG_SOURCES[0];
+    let primary_zip = SafeHttpUrl::parse(primary.zip_url).expect("primary zip url");
+    assert!(
+        primary_zip.host().eq_ignore_ascii_case("github.com"),
+        "primary FFmpeg source should use GitHub Releases CDN"
+    );
+
+    for source in FFMPEG_SOURCES {
+        let zip_url = SafeHttpUrl::parse(source.zip_url).expect("zip url");
+        let sha_url = SafeHttpUrl::parse(source.sha_url).expect("sha url");
+        assert!(validate_tool_download_url(&zip_url).is_ok());
+        assert!(validate_tool_download_url(&sha_url).is_ok());
+        assert!(!source.checksum_filename.is_empty());
+    }
+
+    let payload = b"btbn-ffmpeg-archive";
+    let hex = format!("{:x}", Sha256::digest(payload));
+    let btbn_manifest = format!(
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb  ffmpeg-master-latest-linux64-gpl.tar.xz\n\
+         {hex}  {}\n",
+        primary.checksum_filename
+    );
+    let parsed = parse_sha256_for_filename(&btbn_manifest, primary.checksum_filename)
+        .expect("parse btbn checksum");
+    assert_eq!(parsed, hex);
 }
 
 #[test]
