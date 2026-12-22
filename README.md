@@ -2,7 +2,7 @@
 
 **Vela**, DRM'siz video ve ses akışlarını hız düşmeden, ses takılmadan ve yarım kalmadan indiren **Rust + Tauri v2 + Svelte 5** tabanlı native Windows masaüstü medya indiricisidir.
 
-> **Sürüm:** `v1.0.4` · **Mimari:** Portsuz Masaüstü + Chrome MV3 Native Messaging Köprüsü
+> **Sürüm:** `v1.0.5` · **Mimari:** Portsuz Masaüstü + Chrome MV3 Native Messaging Köprüsü
 
 ---
 
@@ -20,7 +20,7 @@
 
 ## Hızlı Kurulum (Windows)
 
-1. **Releases** sayfasından `Vela-v1.0.4-windows-x64.zip` paketini indirin ve sabit bir klasöre (ör. `C:\Uygulamalar\Vela`) çıkarın (`Vela.exe` ve `vela-bridge.exe` aynı klasörde kalmalıdır).
+1. **Releases** sayfasından `Vela-v1.0.5-windows-x64.zip` paketini indirin ve sabit bir klasöre (ör. `C:\Uygulamalar\Vela`) çıkarın (`Vela.exe` ve `vela-bridge.exe` aynı klasörde kalmalıdır).
 2. **`Vela.exe`** dosyasını çalıştırın; ilk açılışta sağ üstteki **"Araçları Kur"** butonuna tıklayarak `yt-dlp`, `ffmpeg` ve `ffprobe` araçlarını kurun.
 3. **Tarayıcı Eklentisi (İsteğe Bağlı):**
    - Tarayıcıda `chrome://extensions` adresini açıp **Geliştirici Modu**'nu etkinleştirin.

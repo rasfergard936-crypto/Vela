@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Vela Video Köprüsü",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Tarayıcıdaki video ve ses akışlarını açık port veya anahtar olmadan doğrudan Vela masaüstü uygulamasına aktarır.",
   "icons": {
     "32": "icons/icon-32.png",
