@@ -3,14 +3,15 @@ use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 use vela_core::bridge::{BridgeAction, BRIDGE_WAKEUP_ARG};
 use vela_core::error::CoreError;
-use vela_engine::bridge_resolver::{resolve_bridge_media, BridgeResolveInput};
+use vela_engine::bridge_resolver::BridgeResolveInput;
+use vela_engine::catalog_resolver::resolve_bridge_catalog;
 use vela_engine::error::EngineError;
 use vela_engine::http_client::HttpClientConfig;
 use vela_engine::pipeline::JobProgressEvent;
 use vela_store::BridgeInboxRecord;
 
 use crate::job_runner::create_and_spawn_job;
-use crate::settings::load_app_settings;
+use crate::settings::{load_app_settings, media_preferences_from_settings};
 use crate::state::{AppState, ResolvedEntry, ResolvedMediaDto};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +76,7 @@ pub async fn process_pending_bridge_items(
     }
 
     let settings = load_app_settings(&state.store, &state.default_output_dir);
+    let prefs = media_preferences_from_settings(&settings);
     for record in records {
         if record.is_drm {
             tracing::warn!(
@@ -88,7 +90,7 @@ pub async fn process_pending_bridge_items(
 
         let headers: Vec<(String, String)> =
             serde_json::from_str(&record.headers_json).unwrap_or_default();
-        let resolve_res = resolve_bridge_media(
+        let resolve_res = resolve_bridge_catalog(
             BridgeResolveInput {
                 source_url: record.source_url.clone(),
                 base_url: record.base_url.clone(),
@@ -102,11 +104,12 @@ pub async fn process_pending_bridge_items(
             &state.process_job,
             HttpClientConfig::default(),
             settings.default_format_profile,
+            &prefs,
         )
         .await;
 
-        let media = match resolve_res {
-            Ok(m) => m,
+        let bundle = match resolve_res {
+            Ok(b) => b,
             Err(EngineError::Core(CoreError::DrmProtected(reason)))
             | Err(EngineError::Tool(vela_tools::error::ToolError::DrmProtected(reason))) => {
                 tracing::warn!(
@@ -136,7 +139,9 @@ pub async fn process_pending_bridge_items(
 
         let entry = ResolvedEntry {
             source_url: record.source_url.clone(),
-            media,
+            catalog: bundle.catalog,
+            selection: bundle.selection,
+            media: bundle.media,
         };
 
         match record.action {

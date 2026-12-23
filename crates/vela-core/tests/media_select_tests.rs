@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use vela_core::error::CoreError;
 use vela_core::media_select::{
     scoped_headers_from_pairs, select_media_plan, RawFormat, RawMediaInfo, SelectedStreamPlan,
@@ -28,7 +26,6 @@ fn fmt(
     RawFormat {
         format_id: id.to_string(),
         url: Some(url.to_string()),
-        manifest_url: None,
         protocol: Some(protocol.to_string()),
         ext: Some(ext.to_string()),
         vcodec: Some(vcodec.to_string()),
@@ -36,10 +33,7 @@ fn fmt(
         width: height.map(|h| h * 16 / 9),
         height,
         tbr,
-        filesize: None,
-        filesize_approx: None,
-        has_drm: None,
-        http_headers: HashMap::new(),
+        ..Default::default()
     }
 }
 
@@ -47,17 +41,8 @@ fn fmt(
 fn selects_highest_h264_plus_aac_direct_streams_for_mp4_universal() {
     let raw = RawMediaInfo {
         title: Some("CON: Sample Video?".to_string()),
-        webpage_url: None,
         duration: Some(125.5),
         thumbnail: Some("https://i.ytimg.com/vi/abc/hqdefault.jpg".to_string()),
-        url: None,
-        protocol: None,
-        ext: None,
-        vcodec: None,
-        acodec: None,
-        has_drm: None,
-        _has_drm: None,
-        http_headers: HashMap::new(),
         formats: vec![
             fmt(
                 "sb0",
@@ -105,7 +90,7 @@ fn selects_highest_h264_plus_aac_direct_streams_for_mp4_universal() {
                 Some(160.0),
             ),
         ],
-        requested_formats: Vec::new(),
+        ..Default::default()
     };
 
     let resolved = select_media_plan(raw).expect("plan");
@@ -132,17 +117,7 @@ fn selects_highest_h264_plus_aac_direct_streams_for_mp4_universal() {
 fn selects_separate_hls_streams_and_falls_back_to_mkv_for_vp9_opus() {
     let raw_hls = RawMediaInfo {
         title: Some("HLS Separate".to_string()),
-        webpage_url: None,
         duration: Some(60.0),
-        thumbnail: None,
-        url: None,
-        protocol: None,
-        ext: None,
-        vcodec: None,
-        acodec: None,
-        has_drm: None,
-        _has_drm: None,
-        http_headers: HashMap::new(),
         formats: vec![
             fmt(
                 "h264",
@@ -163,7 +138,7 @@ fn selects_separate_hls_streams_and_falls_back_to_mkv_for_vp9_opus() {
                 Some(128.0),
             ),
         ],
-        requested_formats: Vec::new(),
+        ..Default::default()
     };
 
     let resolved = select_media_plan(raw_hls).expect("hls plan");
@@ -179,17 +154,6 @@ fn selects_separate_hls_streams_and_falls_back_to_mkv_for_vp9_opus() {
 
     let raw_vp9 = RawMediaInfo {
         title: Some("VP9 Opus".to_string()),
-        webpage_url: None,
-        duration: None,
-        thumbnail: None,
-        url: None,
-        protocol: None,
-        ext: None,
-        vcodec: None,
-        acodec: None,
-        has_drm: None,
-        _has_drm: None,
-        http_headers: HashMap::new(),
         formats: vec![
             fmt(
                 "vp9",
@@ -210,7 +174,7 @@ fn selects_separate_hls_streams_and_falls_back_to_mkv_for_vp9_opus() {
                 Some(160.0),
             ),
         ],
-        requested_formats: Vec::new(),
+        ..Default::default()
     };
 
     let resolved_mkv = select_media_plan(raw_vp9).expect("mkv plan");
@@ -221,19 +185,8 @@ fn selects_separate_hls_streams_and_falls_back_to_mkv_for_vp9_opus() {
 fn rejects_drm_and_unsafe_urls_and_scopes_sensitive_headers() {
     let drm = RawMediaInfo {
         title: Some("Protected".to_string()),
-        webpage_url: None,
-        duration: None,
-        thumbnail: None,
-        url: None,
-        protocol: None,
-        ext: None,
-        vcodec: None,
-        acodec: None,
         has_drm: Some(true),
-        _has_drm: None,
-        http_headers: HashMap::new(),
-        formats: Vec::new(),
-        requested_formats: Vec::new(),
+        ..Default::default()
     };
     assert!(matches!(
         select_media_plan(drm),
@@ -242,19 +195,12 @@ fn rejects_drm_and_unsafe_urls_and_scopes_sensitive_headers() {
 
     let unsafe_url = RawMediaInfo {
         title: Some("Evil".to_string()),
-        webpage_url: None,
-        duration: None,
-        thumbnail: None,
         url: Some("file:///C:/Windows/win.ini".to_string()),
         protocol: Some("https".to_string()),
         ext: Some("mp4".to_string()),
         vcodec: Some("avc1".to_string()),
         acodec: Some("mp4a".to_string()),
-        has_drm: None,
-        _has_drm: None,
-        http_headers: HashMap::new(),
-        formats: Vec::new(),
-        requested_formats: Vec::new(),
+        ..Default::default()
     };
     assert!(matches!(
         select_media_plan(unsafe_url),

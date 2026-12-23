@@ -121,12 +121,43 @@ impl DashEngine {
         job_id: Option<String>,
         initial_min_pct: Option<f64>,
     ) -> Result<(DownloadReport, bool), EngineError> {
+        self.download_dash_url_selected(
+            url,
+            profile,
+            None,
+            None,
+            output_dir,
+            progress_tx,
+            stop_rx,
+            store,
+            job_id,
+            initial_min_pct,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_dash_url_selected(
+        &self,
+        url: &SafeHttpUrl,
+        profile: FormatProfile,
+        video_track_id: Option<&str>,
+        audio_track_id: Option<&str>,
+        output_dir: &Path,
+        progress_tx: &watch::Sender<DownloadProgress>,
+        stop_rx: watch::Receiver<StopSignal>,
+        store: Option<Arc<Store>>,
+        job_id: Option<String>,
+        initial_min_pct: Option<f64>,
+    ) -> Result<(DownloadReport, bool), EngineError> {
         let doc = self.fetch_mpd_bytes(url).await?;
-        self.download_dash_manifest_bytes(
+        self.download_dash_manifest_bytes_selected(
             &doc.final_url,
             url.origin(),
             &doc.bytes,
             profile,
+            video_track_id,
+            audio_track_id,
             output_dir,
             progress_tx,
             stop_rx,
@@ -151,8 +182,46 @@ impl DashEngine {
         job_id: Option<String>,
         initial_min_pct: Option<f64>,
     ) -> Result<(DownloadReport, bool), EngineError> {
+        self.download_dash_manifest_bytes_selected(
+            base_url,
+            request_origin,
+            bytes,
+            profile,
+            None,
+            None,
+            output_dir,
+            progress_tx,
+            stop_rx,
+            store,
+            job_id,
+            initial_min_pct,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn download_dash_manifest_bytes_selected(
+        &self,
+        base_url: &SafeHttpUrl,
+        request_origin: Origin,
+        bytes: &[u8],
+        profile: FormatProfile,
+        video_track_id: Option<&str>,
+        audio_track_id: Option<&str>,
+        output_dir: &Path,
+        progress_tx: &watch::Sender<DownloadProgress>,
+        stop_rx: watch::Receiver<StopSignal>,
+        store: Option<Arc<Store>>,
+        job_id: Option<String>,
+        initial_min_pct: Option<f64>,
+    ) -> Result<(DownloadReport, bool), EngineError> {
         let manifest = parse_dash_manifest(base_url, bytes)?;
-        let sel = manifest.select_tracks(profile)?;
+        let sel = manifest.select_tracks_for(
+            profile,
+            video_track_id,
+            audio_track_id,
+            vela_core::tracks::AudioLanguagePreference::Original,
+        )?;
         let audio_copy_ok = sel.audio_copy_ok;
 
         let mut specs = Vec::new();

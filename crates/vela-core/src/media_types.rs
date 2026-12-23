@@ -3,10 +3,22 @@ use std::collections::HashMap;
 use serde::Deserialize;
 
 use crate::path::SanitizedFilename;
+use crate::subtitle::SubtitleSourcePlan;
+use crate::tracks::{AudioTrackMetadata, SubtitleDeliveryMode};
 use crate::types::{EngineKind, FormatProfile, OutputContainer};
 use crate::url::{Origin, SafeHttpUrl, ScopedHeaders};
 
 #[derive(Debug, Clone, Deserialize)]
+pub struct RawSubtitle {
+    #[serde(default)]
+    pub ext: Option<String>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct RawMediaInfo {
     pub title: Option<String>,
     #[serde(default)]
@@ -18,6 +30,8 @@ pub struct RawMediaInfo {
     pub ext: Option<String>,
     pub vcodec: Option<String>,
     pub acodec: Option<String>,
+    #[serde(default)]
+    pub language: Option<String>,
     pub has_drm: Option<bool>,
     #[serde(rename = "_has_drm")]
     pub _has_drm: Option<bool>,
@@ -27,9 +41,13 @@ pub struct RawMediaInfo {
     pub formats: Vec<RawFormat>,
     #[serde(default)]
     pub requested_formats: Vec<RawFormat>,
+    #[serde(default)]
+    pub subtitles: HashMap<String, Vec<RawSubtitle>>,
+    #[serde(default)]
+    pub automatic_captions: HashMap<String, Vec<RawSubtitle>>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct RawFormat {
     #[serde(default)]
     pub format_id: String,
@@ -42,9 +60,23 @@ pub struct RawFormat {
     pub acodec: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    #[serde(default)]
+    pub fps: Option<f64>,
     pub tbr: Option<f64>,
+    #[serde(default)]
+    pub abr: Option<f64>,
     pub filesize: Option<u64>,
     pub filesize_approx: Option<u64>,
+    #[serde(default)]
+    pub language: Option<String>,
+    #[serde(default)]
+    pub language_preference: Option<i32>,
+    #[serde(default)]
+    pub format_note: Option<String>,
+    #[serde(default)]
+    pub audio_channels: Option<u32>,
+    #[serde(default)]
+    pub dynamic_range: Option<String>,
     pub has_drm: Option<bool>,
     #[serde(default)]
     pub http_headers: HashMap<String, String>,
@@ -61,6 +93,10 @@ pub struct ResolvedMedia {
     pub container: OutputContainer,
     pub format_profile: FormatProfile,
     pub audio_copy_ok: bool,
+    pub quality_label: String,
+    pub audio_meta: Option<AudioTrackMetadata>,
+    pub subtitles: Vec<SubtitleSourcePlan>,
+    pub subtitle_delivery: SubtitleDeliveryMode,
     pub plan: SelectedStreamPlan,
 }
 
@@ -80,6 +116,8 @@ pub enum SelectedStreamPlan {
         url: SafeHttpUrl,
         headers: Vec<(String, String)>,
         format_profile: FormatProfile,
+        video_track_id: Option<String>,
+        audio_track_id: Option<String>,
     },
     DirectSeparate {
         video_url: SafeHttpUrl,
@@ -110,10 +148,18 @@ pub enum SelectedStreamPlan {
         raw_xml: String,
         headers: Vec<(String, String)>,
         format_profile: FormatProfile,
+        video_track_id: Option<String>,
+        audio_track_id: Option<String>,
     },
     YtdlpFallback {
         source_url: SafeHttpUrl,
         format_profile: FormatProfile,
+        quality_max_height: Option<u32>,
+        audio_language: Option<String>,
+        audio_prefer_original: bool,
+        subtitle_langs: Vec<String>,
+        include_auto_subs: bool,
+        subtitle_delivery: SubtitleDeliveryMode,
     },
 }
 

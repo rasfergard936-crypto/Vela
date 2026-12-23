@@ -112,6 +112,7 @@ pub fn run() {
             commands_bridge::open_extension_folder,
             commands_bridge::consume_bridge_inbox,
             commands::resolve_url,
+            commands::update_resolved_selection,
             commands::rename_resolved_media,
             commands::remove_resolved_media,
             commands::start_download,

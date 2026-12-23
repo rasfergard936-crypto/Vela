@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod bridge_resolver;
+pub mod catalog_resolver;
 pub mod checkpoint;
 pub mod crypto;
 pub mod dash_downloader;
@@ -27,4 +28,5 @@ pub mod segmented;
 pub(crate) mod stream_helpers;
 pub(crate) mod stream_progress;
 pub(crate) mod stream_runner;
+pub mod subtitle_fetch;
 pub(crate) mod url_refresh;

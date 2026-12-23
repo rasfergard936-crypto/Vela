@@ -10,6 +10,7 @@ pub enum ValidatedManifest {
 pub struct MasterPlaylist {
     pub variants: Vec<VariantStream>,
     pub audio_renditions: Vec<AudioRendition>,
+    pub subtitle_renditions: Vec<SubtitleRendition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +20,7 @@ pub struct VariantStream {
     pub resolution: Option<(u32, u32)>,
     pub codecs: Option<String>,
     pub audio_group: Option<String>,
+    pub subtitles_group: Option<String>,
     pub paired_audio: Option<AudioRendition>,
     pub needs_separate_audio: bool,
 }
@@ -30,6 +32,19 @@ pub struct AudioRendition {
     pub name: String,
     pub language: Option<String>,
     pub is_default: bool,
+    pub is_explicit_default: bool,
+    pub characteristics: Option<String>,
+    pub channels: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubtitleRendition {
+    pub url: SafeHttpUrl,
+    pub group_id: String,
+    pub name: String,
+    pub language: Option<String>,
+    pub is_default: bool,
+    pub is_forced: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

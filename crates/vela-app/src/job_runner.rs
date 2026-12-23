@@ -121,7 +121,11 @@ pub async fn create_and_spawn_job(
             thumbnail_url: thumbnail_url.clone(),
             output_dir: settings.download_dir.clone(),
             format_profile: entry.media.format_profile,
-            quality_target: "best".to_string(),
+            quality_target: if entry.media.quality_label.trim().is_empty() {
+                "best".to_string()
+            } else {
+                entry.media.quality_label.clone()
+            },
             engine_kind: entry.media.engine_kind,
             duration_sec: entry.media.duration_secs,
         })

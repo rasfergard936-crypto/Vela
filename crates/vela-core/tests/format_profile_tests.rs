@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::path::Path;
 
 use vela_core::error::{CoreError, ErrorCode};
@@ -34,7 +33,6 @@ fn make_fmt(
     RawFormat {
         format_id: id.to_string(),
         url: Some(url.to_string()),
-        manifest_url: None,
         protocol: Some(protocol.to_string()),
         ext: Some(ext.to_string()),
         vcodec: Some(vcodec.to_string()),
@@ -42,29 +40,16 @@ fn make_fmt(
         width: height.map(|h| h * 16 / 9),
         height,
         tbr,
-        filesize: None,
-        filesize_approx: None,
-        has_drm: None,
-        http_headers: HashMap::new(),
+        ..Default::default()
     }
 }
 
 fn sample_raw_info(formats: Vec<RawFormat>) -> RawMediaInfo {
     RawMediaInfo {
         title: Some("Sample Title".to_string()),
-        webpage_url: None,
         duration: Some(90.0),
-        thumbnail: None,
-        url: None,
-        protocol: None,
-        ext: None,
-        vcodec: None,
-        acodec: None,
-        has_drm: None,
-        _has_drm: None,
-        http_headers: HashMap::new(),
         formats,
-        requested_formats: Vec::new(),
+        ..Default::default()
     }
 }
 

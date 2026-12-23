@@ -229,9 +229,19 @@ async fn pipeline_executes_ytdlp_fallback_and_verifies_output() {
         container: OutputContainer::Mp4,
         format_profile: FormatProfile::Mp4Universal,
         audio_copy_ok: false,
+        quality_label: "En İyi".to_string(),
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         plan: SelectedStreamPlan::YtdlpFallback {
             source_url: url,
             format_profile: FormatProfile::Mp4Universal,
+            quality_max_height: None,
+            audio_language: None,
+            audio_prefer_original: true,
+            subtitle_langs: Vec::new(),
+            include_auto_subs: false,
+            subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         },
     };
 
@@ -343,6 +353,10 @@ async fn shared_bandwidth_limiter_throttles_two_concurrent_jobs_together() {
                         container: OutputContainer::Mp4,
                         format_profile: FormatProfile::Mp4Universal,
                         audio_copy_ok: false,
+                        quality_label: "En İyi".to_string(),
+                        audio_meta: None,
+                        subtitles: Vec::new(),
+                        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
                         plan: SelectedStreamPlan::DirectSeparate {
                             video_url: url,
                             audio_url: None,

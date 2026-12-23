@@ -82,7 +82,7 @@ pub async fn resolve_media_url_with_profile(
     res
 }
 
-fn classify_resolve_route(lower_path: &str) -> &'static str {
+pub(crate) fn classify_resolve_route(lower_path: &str) -> &'static str {
     if lower_path.ends_with(".m3u8") {
         "native_hls"
     } else if lower_path.ends_with(".mpd") {
@@ -163,6 +163,10 @@ async fn resolve_native_hls(
         container,
         format_profile,
         audio_copy_ok,
+        quality_label: res_tag,
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         plan,
     })
 }
@@ -191,15 +195,21 @@ async fn resolve_native_dash(
         container: insp.container,
         format_profile,
         audio_copy_ok: insp.audio_copy_ok,
+        quality_label: res_tag,
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         plan: SelectedStreamPlan::DashManifest {
             url: url.clone(),
             headers: Vec::new(),
             format_profile,
+            video_track_id: None,
+            audio_track_id: None,
         },
     })
 }
 
-fn resolve_native_direct(
+pub(crate) fn resolve_native_direct(
     url: &SafeHttpUrl,
     lower_path: &str,
     format_profile: FormatProfile,
@@ -254,11 +264,15 @@ fn resolve_native_direct(
         container,
         format_profile,
         audio_copy_ok,
+        quality_label: "En İyi".to_string(),
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         plan,
     }
 }
 
-fn filename_from_url(url: &SafeHttpUrl, fallback: &str) -> String {
+pub(crate) fn filename_from_url(url: &SafeHttpUrl, fallback: &str) -> String {
     let path_part = url.as_str().split('?').next().unwrap_or("");
     let last = path_part.rsplit('/').next().unwrap_or("").trim();
     let stem = last.rsplit_once('.').map_or(last, |(s, _)| s).trim();

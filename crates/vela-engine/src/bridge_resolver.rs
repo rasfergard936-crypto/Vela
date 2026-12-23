@@ -198,6 +198,10 @@ fn resolve_inline_manifest(
                     container,
                     format_profile,
                     audio_copy_ok,
+                    quality_label: res_tag,
+                    audio_meta: None,
+                    subtitles: Vec::new(),
+                    subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
                     plan,
                 })
             }
@@ -218,6 +222,10 @@ fn resolve_inline_manifest(
                     container,
                     format_profile,
                     audio_copy_ok: format_profile == FormatProfile::AudioM4a,
+                    quality_label: "En İyi".to_string(),
+                    audio_meta: None,
+                    subtitles: Vec::new(),
+                    subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
                     plan: SelectedStreamPlan::InlineHlsMedia {
                         base_url: base_url.clone(),
                         raw_manifest: body.to_string(),
@@ -247,11 +255,17 @@ fn resolve_inline_manifest(
                 container,
                 format_profile,
                 audio_copy_ok: sel.audio_copy_ok,
+                quality_label: res_tag,
+                audio_meta: None,
+                subtitles: Vec::new(),
+                subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
                 plan: SelectedStreamPlan::InlineDashManifest {
                     base_url: base_url.clone(),
                     raw_xml: body.to_string(),
                     headers,
                     format_profile,
+                    video_track_id: sel.video.map(|v| v.id),
+                    audio_track_id: sel.audio.map(|a| a.id),
                 },
             })
         }

@@ -10,6 +10,51 @@ export type ActiveTab = 'ready' | 'downloads' | 'archive';
 
 export type ArchiveStatusFilter = 'completed' | 'failed' | 'cancelled' | 'all';
 
+export type AudioTrackRole = 'original' | 'default' | 'dub' | 'auto_dub' | 'descriptive';
+
+export type AudioLanguagePreference = 'original' | 'turkish' | 'english';
+
+export type SubtitleDeliveryMode = 'embed' | 'sidecar' | 'both';
+
+export interface VideoQualityOption {
+  id: string;
+  label: string;
+  detail: string;
+  height: number;
+  fps: number | null;
+  codec: string | null;
+  estimated_bytes: number | null;
+  requires_mkv: boolean;
+}
+
+export interface AudioTrackOption {
+  id: string;
+  label: string;
+  language: string | null;
+  role: AudioTrackRole;
+  is_original: boolean;
+  is_default: boolean;
+  channels: number | null;
+}
+
+export interface SubtitleTrackOption {
+  id: string;
+  label: string;
+  language: string;
+  iso639_2: string;
+  is_auto: boolean;
+  is_forced: boolean;
+  format: string;
+}
+
+export interface MediaSelection {
+  format_profile: FormatProfile;
+  quality_id: string | null;
+  audio_track_id: string | null;
+  subtitle_ids: string[];
+  subtitle_delivery: SubtitleDeliveryMode;
+}
+
 export interface AppSettingsDto {
   download_dir: string;
   default_format_profile: FormatProfile;
@@ -17,6 +62,9 @@ export interface AppSettingsDto {
   max_bandwidth_mbps: number | null;
   theme: ThemeMode;
   notifications_enabled: boolean;
+  audio_preference: AudioLanguagePreference;
+  default_subtitle_lang: string | null;
+  subtitle_delivery: SubtitleDeliveryMode;
 }
 
 export interface TransferSettingsDto {
@@ -64,6 +112,10 @@ export interface ResolvedMediaDto {
   format_profile: FormatProfile;
   engine_kind: EngineKind;
   default_output_dir: string;
+  available_qualities: VideoQualityOption[];
+  available_audio_tracks: AudioTrackOption[];
+  available_subtitles: SubtitleTrackOption[];
+  selection: MediaSelection;
 }
 
 export interface JobProgressEvent {

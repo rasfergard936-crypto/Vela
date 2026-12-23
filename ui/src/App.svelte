@@ -34,6 +34,7 @@
     FormatProfile,
     JobProgressEvent,
     JobSummaryDto,
+    MediaSelection,
     ResolvedMediaDto,
     ToolInstallProgressDto,
     ToolStatusDto,
@@ -197,6 +198,16 @@
     readyItems = readyItems.map((item) => (item.token === token ? updated : item));
   }
 
+  async function handleUpdateSelection(token: string, selection: MediaSelection) {
+    errorMsg = null;
+    try {
+      const updated = await ipc.updateResolvedSelection(token, selection);
+      readyItems = readyItems.map((item) => (item.token === token ? updated : item));
+    } catch (err) {
+      errorMsg = String(err);
+    }
+  }
+
   async function handleRemoveReady(token: string) {
     readyItems = readyItems.filter((item) => item.token !== token);
     try {
@@ -324,6 +335,7 @@
           onStart={handleStartDownload}
           onRemove={handleRemoveReady}
           onRename={handleRenameReady}
+          onUpdateSelection={handleUpdateSelection}
         />
       {:else if activeTab === 'downloads'}
         <div class="section-header">

@@ -188,7 +188,7 @@ fn parses_hls_manifest_with_utf8_bom_and_leading_blank_lines() {
 }
 
 #[test]
-fn prefers_turkish_audio_rendition_over_english_default() {
+fn respects_explicit_default_audio_and_allows_language_preference() {
     let base = SafeHttpUrl::parse("https://cdn.example.com/v1/master.m3u8").unwrap();
     let m3u8 = "\
 #EXTM3U
@@ -204,10 +204,26 @@ video/1080p.m3u8
         panic!("expected master playlist");
     };
     let paired = master.variants[0].paired_audio.as_ref().unwrap();
-    assert_eq!(paired.language.as_deref(), Some("tr"));
+    assert_eq!(paired.language.as_deref(), Some("en"));
     assert_eq!(
         paired.url.as_str(),
-        "https://cdn.example.com/v1/audio/tr.m3u8"
+        "https://cdn.example.com/v1/audio/en.m3u8"
+    );
+
+    let parsed_tr =
+        vela_core::manifest::parse_hls_manifest_with_prefs(&base, m3u8.as_bytes(), &["tr"])
+            .unwrap();
+    let ValidatedManifest::Master(tr_master) = parsed_tr else {
+        panic!("expected master playlist");
+    };
+    assert_eq!(
+        tr_master.variants[0]
+            .paired_audio
+            .as_ref()
+            .unwrap()
+            .language
+            .as_deref(),
+        Some("tr")
     );
 
     let parsed_custom =

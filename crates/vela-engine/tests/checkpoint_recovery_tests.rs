@@ -99,6 +99,10 @@ async fn hls_pause_and_resume_redownloads_zero_completed_segments() {
         container: OutputContainer::Mp4,
         format_profile: FormatProfile::Mp4Universal,
         audio_copy_ok: false,
+        quality_label: "En İyi".to_string(),
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         plan: SelectedStreamPlan::HlsMaster {
             url: master_url,
             headers: Vec::new(),
@@ -258,6 +262,10 @@ async fn hls_rate_limit_exhausted_preserves_checkpoint_and_retry_redownloads_zer
         container: OutputContainer::Mp4,
         format_profile: FormatProfile::Mp4Universal,
         audio_copy_ok: false,
+        quality_label: "En İyi".to_string(),
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         plan: SelectedStreamPlan::HlsMaster {
             url: master_url,
             headers: Vec::new(),

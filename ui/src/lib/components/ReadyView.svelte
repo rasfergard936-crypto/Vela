@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { ResolvedMediaDto } from '../types';
+  import type { MediaSelection, ResolvedMediaDto } from '../types';
   import ReadyCard from './ReadyCard.svelte';
 
   interface Props {
@@ -7,9 +7,10 @@
     onStart: (token: string) => void;
     onRemove: (token: string) => void;
     onRename: (token: string, newTitle: string) => Promise<void>;
+    onUpdateSelection: (token: string, selection: MediaSelection) => Promise<void>;
   }
 
-  let { items, onStart, onRemove, onRename }: Props = $props();
+  let { items, onStart, onRemove, onRename, onUpdateSelection }: Props = $props();
 </script>
 
 {#if items.length === 0}
@@ -20,7 +21,7 @@
 {:else}
   <div class="cards-stack">
     {#each items as item (item.token)}
-      <ReadyCard {item} {onStart} {onRemove} {onRename} />
+      <ReadyCard {item} {onStart} {onRemove} {onRename} {onUpdateSelection} />
     {/each}
   </div>
 {/if}

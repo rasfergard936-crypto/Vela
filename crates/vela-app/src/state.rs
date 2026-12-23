@@ -5,7 +5,11 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{watch, Mutex, Semaphore};
+use vela_core::media_catalog::ResolvedCatalog;
 use vela_core::media_select::ResolvedMedia;
+use vela_core::tracks::{
+    AudioTrackOption, MediaSelection, SubtitleTrackOption, VideoQualityOption,
+};
 use vela_core::types::{EngineKind, FormatProfile, SpeedProfile};
 use vela_engine::rate_control::{BandwidthLimiter, RegulatorConfig, StopSignal};
 use vela_engine::regulator::HostRegulator;
@@ -62,10 +66,15 @@ pub struct ResolvedMediaDto {
     pub format_profile: FormatProfile,
     pub engine_kind: EngineKind,
     pub default_output_dir: String,
+    pub available_qualities: Vec<VideoQualityOption>,
+    pub available_audio_tracks: Vec<AudioTrackOption>,
+    pub available_subtitles: Vec<SubtitleTrackOption>,
+    pub selection: MediaSelection,
 }
 
 impl ResolvedMediaDto {
     pub fn from_entry(token: String, entry: &ResolvedEntry, default_output_dir: String) -> Self {
+        let opts = entry.catalog.options(entry.selection.format_profile);
         Self {
             token,
             source_url: entry.source_url.clone(),
@@ -82,6 +91,10 @@ impl ResolvedMediaDto {
             format_profile: entry.media.format_profile,
             engine_kind: entry.media.engine_kind,
             default_output_dir,
+            available_qualities: opts.qualities,
+            available_audio_tracks: opts.audio_tracks,
+            available_subtitles: opts.subtitles,
+            selection: entry.selection.clone(),
         }
     }
 }
@@ -150,6 +163,8 @@ impl From<JobRecord> for JobSummaryDto {
 #[derive(Debug, Clone)]
 pub struct ResolvedEntry {
     pub source_url: String,
+    pub catalog: ResolvedCatalog,
+    pub selection: MediaSelection,
     pub media: ResolvedMedia,
 }
 

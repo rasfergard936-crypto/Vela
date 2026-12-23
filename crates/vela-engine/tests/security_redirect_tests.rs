@@ -253,6 +253,10 @@ async fn pipeline_rejects_forbidden_output_dir_before_network_io() {
         container: OutputContainer::Mp4,
         format_profile: FormatProfile::Mp4Universal,
         audio_copy_ok: false,
+        quality_label: "En İyi".to_string(),
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         plan: SelectedStreamPlan::DirectSeparate {
             video_url: url,
             audio_url: None,

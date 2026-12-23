@@ -113,9 +113,19 @@ pub async fn resume_job_pipeline_with_runtime(
                         ..
                     }
                 ),
+                quality_label: job.quality_target.clone(),
+                audio_meta: None,
+                subtitles: Vec::new(),
+                subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
                 plan: SelectedStreamPlan::YtdlpFallback {
                     source_url: source_url.clone(),
                     format_profile: job.format_profile,
+                    quality_max_height: None,
+                    audio_language: None,
+                    audio_prefer_original: true,
+                    subtitle_langs: Vec::new(),
+                    include_auto_subs: false,
+                    subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
                 },
             }
         } else {

@@ -10,7 +10,7 @@ use vela_core::types::{EngineKind, FormatProfile, TransferOptions};
 use vela_core::StreamKind;
 use vela_store::Store;
 use vela_tools::error::ToolError;
-use vela_tools::muxer::{MuxInput, MuxRequest};
+use vela_tools::muxer::{MuxInput, MuxRequest, MuxSubtitleInput, MuxTrackMetadata};
 use vela_tools::paths::ToolPaths;
 use vela_tools::win_job::ProcessJob;
 
@@ -306,12 +306,17 @@ pub(crate) fn build_mux_request(
     ctx: &PipelineContext,
     work_dir: &Path,
     fetched: FetchedMedia,
+    subtitles: Vec<MuxSubtitleInput>,
 ) -> (u64, bool, MuxRequest) {
     let output_path = allocate_unique_output_path(
         &ctx.output_dir,
         &ctx.media.sanitized_title,
         ctx.media.container.extension(),
     );
+    let audio_metadata = ctx.media.audio_meta.as_ref().map(|am| MuxTrackMetadata {
+        language_iso639_2: am.language_iso639_2.clone(),
+        title: am.label.clone(),
+    });
     match fetched {
         FetchedMedia::Segments {
             video_init,
@@ -339,7 +344,8 @@ pub(crate) fn build_mux_request(
                         segments: audio_files,
                         has_discontinuity: audio_has_discontinuity,
                     }),
-                    subtitles: Vec::new(),
+                    subtitles,
+                    audio_metadata,
                     output_path,
                     work_dir: work_dir.join("mux"),
                     container: ctx.media.container,
@@ -359,7 +365,8 @@ pub(crate) fn build_mux_request(
                 MuxRequest {
                     video: video_file.map(MuxInput::SingleFile),
                     audio: audio_file.map(MuxInput::SingleFile),
-                    subtitles: Vec::new(),
+                    subtitles,
+                    audio_metadata,
                     output_path,
                     work_dir: work_dir.join("mux"),
                     container: ctx.media.container,

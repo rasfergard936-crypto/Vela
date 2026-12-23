@@ -5,6 +5,7 @@ use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, watch};
+use vela_core::tracks::SubtitleDeliveryMode;
 use vela_core::types::FormatProfile;
 use vela_core::url::SafeHttpUrl;
 
@@ -26,6 +27,12 @@ pub struct YtdlpDownloadRequest {
     pub ffmpeg_path: PathBuf,
     pub format_profile: FormatProfile,
     pub max_bandwidth_bps: Option<u64>,
+    pub quality_max_height: Option<u32>,
+    pub audio_language: Option<String>,
+    pub audio_prefer_original: bool,
+    pub subtitle_langs: Vec<String>,
+    pub include_auto_subs: bool,
+    pub subtitle_delivery: SubtitleDeliveryMode,
 }
 
 #[derive(Debug, Clone)]
@@ -79,40 +86,92 @@ pub fn build_fallback_download_args(
         args.push(limit.to_string());
     }
 
+    let h_filter = req
+        .quality_max_height
+        .filter(|&h| h > 0)
+        .map_or_else(String::new, |h| format!("[height<={h}]"));
+    let a_filter = req
+        .audio_language
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map_or_else(String::new, |l| format!("[language^={l}]"));
+
     match req.format_profile {
         FormatProfile::Mp4Universal => {
+            let fmt = if !h_filter.is_empty() || !a_filter.is_empty() {
+                format!(
+                    "bv*{h_filter}[vcodec^=avc1]+ba{a_filter}[acodec^=mp4a]/bv*{h_filter}+ba{a_filter}/bv*{h_filter}+ba/b{h_filter}/b"
+                )
+            } else {
+                "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/b[ext=mp4]/bv*+ba/b".to_string()
+            };
             args.extend([
                 "-f".to_string(),
-                "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/b[ext=mp4]/bv*+ba/b".to_string(),
+                fmt,
                 "--merge-output-format".to_string(),
                 "mp4".to_string(),
             ]);
         }
         FormatProfile::MkvOriginal => {
+            let fmt = if !h_filter.is_empty() || !a_filter.is_empty() {
+                format!("bv*{h_filter}+ba{a_filter}/bv*{h_filter}+ba/b{h_filter}/b")
+            } else {
+                "bv*+ba/b".to_string()
+            };
             args.extend([
                 "-f".to_string(),
-                "bv*+ba/b".to_string(),
+                fmt,
                 "--merge-output-format".to_string(),
                 "mkv".to_string(),
             ]);
         }
         FormatProfile::AudioM4a => {
+            let fmt = if !a_filter.is_empty() {
+                format!("ba{a_filter}/ba/b")
+            } else {
+                "ba/b".to_string()
+            };
             args.extend([
                 "-f".to_string(),
-                "ba/b".to_string(),
+                fmt,
                 "--extract-audio".to_string(),
                 "--audio-format".to_string(),
                 "m4a".to_string(),
             ]);
         }
         FormatProfile::AudioMp3 => {
+            let fmt = if !a_filter.is_empty() {
+                format!("ba{a_filter}/ba/b")
+            } else {
+                "ba/b".to_string()
+            };
             args.extend([
                 "-f".to_string(),
-                "ba/b".to_string(),
+                fmt,
                 "--extract-audio".to_string(),
                 "--audio-format".to_string(),
                 "mp3".to_string(),
             ]);
+        }
+    }
+
+    if !req.subtitle_langs.is_empty() {
+        args.push("--write-subs".to_string());
+        if req.include_auto_subs {
+            args.push("--write-auto-subs".to_string());
+        }
+        args.push("--sub-langs".to_string());
+        args.push(req.subtitle_langs.join(","));
+        args.push("--convert-subs".to_string());
+        args.push("srt".to_string());
+        if !req.format_profile.is_audio_only()
+            && matches!(
+                req.subtitle_delivery,
+                SubtitleDeliveryMode::Embed | SubtitleDeliveryMode::Both
+            )
+        {
+            args.push("--embed-subs".to_string());
         }
     }
 

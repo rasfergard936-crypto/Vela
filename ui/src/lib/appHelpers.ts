@@ -11,7 +11,10 @@ export const DEFAULT_APP_SETTINGS: AppSettingsDto = {
   speed_profile: 'smart',
   max_bandwidth_mbps: null,
   theme: 'obsidian',
-  notifications_enabled: true
+  notifications_enabled: true,
+  audio_preference: 'original',
+  default_subtitle_lang: null,
+  subtitle_delivery: 'embed'
 };
 
 export function applyThemeAttribute(theme: AppSettingsDto['theme']): void {

@@ -8,6 +8,7 @@
     YtdlpUpdateResultDto
   } from '../types';
   import SettingsBridgeSection from './SettingsBridgeSection.svelte';
+  import SettingsMediaSection from './SettingsMediaSection.svelte';
   import SettingsToolsSection from './SettingsToolsSection.svelte';
 
   interface Props {
@@ -46,7 +47,10 @@
     speed_profile: 'smart',
     max_bandwidth_mbps: null,
     theme: 'obsidian',
-    notifications_enabled: true
+    notifications_enabled: true,
+    audio_preference: 'original',
+    default_subtitle_lang: null,
+    subtitle_delivery: 'embed'
   });
   let saving = $state(false);
   let saveError = $state<string | null>(null);
@@ -175,6 +179,8 @@
             </select>
           </div>
         </div>
+
+        <SettingsMediaSection {draft} onPatch={(patch) => void commitDraft(patch)} />
 
         <div class="field">
           <span class="field-label">Hız Profili</span>

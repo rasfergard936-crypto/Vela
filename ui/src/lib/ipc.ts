@@ -7,6 +7,7 @@ import type {
   FormatProfile,
   JobProgressEvent,
   JobSummaryDto,
+  MediaSelection,
   ResolvedMediaDto,
   ToolInstallProgressDto,
   ToolStatusDto,
@@ -58,6 +59,13 @@ export function resolveUrl(
   formatProfile?: FormatProfile
 ): Promise<ResolvedMediaDto> {
   return invoke<ResolvedMediaDto>('resolve_url', { url, formatProfile });
+}
+
+export function updateResolvedSelection(
+  token: string,
+  selection: MediaSelection
+): Promise<ResolvedMediaDto> {
+  return invoke<ResolvedMediaDto>('update_resolved_selection', { token, selection });
 }
 
 export function renameResolvedMedia(

@@ -26,10 +26,24 @@ pub enum MuxInput {
 }
 
 #[derive(Debug, Clone)]
+pub struct MuxTrackMetadata {
+    pub language_iso639_2: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MuxSubtitleInput {
+    pub path: PathBuf,
+    pub language_iso639_2: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct MuxRequest {
     pub video: Option<MuxInput>,
     pub audio: Option<MuxInput>,
-    pub subtitles: Vec<PathBuf>,
+    pub subtitles: Vec<MuxSubtitleInput>,
+    pub audio_metadata: Option<MuxTrackMetadata>,
     pub output_path: PathBuf,
     pub work_dir: PathBuf,
     pub container: OutputContainer,
@@ -85,6 +99,7 @@ pub async fn mux_single_pass_cancellable(
         video_in.as_ref(),
         audio_in.as_ref(),
         &req.subtitles,
+        req.audio_metadata.as_ref(),
         req.container,
         req.audio_copy_ok,
         &temp_out,
@@ -178,11 +193,13 @@ pub async fn mux_single_pass_cancellable(
     Ok(req.output_path.clone())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_ffmpeg_args(
     cmd: &mut Command,
     video_in: Option<&PreparedInput>,
     audio_in: Option<&PreparedInput>,
-    subtitles: &[PathBuf],
+    subtitles: &[MuxSubtitleInput],
+    audio_metadata: Option<&MuxTrackMetadata>,
     container: OutputContainer,
     audio_copy_ok: bool,
     temp_out: &Path,
@@ -198,7 +215,7 @@ fn build_ffmpeg_args(
         input_count += 1;
     }
     for sub in subtitles {
-        cmd.arg("-i").arg(sub);
+        cmd.arg("-i").arg(&sub.path);
     }
 
     match container {
@@ -214,7 +231,32 @@ fn build_ffmpeg_args(
             for idx in 0..subtitles.len() {
                 cmd.args(["-map", &format!("{}:0", input_count + idx)]);
             }
-            cmd.args(["-c", "copy"]);
+            if video_in.is_some() {
+                cmd.args(["-c:v", "copy"]);
+            }
+            cmd.args(["-c:a", "copy"]);
+            if !subtitles.is_empty() {
+                let sub_codec = if container == OutputContainer::Mp4 {
+                    "mov_text"
+                } else {
+                    "srt"
+                };
+                cmd.args(["-c:s", sub_codec]);
+                for (idx, sub) in subtitles.iter().enumerate() {
+                    let lang = if sub.language_iso639_2.trim().is_empty() {
+                        "und"
+                    } else {
+                        sub.language_iso639_2.trim()
+                    };
+                    cmd.args([&format!("-metadata:s:s:{idx}"), &format!("language={lang}")]);
+                    if !sub.title.trim().is_empty() {
+                        cmd.args([
+                            &format!("-metadata:s:s:{idx}"),
+                            &format!("title={}", sub.title.trim()),
+                        ]);
+                    }
+                }
+            }
             if container == OutputContainer::Mp4 {
                 if audio_in.is_some_and(PreparedInput::is_raw_adts) {
                     cmd.args(["-bsf:a", "aac_adtstoasc"]);
@@ -254,6 +296,18 @@ fn build_ffmpeg_args(
                 "-q:a",
                 "2",
             ]);
+        }
+    }
+
+    if let Some(meta) = audio_metadata {
+        let lang = if meta.language_iso639_2.trim().is_empty() {
+            "und"
+        } else {
+            meta.language_iso639_2.trim()
+        };
+        cmd.args(["-metadata:s:a:0", &format!("language={lang}")]);
+        if !meta.title.trim().is_empty() {
+            cmd.args(["-metadata:s:a:0", &format!("title={}", meta.title.trim())]);
         }
     }
 

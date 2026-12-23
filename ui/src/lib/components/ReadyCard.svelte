@@ -1,19 +1,31 @@
 <script lang="ts">
   import { formatDuration, formatProfileShort } from '../format';
-  import type { ResolvedMediaDto } from '../types';
+  import type { MediaSelection, ResolvedMediaDto } from '../types';
   import DetailDrawer from './DetailDrawer.svelte';
   import InlineTitle from './InlineTitle.svelte';
   import MediaThumbnail from './MediaThumbnail.svelte';
+  import TrackSelectorRow from './TrackSelectorRow.svelte';
 
   interface Props {
     item: ResolvedMediaDto;
     onStart: (token: string) => void;
     onRemove: (token: string) => void;
     onRename: (token: string, newTitle: string) => Promise<void>;
+    onUpdateSelection: (token: string, selection: MediaSelection) => Promise<void>;
   }
 
-  let { item, onStart, onRemove, onRename }: Props = $props();
+  let { item, onStart, onRemove, onRename, onUpdateSelection }: Props = $props();
   let expanded = $state(false);
+  let updatingSelection = $state(false);
+
+  async function handleSelectionChange(next: MediaSelection) {
+    updatingSelection = true;
+    try {
+      await onUpdateSelection(item.token, next);
+    } finally {
+      updatingSelection = false;
+    }
+  }
 </script>
 
 <article class="card">
@@ -56,7 +68,7 @@
     </div>
 
     <div class="actions">
-      <button type="button" class="btn primary small" onclick={() => onStart(item.token)}>
+      <button type="button" class="btn primary small" disabled={updatingSelection} onclick={() => onStart(item.token)}>
         İndir
       </button>
       <button
@@ -70,6 +82,8 @@
       </button>
     </div>
   </div>
+
+  <TrackSelectorRow {item} busy={updatingSelection} onChange={handleSelectionChange} />
 
   {#if expanded}
     <DetailDrawer

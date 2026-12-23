@@ -260,6 +260,8 @@ async fn dispatch_plan(
             url,
             headers,
             format_profile,
+            video_track_id,
+            audio_track_id,
         } => {
             let mut cfg = ctx.http_config.clone();
             if !headers.is_empty() {
@@ -267,9 +269,11 @@ async fn dispatch_plan(
             }
             let engine = DashEngine::with_runtime(cfg, regulator, Some(bw), headers.clone())?;
             let (r, _copy_ok) = engine
-                .download_dash_url(
+                .download_dash_url_selected(
                     url,
                     *format_profile,
+                    video_track_id.as_deref(),
+                    audio_track_id.as_deref(),
                     work_dir,
                     progress_tx,
                     ctx.stop_rx.clone(),
@@ -333,11 +337,8 @@ async fn dispatch_plan(
             }];
             run_direct_specs(ctx, work_dir, progress_tx, runtime, specs).await
         }
-        SelectedStreamPlan::YtdlpFallback {
-            source_url,
-            format_profile,
-        } => {
-            run_ytdlp_fallback_stage(ctx, work_dir, progress_tx, source_url, *format_profile).await
+        SelectedStreamPlan::YtdlpFallback { .. } => {
+            run_ytdlp_fallback_stage(ctx, work_dir, progress_tx, &ctx.media.plan).await
         }
         SelectedStreamPlan::InlineHlsMedia {
             base_url,
@@ -359,6 +360,8 @@ async fn dispatch_plan(
             base_url,
             raw_xml,
             headers,
+            video_track_id,
+            audio_track_id,
             ..
         } => {
             run_inline_dash_manifest(
@@ -369,6 +372,8 @@ async fn dispatch_plan(
                 base_url,
                 raw_xml,
                 headers,
+                video_track_id.as_deref(),
+                audio_track_id.as_deref(),
             )
             .await
         }

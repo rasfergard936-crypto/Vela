@@ -201,6 +201,10 @@ async fn crash_recovery_child_worker() {
         container: OutputContainer::Mp4,
         format_profile: FormatProfile::Mp4Universal,
         audio_copy_ok: false,
+        quality_label: "En İyi".to_string(),
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         plan: SelectedStreamPlan::HlsMaster {
             url: master_url,
             headers: Vec::new(),

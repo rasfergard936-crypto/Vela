@@ -4,17 +4,20 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Emitter, State};
 use uuid::Uuid;
 use vela_core::state::{transition, JobEvent};
+use vela_core::tracks::MediaSelection;
 use vela_core::types::FormatProfile;
 use vela_core::url::SafeHttpUrl;
+use vela_engine::catalog_resolver::resolve_media_catalog;
 use vela_engine::http_client::HttpClientConfig;
 use vela_engine::pipeline::JobProgressEvent;
 use vela_engine::rate_control::StopSignal;
-use vela_engine::resolver::resolve_media_url_with_profile;
 use vela_tools::paths::open_in_explorer;
 
 use crate::job_runner::{create_and_spawn_job, spawn_resumed_job};
 use crate::rename::{apply_resolved_rename, rename_persisted_job};
-use crate::settings::{load_app_settings, transfer_options_from_settings};
+use crate::settings::{
+    load_app_settings, media_preferences_from_settings, transfer_options_from_settings,
+};
 use crate::state::{AppState, JobSummaryDto, ResolvedEntry, ResolvedMediaDto};
 
 #[tauri::command]
@@ -25,13 +28,15 @@ pub async fn resolve_url(
 ) -> Result<ResolvedMediaDto, String> {
     let settings = load_app_settings(&state.store, &state.default_output_dir);
     let profile = format_profile.unwrap_or(settings.default_format_profile);
+    let prefs = media_preferences_from_settings(&settings);
     let safe_url = SafeHttpUrl::parse(&url).map_err(|e| format!("Geçersiz URL: {e}"))?;
-    let media = resolve_media_url_with_profile(
+    let bundle = resolve_media_catalog(
         &safe_url,
         &state.tools,
         &state.process_job,
         HttpClientConfig::default(),
         profile,
+        &prefs,
     )
     .await
     .map_err(|e| e.to_string())?;
@@ -39,12 +44,43 @@ pub async fn resolve_url(
     let token = Uuid::new_v4().to_string();
     let entry = ResolvedEntry {
         source_url: safe_url.as_str().to_string(),
-        media,
+        catalog: bundle.catalog,
+        selection: bundle.selection,
+        media: bundle.media,
     };
     let dto = ResolvedMediaDto::from_entry(token.clone(), &entry, settings.download_dir);
 
     state.resolved_cache.lock().await.insert(token, entry);
     Ok(dto)
+}
+
+#[tauri::command]
+pub async fn update_resolved_selection(
+    state: State<'_, AppState>,
+    token: String,
+    selection: MediaSelection,
+) -> Result<ResolvedMediaDto, String> {
+    let settings = load_app_settings(&state.store, &state.default_output_dir);
+    let prefs = media_preferences_from_settings(&settings);
+    let mut cache = state.resolved_cache.lock().await;
+    let entry = cache
+        .get_mut(&token)
+        .ok_or_else(|| "Çözümlenen bağlantı süresi doldu; lütfen tekrar çözümleyin.".to_string())?;
+    let prev_title = entry.media.title.clone();
+    let prev_sanitized = entry.media.sanitized_title.clone();
+    let mut rebuilt = entry
+        .catalog
+        .build_resolved_media(&selection, &prefs)
+        .map_err(|e| e.to_string())?;
+    rebuilt.title = prev_title;
+    rebuilt.sanitized_title = prev_sanitized;
+    entry.selection = selection;
+    entry.media = rebuilt;
+    Ok(ResolvedMediaDto::from_entry(
+        token,
+        entry,
+        settings.download_dir,
+    ))
 }
 
 #[tauri::command]

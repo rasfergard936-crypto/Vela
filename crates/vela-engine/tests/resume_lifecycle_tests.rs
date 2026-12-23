@@ -60,9 +60,19 @@ fn fallback_media() -> ResolvedMedia {
         container: OutputContainer::Mp4,
         format_profile: FormatProfile::Mp4Universal,
         audio_copy_ok: false,
+        quality_label: "En İyi".to_string(),
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         plan: SelectedStreamPlan::YtdlpFallback {
             source_url: SafeHttpUrl::parse("https://example.com/video").expect("url"),
             format_profile: FormatProfile::Mp4Universal,
+            quality_max_height: None,
+            audio_language: None,
+            audio_prefer_original: true,
+            subtitle_langs: Vec::new(),
+            include_auto_subs: false,
+            subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         },
     }
 }

@@ -4,7 +4,6 @@ use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 use vela_core::manifest::{parse_hls_manifest, ValidatedManifest};
 use vela_core::media_select::scoped_headers_from_pairs;
-use vela_core::types::FormatProfile;
 use vela_core::url::{Origin, SafeHttpUrl, ScopedHeaders};
 use vela_core::StreamKind;
 use vela_store::Store;
@@ -112,9 +111,38 @@ pub(crate) async fn run_ytdlp_fallback_stage(
     ctx: &PipelineContext,
     work_dir: &Path,
     progress_tx: &watch::Sender<DownloadProgress>,
-    source_url: &SafeHttpUrl,
-    format_profile: FormatProfile,
+    plan: &vela_core::media_select::SelectedStreamPlan,
 ) -> Result<FetchedMedia, EngineError> {
+    let vela_core::media_select::SelectedStreamPlan::YtdlpFallback {
+        source_url,
+        format_profile,
+        quality_max_height,
+        audio_language,
+        audio_prefer_original,
+        subtitle_langs,
+        include_auto_subs,
+        subtitle_delivery,
+    } = plan
+    else {
+        return Err(EngineError::StreamAborted(
+            "expected YtdlpFallback plan".to_string(),
+        ));
+    };
+    let (
+        format_profile,
+        quality_max_height,
+        audio_prefer_original,
+        include_auto_subs,
+        subtitle_delivery,
+    ) = (
+        *format_profile,
+        *quality_max_height,
+        *audio_prefer_original,
+        *include_auto_subs,
+        *subtitle_delivery,
+    );
+    let audio_language = audio_language.as_deref();
+    let subtitle_langs = subtitle_langs.as_slice();
     let (fb_tx, mut fb_rx) = mpsc::channel::<YtdlpProgressEvent>(64);
     let (yt_stop_tx, yt_stop_rx) = watch::channel(map_stop_signal(*ctx.stop_rx.borrow()));
 
@@ -163,6 +191,12 @@ pub(crate) async fn run_ytdlp_fallback_stage(
             ffmpeg_path: ctx.tools.ffmpeg.clone(),
             format_profile,
             max_bandwidth_bps: ctx.transfer_options.max_bandwidth_bps(),
+            quality_max_height,
+            audio_language: audio_language.map(str::to_string),
+            audio_prefer_original,
+            subtitle_langs: subtitle_langs.to_vec(),
+            include_auto_subs,
+            subtitle_delivery,
         },
         fb_tx,
         yt_stop_rx,
@@ -267,6 +301,7 @@ pub(crate) async fn run_inline_hls_media(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run_inline_dash_manifest(
     ctx: &PipelineContext,
     work_dir: &Path,
@@ -275,6 +310,8 @@ pub(crate) async fn run_inline_dash_manifest(
     base_url: &SafeHttpUrl,
     raw_xml: &str,
     headers: &[(String, String)],
+    video_track_id: Option<&str>,
+    audio_track_id: Option<&str>,
 ) -> Result<FetchedMedia, EngineError> {
     let mut cfg = ctx.http_config.clone();
     if !headers.is_empty() {
@@ -283,11 +320,13 @@ pub(crate) async fn run_inline_dash_manifest(
     let engine =
         DashEngine::with_runtime(cfg, runtime.regulator, Some(runtime.bw), headers.to_vec())?;
     let (r, _copy_ok) = engine
-        .download_dash_manifest_bytes(
+        .download_dash_manifest_bytes_selected(
             base_url,
             base_url.origin(),
             raw_xml.as_bytes(),
             ctx.media.format_profile,
+            video_track_id,
+            audio_track_id,
             work_dir,
             progress_tx,
             ctx.stop_rx.clone(),

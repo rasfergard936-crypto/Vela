@@ -173,6 +173,10 @@ async fn headless_hls_pipeline_emits_real_bytes_muxes_verifies_and_persists() {
         container: OutputContainer::Mp4,
         format_profile: FormatProfile::Mp4Universal,
         audio_copy_ok: false,
+        quality_label: "En İyi".to_string(),
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         plan: SelectedStreamPlan::HlsMaster {
             url: master_url,
             headers: Vec::new(),
@@ -313,6 +317,10 @@ async fn headless_direct_pipeline_emits_downloaded_and_total_bytes_est() {
         container: OutputContainer::Mp4,
         format_profile: FormatProfile::Mp4Universal,
         audio_copy_ok: false,
+        quality_label: "En İyi".to_string(),
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         plan: SelectedStreamPlan::DirectSeparate {
             video_url: direct_url,
             audio_url: None,

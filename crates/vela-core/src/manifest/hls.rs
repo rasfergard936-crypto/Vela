@@ -5,7 +5,7 @@ use m3u8_rs::{
 
 use super::types::{
     AudioRendition, ByteRange, InitSegment, KeyMethod, MasterPlaylist, MediaPlaylist, MediaSegment,
-    SegmentKey, ValidatedManifest, VariantStream,
+    SegmentKey, SubtitleRendition, ValidatedManifest, VariantStream,
 };
 use super::{reject_xxe_directives, resolve_manifest_uri};
 use crate::error::CoreError;
@@ -23,7 +23,7 @@ pub fn parse_hls_manifest(
     base_url: &SafeHttpUrl,
     raw: &[u8],
 ) -> Result<ValidatedManifest, CoreError> {
-    parse_hls_manifest_with_prefs(base_url, raw, DEFAULT_AUDIO_LANGUAGES)
+    parse_hls_manifest_with_prefs(base_url, raw, &[])
 }
 
 pub fn parse_hls_manifest_with_prefs(
@@ -65,21 +65,30 @@ fn validate_master(
     }
 
     let mut audio_renditions = Vec::new();
+    let mut subtitle_renditions = Vec::new();
     for alt in raw.alternatives {
-        if alt.media_type != AlternativeMediaType::Audio {
-            continue;
+        let Some(uri) = alt.uri else { continue };
+        match alt.media_type {
+            AlternativeMediaType::Audio => audio_renditions.push(AudioRendition {
+                url: resolve_manifest_uri(base_url, &uri)?,
+                group_id: alt.group_id,
+                name: alt.name,
+                language: alt.language,
+                is_default: alt.default || alt.autoselect,
+                is_explicit_default: alt.default,
+                characteristics: alt.characteristics,
+                channels: alt.channels,
+            }),
+            AlternativeMediaType::Subtitles => subtitle_renditions.push(SubtitleRendition {
+                url: resolve_manifest_uri(base_url, &uri)?,
+                group_id: alt.group_id,
+                name: alt.name,
+                language: alt.language,
+                is_default: alt.default,
+                is_forced: alt.forced,
+            }),
+            _ => {}
         }
-        let Some(uri) = alt.uri else {
-            continue;
-        };
-        let resolved = resolve_manifest_uri(base_url, &uri)?;
-        audio_renditions.push(AudioRendition {
-            url: resolved,
-            group_id: alt.group_id,
-            name: alt.name,
-            language: alt.language,
-            is_default: alt.default || alt.autoselect,
-        });
     }
 
     let mut variants = Vec::new();
@@ -108,6 +117,7 @@ fn validate_master(
             resolution,
             codecs: v.codecs,
             audio_group: v.audio,
+            subtitles_group: v.subtitles,
             paired_audio,
             needs_separate_audio,
         });
@@ -122,6 +132,7 @@ fn validate_master(
     Ok(MasterPlaylist {
         variants,
         audio_renditions,
+        subtitle_renditions,
     })
 }
 
@@ -138,7 +149,12 @@ fn pair_audio_for_variant(
     let pick = |iter: &mut dyn Iterator<Item = &AudioRendition>| {
         iter.min_by_key(|a| {
             (
-                audio_language_rank(a, preferred_languages).unwrap_or(usize::MAX),
+                if preferred_languages.is_empty() {
+                    0
+                } else {
+                    audio_language_rank(a, preferred_languages).unwrap_or(usize::MAX)
+                },
+                !a.is_explicit_default,
                 !a.is_default,
             )
         })

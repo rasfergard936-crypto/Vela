@@ -159,12 +159,11 @@ pub async fn resolve_url(
     resolve_url_for_profile(yt_dlp_path, job, url, FormatProfile::Mp4Universal).await
 }
 
-pub async fn resolve_url_for_profile(
+pub async fn resolve_raw_info(
     yt_dlp_path: &std::path::Path,
     job: &ProcessJob,
     url: &SafeHttpUrl,
-    profile: FormatProfile,
-) -> Result<ResolvedMedia, ToolError> {
+) -> Result<RawMediaInfo, ToolError> {
     if !yt_dlp_path.is_file() {
         return Err(ToolError::ToolMissing(format!(
             "yt-dlp.exe not found at {}",
@@ -237,7 +236,20 @@ pub async fn resolve_url_for_profile(
         }));
     }
 
-    parse_ytdlp_json_for_profile(&output.stdout, profile, Some(url))
+    Ok(serde_json::from_slice(&output.stdout)?)
+}
+
+pub async fn resolve_url_for_profile(
+    yt_dlp_path: &std::path::Path,
+    job: &ProcessJob,
+    url: &SafeHttpUrl,
+    profile: FormatProfile,
+) -> Result<ResolvedMedia, ToolError> {
+    let info = resolve_raw_info(yt_dlp_path, job, url).await?;
+    select_media_plan_for_profile(info, profile, Some(url)).map_err(|e| match e {
+        vela_core::error::CoreError::DrmProtected(msg) => ToolError::DrmProtected(msg),
+        other => ToolError::Core(other),
+    })
 }
 
 pub(crate) fn log_ytdlp_stderr(url: &SafeHttpUrl, stderr: &str) {

@@ -241,6 +241,10 @@ async fn hls_redirect_resume_keeps_sensitive_headers_scoped_to_origin_a() {
         container: OutputContainer::Mp4,
         format_profile: FormatProfile::Mp4Universal,
         audio_copy_ok: false,
+        quality_label: "En İyi".to_string(),
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         plan: SelectedStreamPlan::HlsMaster {
             url: entry_url.clone(),
             headers: sensitive_headers(),
@@ -301,10 +305,16 @@ async fn dash_redirect_resume_keeps_sensitive_headers_scoped_to_origin_a() {
         container: OutputContainer::Mp4,
         format_profile: FormatProfile::Mp4Universal,
         audio_copy_ok: false,
+        quality_label: "En İyi".to_string(),
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         plan: SelectedStreamPlan::DashManifest {
             url: entry_url.clone(),
             headers: sensitive_headers(),
             format_profile: FormatProfile::Mp4Universal,
+            video_track_id: None,
+            audio_track_id: None,
         },
     };
     let http_cfg = HttpClientConfig {

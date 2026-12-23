@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use vela_core::tracks::{AudioLanguagePreference, MediaPreferences, SubtitleDeliveryMode};
 use vela_core::types::{FormatProfile, SpeedProfile, ThemeMode, TransferOptions};
 use vela_engine::output_path::validate_safe_output_dir;
 use vela_store::Store;
@@ -16,6 +17,12 @@ pub struct AppSettingsDto {
     pub max_bandwidth_mbps: Option<u32>,
     pub theme: ThemeMode,
     pub notifications_enabled: bool,
+    #[serde(default)]
+    pub audio_preference: AudioLanguagePreference,
+    #[serde(default)]
+    pub default_subtitle_lang: Option<String>,
+    #[serde(default)]
+    pub subtitle_delivery: SubtitleDeliveryMode,
 }
 
 impl AppSettingsDto {
@@ -27,6 +34,9 @@ impl AppSettingsDto {
             max_bandwidth_mbps: None,
             theme: ThemeMode::Obsidian,
             notifications_enabled: true,
+            audio_preference: AudioLanguagePreference::Original,
+            default_subtitle_lang: None,
+            subtitle_delivery: SubtitleDeliveryMode::Embed,
         }
     }
 }
@@ -80,6 +90,14 @@ pub fn save_app_settings(
         max_bandwidth_mbps: settings.max_bandwidth_mbps.filter(|&v| v > 0),
         theme: settings.theme,
         notifications_enabled: settings.notifications_enabled,
+        audio_preference: settings.audio_preference,
+        default_subtitle_lang: settings
+            .default_subtitle_lang
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        subtitle_delivery: settings.subtitle_delivery,
     };
 
     let app_val = serde_json::to_value(&clean).map_err(|e| e.to_string())?;
@@ -103,5 +121,18 @@ pub fn transfer_options_from_settings(settings: &AppSettingsDto) -> TransferOpti
     TransferOptions {
         speed_profile: settings.speed_profile,
         max_bandwidth_mbps: settings.max_bandwidth_mbps.filter(|&v| v > 0),
+    }
+}
+
+pub fn media_preferences_from_settings(settings: &AppSettingsDto) -> MediaPreferences {
+    MediaPreferences {
+        audio_preference: settings.audio_preference,
+        default_subtitle_lang: settings
+            .default_subtitle_lang
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+        subtitle_delivery: settings.subtitle_delivery,
     }
 }

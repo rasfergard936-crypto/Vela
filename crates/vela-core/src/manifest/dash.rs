@@ -9,6 +9,7 @@ use super::dash_segments::{
 use super::types::MediaPlaylist;
 use super::{reject_xxe_directives, resolve_manifest_uri};
 use crate::error::CoreError;
+use crate::tracks::{normalize_lang_code, AudioLanguagePreference};
 use crate::types::FormatProfile;
 use crate::url::SafeHttpUrl;
 use crate::StreamKind;
@@ -23,6 +24,8 @@ pub struct DashTrack {
     pub codecs: Option<String>,
     pub mime_type: Option<String>,
     pub language: Option<String>,
+    pub roles: Vec<String>,
+    pub label: Option<String>,
     pub playlist: MediaPlaylist,
 }
 
@@ -94,6 +97,16 @@ pub fn parse_dash_manifest(base_url: &SafeHttpUrl, raw: &[u8]) -> Result<DashMan
 
 impl DashManifest {
     pub fn select_tracks(&self, profile: FormatProfile) -> Result<DashSelection, CoreError> {
+        self.select_tracks_for(profile, None, None, AudioLanguagePreference::Original)
+    }
+
+    pub fn select_tracks_for(
+        &self,
+        profile: FormatProfile,
+        video_track_id: Option<&str>,
+        audio_track_id: Option<&str>,
+        audio_pref: AudioLanguagePreference,
+    ) -> Result<DashSelection, CoreError> {
         let audio_tracks: Vec<&DashTrack> = self
             .tracks
             .iter()
@@ -105,15 +118,34 @@ impl DashManifest {
             .filter(|t| t.kind == StreamKind::Video)
             .collect();
 
+        let pick_audio = |prefer_aac: bool| {
+            if let Some(target_id) = audio_track_id {
+                if let Some(found) = audio_tracks.iter().copied().find(|a| a.id == target_id) {
+                    return Some(found);
+                }
+            }
+            let pref_lang = audio_pref.preferred_lang_code();
+            audio_tracks.iter().copied().max_by_key(|a| {
+                let lang_match = pref_lang.is_some_and(|code| {
+                    a.language
+                        .as_deref()
+                        .is_some_and(|l| normalize_lang_code(l) == code)
+                });
+                let role_score = dash_audio_role_score(&a.roles);
+                (
+                    lang_match,
+                    role_score,
+                    prefer_aac && is_aac_track(a),
+                    a.bandwidth,
+                )
+            })
+        };
+
         if profile.is_audio_only() {
             let prefer_aac = profile == FormatProfile::AudioM4a;
-            let best_audio = audio_tracks
-                .iter()
-                .copied()
-                .max_by_key(|a| (prefer_aac && is_aac_track(a), a.bandwidth))
-                .ok_or_else(|| {
-                    CoreError::NoPlayableFormat("DASH manifest içinde ses akışı yok".to_string())
-                })?;
+            let best_audio = pick_audio(prefer_aac).ok_or_else(|| {
+                CoreError::NoPlayableFormat("DASH manifest içinde ses akışı yok".to_string())
+            })?;
             let audio_copy_ok = profile == FormatProfile::AudioM4a && is_aac_track(best_audio);
             return Ok(DashSelection {
                 video: None,
@@ -123,22 +155,19 @@ impl DashManifest {
         }
 
         let prefer_h264 = profile == FormatProfile::Mp4Universal;
-        let video = video_tracks
-            .iter()
-            .copied()
-            .max_by_key(|v| {
-                (
-                    prefer_h264 && is_h264_track(v),
-                    v.height.unwrap_or(0),
-                    v.bandwidth,
-                )
+        let video = video_track_id
+            .and_then(|tid| video_tracks.iter().copied().find(|v| v.id == tid))
+            .or_else(|| {
+                video_tracks.iter().copied().max_by_key(|v| {
+                    (
+                        prefer_h264 && is_h264_track(v),
+                        v.height.unwrap_or(0),
+                        v.bandwidth,
+                    )
+                })
             })
             .cloned();
-        let audio = audio_tracks
-            .iter()
-            .copied()
-            .max_by_key(|a| (prefer_h264 && is_aac_track(a), a.bandwidth))
-            .cloned();
+        let audio = pick_audio(prefer_h264).cloned();
 
         if video.is_none() && audio.is_none() {
             return Err(CoreError::NoPlayableFormat(
@@ -151,6 +180,27 @@ impl DashManifest {
             audio,
             audio_copy_ok: false,
         })
+    }
+}
+
+fn dash_audio_role_score(roles: &[String]) -> i32 {
+    if roles.is_empty() {
+        return 2;
+    }
+    if roles.iter().any(|r| r.eq_ignore_ascii_case("main")) {
+        3
+    } else if roles.iter().any(|r| {
+        let l = r.to_ascii_lowercase();
+        l == "dub" || l == "alternate"
+    }) {
+        1
+    } else if roles.iter().any(|r| {
+        let l = r.to_ascii_lowercase();
+        l == "commentary" || l == "description" || l == "supplementary"
+    }) {
+        0
+    } else {
+        2
     }
 }
 
@@ -200,6 +250,21 @@ fn build_track(
         return Ok(None);
     };
 
+    let roles: Vec<String> = adapt
+        .Role
+        .iter()
+        .filter_map(|r| r.value.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    let label = adapt
+        .Label
+        .iter()
+        .map(|l| l.content.trim())
+        .find(|s| !s.is_empty())
+        .map(str::to_string);
+
     Ok(Some(DashTrack {
         id: rep_id.to_string(),
         kind,
@@ -215,6 +280,8 @@ fn build_track(
         codecs,
         mime_type: mime.map(str::to_string),
         language: rep.lang.clone().or_else(|| adapt.lang.clone()),
+        roles,
+        label,
         playlist,
     }))
 }
@@ -253,7 +320,7 @@ fn classify_track_kind(
             return Some(StreamKind::Audio);
         }
         if ct.eq_ignore_ascii_case("text") {
-            return None;
+            return Some(StreamKind::Subtitle);
         }
     }
     if let Some(m) = mime {
@@ -265,13 +332,16 @@ fn classify_track_kind(
             return Some(StreamKind::Audio);
         }
         if lower.starts_with("text/") || lower.contains("ttml") || lower.contains("vtt") {
-            return None;
+            return Some(StreamKind::Subtitle);
         }
     }
     if let Some(c) = codecs {
         let lower = c.to_ascii_lowercase();
         if lower.starts_with("mp4a") || lower.contains("opus") || lower.contains("vorbis") {
             return Some(StreamKind::Audio);
+        }
+        if lower.contains("wvtt") || lower.contains("stpp") {
+            return Some(StreamKind::Subtitle);
         }
         if lower.starts_with("avc")
             || lower.starts_with("hev")

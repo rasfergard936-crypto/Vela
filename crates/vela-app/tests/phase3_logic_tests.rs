@@ -76,6 +76,9 @@ fn settings_defaults_legacy_migration_roundtrip_and_safe_dir_validation() {
         max_bandwidth_mbps: Some(5),
         theme: ThemeMode::Paper,
         notifications_enabled: false,
+        audio_preference: vela_core::tracks::AudioLanguagePreference::Original,
+        default_subtitle_lang: None,
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
     };
     let saved = save_app_settings(&store, &next, &default_dir).expect("save settings");
     assert_eq!(saved.theme, ThemeMode::Paper);
@@ -121,23 +124,46 @@ fn inline_rename_sanitizes_resolved_media_and_renames_persisted_jobs_and_files()
     std::fs::create_dir_all(&out_dir).expect("create out dir");
 
     let url = SafeHttpUrl::parse("https://example.com/v.mp4").expect("url");
+    let sample_media = ResolvedMedia {
+        title: "Original".to_string(),
+        sanitized_title: SanitizedFilename::from_raw("Original"),
+        duration_secs: Some(12.0),
+        thumbnail_url: None,
+        summary: "1080p".to_string(),
+        engine_kind: EngineKind::NativeDirect,
+        container: OutputContainer::Mp4,
+        format_profile: FormatProfile::Mp4Universal,
+        audio_copy_ok: true,
+        quality_label: "1080p".to_string(),
+        audio_meta: None,
+        subtitles: Vec::new(),
+        subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
+        plan: SelectedStreamPlan::YtdlpFallback {
+            source_url: url.clone(),
+            format_profile: FormatProfile::Mp4Universal,
+            quality_max_height: None,
+            audio_language: None,
+            audio_prefer_original: true,
+            subtitle_langs: Vec::new(),
+            include_auto_subs: false,
+            subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
+        },
+    };
     let mut entry = ResolvedEntry {
         source_url: url.as_str().to_string(),
-        media: ResolvedMedia {
-            title: "Original".to_string(),
-            sanitized_title: SanitizedFilename::from_raw("Original"),
-            duration_secs: Some(12.0),
-            thumbnail_url: None,
-            summary: "1080p".to_string(),
-            engine_kind: EngineKind::NativeDirect,
-            container: OutputContainer::Mp4,
-            format_profile: FormatProfile::Mp4Universal,
-            audio_copy_ok: true,
-            plan: SelectedStreamPlan::YtdlpFallback {
-                source_url: url,
-                format_profile: FormatProfile::Mp4Universal,
-            },
+        catalog: vela_core::media_catalog::ResolvedCatalog::SingleSource {
+            media: Box::new(sample_media.clone()),
+            direct_url: Some(url),
+            headers: Vec::new(),
         },
+        selection: vela_core::tracks::MediaSelection {
+            format_profile: FormatProfile::Mp4Universal,
+            quality_id: None,
+            audio_track_id: None,
+            subtitle_ids: Vec::new(),
+            subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
+        },
+        media: sample_media,
     };
 
     assert!(apply_resolved_rename(&mut entry, "   ").is_err());
