@@ -2,15 +2,18 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::sync::{mpsc, watch};
-use vela_core::media_select::{ResolvedMedia, SelectedStreamPlan};
+use vela_core::media_select::{PersistedJobSelection, ResolvedMedia, SelectedStreamPlan};
 use vela_core::path::SanitizedFilename;
 use vela_core::state::{transition, JobEvent, JobState};
+use vela_core::tracks::{MediaPreferences, SubtitleDeliveryMode};
 use vela_core::types::TransferOptions;
 use vela_core::url::SafeHttpUrl;
 use vela_store::models::JobRecord;
 use vela_store::Store;
 use vela_tools::paths::ToolPaths;
 use vela_tools::win_job::ProcessJob;
+
+use crate::catalog_resolver::resolve_media_catalog;
 
 use crate::error::EngineError;
 use crate::http_client::HttpClientConfig;
@@ -91,6 +94,22 @@ pub async fn resume_job_pipeline_with_runtime(
         let resume_plan = load_resume_plan(&store, &job, &work_dir)?;
         let source_url = SafeHttpUrl::parse(&job.source_url)?;
         let media = if let Some(plan) = resume_plan.as_ref() {
+            let persisted = parse_persisted_selection(&job);
+            let container = persisted
+                .as_ref()
+                .and_then(|p| p.container)
+                .unwrap_or_else(|| job.format_profile.target_container());
+            let audio_meta = persisted.as_ref().and_then(|p| p.audio_meta.clone());
+            let subtitles = persisted
+                .as_ref()
+                .map(|p| p.subtitles.clone())
+                .unwrap_or_default();
+            let subtitle_delivery = persisted
+                .as_ref()
+                .map_or(SubtitleDeliveryMode::Embed, |p| p.subtitle_delivery);
+            let audio_prefer_original = persisted.as_ref().is_none_or(|p| {
+                p.audio_preference == vela_core::tracks::AudioLanguagePreference::Original
+            });
             ResolvedMedia {
                 title: job.title.clone(),
                 sanitized_title: SanitizedFilename::from_raw(&job.title),
@@ -101,7 +120,7 @@ pub async fn resume_job_pipeline_with_runtime(
                     .and_then(|u| SafeHttpUrl::parse(u).ok()),
                 summary: String::new(),
                 engine_kind: job.engine_kind,
-                container: job.format_profile.target_container(),
+                container,
                 format_profile: job.format_profile,
                 audio_copy_ok: matches!(
                     plan,
@@ -114,27 +133,27 @@ pub async fn resume_job_pipeline_with_runtime(
                     }
                 ),
                 quality_label: job.quality_target.clone(),
-                audio_meta: None,
-                subtitles: Vec::new(),
-                subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
+                audio_meta,
+                subtitles,
+                subtitle_delivery,
                 plan: SelectedStreamPlan::YtdlpFallback {
                     source_url: source_url.clone(),
                     format_profile: job.format_profile,
                     quality_max_height: None,
                     audio_language: None,
-                    audio_prefer_original: true,
+                    audio_prefer_original,
                     subtitle_langs: Vec::new(),
                     include_auto_subs: false,
-                    subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
+                    subtitle_delivery,
                 },
             }
         } else {
-            resolve_media_url_with_profile(
+            resolve_job_media_from_selection(
+                &job,
                 &source_url,
                 &tools,
                 &process_job,
                 http_config.clone(),
-                job.format_profile,
             )
             .await?
         };
@@ -170,6 +189,53 @@ pub async fn resume_job_pipeline_with_runtime(
     )
     .await;
     Ok(())
+}
+
+pub(crate) fn parse_persisted_selection(job: &JobRecord) -> Option<PersistedJobSelection> {
+    let raw = job.selection_json.as_deref()?;
+    match serde_json::from_str::<PersistedJobSelection>(raw) {
+        Ok(parsed) => Some(parsed),
+        Err(err) => {
+            tracing::warn!(job_id = %job.id, error = %err, "failed to parse persisted selection_json; falling back to defaults");
+            None
+        }
+    }
+}
+
+pub(crate) async fn resolve_job_media_from_selection(
+    job: &JobRecord,
+    source_url: &SafeHttpUrl,
+    tools: &ToolPaths,
+    process_job: &ProcessJob,
+    http_config: HttpClientConfig,
+) -> Result<ResolvedMedia, EngineError> {
+    if let Some(persisted) = parse_persisted_selection(job) {
+        if let Some(selection) = persisted.selection {
+            let prefs = MediaPreferences {
+                audio_preference: persisted.audio_preference,
+                default_subtitle_lang: None,
+                subtitle_delivery: persisted.subtitle_delivery,
+            };
+            let bundle = resolve_media_catalog(
+                source_url,
+                tools,
+                process_job,
+                http_config,
+                selection.format_profile,
+                &prefs,
+            )
+            .await?;
+            return Ok(bundle.catalog.build_resolved_media(&selection, &prefs)?);
+        }
+    }
+    resolve_media_url_with_profile(
+        source_url,
+        tools,
+        process_job,
+        http_config,
+        job.format_profile,
+    )
+    .await
 }
 
 fn resume_progress_event(

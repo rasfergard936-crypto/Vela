@@ -1,7 +1,9 @@
+use serde::{Deserialize, Serialize};
+
 use crate::manifest::MediaPlaylist;
 use crate::url::SafeHttpUrl;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum SubtitleSourcePlan {
     DirectUrl {
         url: SafeHttpUrl,

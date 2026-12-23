@@ -35,6 +35,7 @@ pub struct JobRecord {
     pub duration_sec: Option<f64>,
     pub created_at: i64,
     pub updated_at: i64,
+    pub selection_json: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -2,7 +2,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::error::StoreError;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 4;
+pub const CURRENT_SCHEMA_VERSION: i64 = 5;
 
 const V1_MIGRATION_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS jobs (
@@ -107,6 +107,10 @@ CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_segments_pending_seq ON segments(stream_id, seq_index) WHERE state != 'done';
 "#;
 
+const V5_MIGRATION_SQL: &str = r#"
+ALTER TABLE jobs ADD COLUMN selection_json TEXT;
+"#;
+
 pub fn configure_and_migrate(conn: &mut Connection) -> Result<(), StoreError> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -131,7 +135,10 @@ pub fn configure_and_migrate(conn: &mut Connection) -> Result<(), StoreError> {
         apply_migration(conn, V3_MIGRATION_SQL, 3)?;
     }
     if version < 4 {
-        apply_migration(conn, V4_MIGRATION_SQL, CURRENT_SCHEMA_VERSION)?;
+        apply_migration(conn, V4_MIGRATION_SQL, 4)?;
+    }
+    if version < 5 {
+        apply_migration(conn, V5_MIGRATION_SQL, CURRENT_SCHEMA_VERSION)?;
     }
     Ok(())
 }

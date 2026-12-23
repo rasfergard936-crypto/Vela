@@ -59,6 +59,14 @@ impl Store {
     }
 
     pub fn insert_job(&self, job: &NewJobRecord) -> Result<(), StoreError> {
+        self.insert_job_with_selection(job, None)
+    }
+
+    pub fn insert_job_with_selection(
+        &self,
+        job: &NewJobRecord,
+        selection_json: Option<&str>,
+    ) -> Result<(), StoreError> {
         let now = now_unix_ms();
         let conn = self.lock_conn()?;
         conn.execute(
@@ -66,8 +74,8 @@ impl Store {
                 id, source_url, title, thumbnail_url, output_dir, output_path,
                 format_profile, quality_target, engine_kind, state,
                 total_bytes_est, downloaded_bytes, progress_pct, duration_sec,
-                error_code, error_message, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, 'queued', 0, 0, 0.0, ?9, NULL, NULL, ?10, ?10)",
+                error_code, error_message, created_at, updated_at, selection_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, 'queued', 0, 0, 0.0, ?9, NULL, NULL, ?10, ?10, ?11)",
             params![
                 job.id,
                 job.source_url,
@@ -79,6 +87,7 @@ impl Store {
                 job.engine_kind.as_str(),
                 job.duration_sec,
                 now,
+                selection_json,
             ],
         )?;
         Ok(())
@@ -184,7 +193,7 @@ impl Store {
                 "SELECT id, source_url, title, thumbnail_url, output_dir, output_path,
                         format_profile, quality_target, engine_kind, state,
                         total_bytes_est, downloaded_bytes, progress_pct, duration_sec,
-                        error_code, error_message, created_at, updated_at
+                        error_code, error_message, created_at, updated_at, selection_json
                  FROM jobs WHERE id = ?1",
                 params![job_id],
                 row_to_job_record,
@@ -199,7 +208,7 @@ impl Store {
             "SELECT id, source_url, title, thumbnail_url, output_dir, output_path,
                     format_profile, quality_target, engine_kind, state,
                     total_bytes_est, downloaded_bytes, progress_pct, duration_sec,
-                    error_code, error_message, created_at, updated_at
+                    error_code, error_message, created_at, updated_at, selection_json
              FROM jobs
              ORDER BY created_at DESC
              LIMIT ?1",
@@ -218,7 +227,7 @@ impl Store {
             "SELECT id, source_url, title, thumbnail_url, output_dir, output_path,
                     format_profile, quality_target, engine_kind, state,
                     total_bytes_est, downloaded_bytes, progress_pct, duration_sec,
-                    error_code, error_message, created_at, updated_at
+                    error_code, error_message, created_at, updated_at, selection_json
              FROM jobs
              WHERE state IN ('queued', 'resolving', 'downloading', 'rate_limited', 'muxing', 'verifying')
              ORDER BY created_at ASC",
@@ -314,6 +323,7 @@ fn row_to_job_record(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
         duration_sec: row.get(13)?,
         created_at: row.get(16)?,
         updated_at: row.get(17)?,
+        selection_json: row.get(18)?,
     })
 }
 

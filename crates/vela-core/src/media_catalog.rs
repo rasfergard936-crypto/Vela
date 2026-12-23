@@ -26,6 +26,7 @@ pub enum ResolvedCatalog {
     DashManifest {
         url: SafeHttpUrl,
         manifest: DashManifest,
+        raw_xml: Option<String>,
         headers: Vec<(String, String)>,
         title: String,
     },
@@ -98,9 +99,18 @@ impl ResolvedCatalog {
             Self::DashManifest {
                 url,
                 manifest,
+                raw_xml,
                 headers,
                 title,
-            } => build_dash_media(url, manifest, headers, title, selection, prefs),
+            } => build_dash_media(
+                url,
+                manifest,
+                raw_xml.as_deref(),
+                headers,
+                title,
+                selection,
+                prefs,
+            ),
             Self::SingleSource {
                 media,
                 direct_url,
@@ -184,4 +194,69 @@ pub(crate) fn compose_media_summary(
         s = format!("{s} · +{sub_count} Altyazı");
     }
     s
+}
+
+pub(crate) fn is_mp4_compatible_video_codec(codecs: &str) -> bool {
+    let mut saw_non_h264 = false;
+    for raw in codecs.split(',') {
+        let token = raw.trim().to_ascii_lowercase();
+        if token.starts_with("avc1") || token.starts_with("avc3") || token.contains("h264") {
+            return true;
+        }
+        if token.starts_with("vp9")
+            || token.starts_with("vp09")
+            || token.starts_with("vp8")
+            || token.starts_with("vp08")
+            || token.starts_with("av01")
+            || token.contains("av1")
+            || token.starts_with("hev1")
+            || token.starts_with("hvc1")
+            || token.contains("hevc")
+            || token.contains("h265")
+            || token.contains("theora")
+        {
+            saw_non_h264 = true;
+        }
+    }
+    !saw_non_h264
+}
+
+pub(crate) fn is_mp4_compatible_audio_codec(codecs: &str) -> bool {
+    let mut saw_non_aac = false;
+    for raw in codecs.split(',') {
+        let token = raw.trim().to_ascii_lowercase();
+        if token.starts_with("mp4a") || token.contains("aac") {
+            return true;
+        }
+        if token.starts_with("opus")
+            || token.starts_with("vorbis")
+            || token.starts_with("flac")
+            || token.starts_with("ac-3")
+            || token.starts_with("ec-3")
+            || token.starts_with("dtsc")
+            || token.starts_with("alac")
+        {
+            saw_non_aac = true;
+        }
+    }
+    !saw_non_aac
+}
+
+pub(crate) fn resolve_video_container(
+    profile: FormatProfile,
+    video_mp4_compat: bool,
+    audio_mp4_compat: bool,
+) -> crate::types::OutputContainer {
+    match profile {
+        FormatProfile::AudioM4a => crate::types::OutputContainer::M4a,
+        FormatProfile::AudioMp3 => crate::types::OutputContainer::Mp3,
+        FormatProfile::MkvOriginal => crate::types::OutputContainer::Mkv,
+        FormatProfile::Mp4Universal => {
+            if video_mp4_compat && audio_mp4_compat {
+                crate::types::OutputContainer::Mp4
+            } else {
+                crate::types::OutputContainer::Mkv
+            }
+        }
+    }
 }

@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use crate::error::CoreError;
 use crate::manifest::{DashManifest, DashTrack};
-use crate::media_catalog::{compose_media_summary, format_height_label, format_quality_detail};
+use crate::media_catalog::{
+    compose_media_summary, format_height_label, format_quality_detail,
+    is_mp4_compatible_audio_codec, is_mp4_compatible_video_codec, resolve_video_container,
+};
 use crate::media_types::{ResolvedMedia, SelectedStreamPlan};
 use crate::path::SanitizedFilename;
 use crate::subtitle::SubtitleSourcePlan;
@@ -19,29 +22,46 @@ pub(crate) fn dash_available_tracks(
     manifest: &DashManifest,
     profile: FormatProfile,
 ) -> AvailableTracks {
-    let mut by_height: BTreeMap<u32, VideoQualityOption> = BTreeMap::new();
+    let mut by_height: BTreeMap<u32, (bool, u64, VideoQualityOption)> = BTreeMap::new();
     let mut audio_tracks = Vec::new();
     let mut subtitles = Vec::new();
     for t in &manifest.tracks {
         match t.kind {
             StreamKind::Video => {
                 if let Some(h) = t.height.filter(|&h| h > 0) {
-                    let is_h264 = t
+                    let video_compat = t
                         .codecs
                         .as_deref()
-                        .is_some_and(|c| c.to_ascii_lowercase().contains("avc1"));
-                    let requires_mkv =
-                        profile == FormatProfile::Mp4Universal && t.codecs.is_some() && !is_h264;
-                    by_height.entry(h).or_insert_with(|| VideoQualityOption {
-                        id: format!("dash_v:{}", t.id),
-                        label: format_height_label(h),
-                        detail: format_quality_detail(t.codecs.as_deref(), None, requires_mkv),
-                        height: h,
-                        fps: None,
-                        codec: t.codecs.clone(),
-                        estimated_bytes: None,
-                        requires_mkv,
+                        .is_none_or(is_mp4_compatible_video_codec);
+                    let requires_mkv = profile == FormatProfile::Mp4Universal && !video_compat;
+                    let prefer_compat = profile == FormatProfile::Mp4Universal && video_compat;
+                    let replace = by_height.get(&h).is_none_or(|(prev_compat, prev_bw, _)| {
+                        (prefer_compat && !*prev_compat)
+                            || (prefer_compat == *prev_compat && t.bandwidth > *prev_bw)
                     });
+                    if replace {
+                        by_height.insert(
+                            h,
+                            (
+                                prefer_compat,
+                                t.bandwidth,
+                                VideoQualityOption {
+                                    id: format!("dash_v:{}", t.id),
+                                    label: format_height_label(h),
+                                    detail: format_quality_detail(
+                                        t.codecs.as_deref(),
+                                        None,
+                                        requires_mkv,
+                                    ),
+                                    height: h,
+                                    fps: None,
+                                    codec: t.codecs.clone(),
+                                    estimated_bytes: None,
+                                    requires_mkv,
+                                },
+                            ),
+                        );
+                    }
                 }
             }
             StreamKind::Audio => {
@@ -80,7 +100,8 @@ pub(crate) fn dash_available_tracks(
             }
         }
     }
-    let mut qualities: Vec<VideoQualityOption> = by_height.into_values().collect();
+    let mut qualities: Vec<VideoQualityOption> =
+        by_height.into_values().map(|(_, _, opt)| opt).collect();
     qualities.sort_by_key(|q| std::cmp::Reverse(q.height));
     audio_tracks.sort_by_key(|a| (a.role, a.label.clone()));
     AvailableTracks {
@@ -123,9 +144,11 @@ fn dash_audio_role(t: &DashTrack) -> AudioTrackRole {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_dash_media(
     url: &SafeHttpUrl,
     manifest: &DashManifest,
+    raw_xml: Option<&str>,
     headers: &[(String, String)],
     title: &str,
     selection: &MediaSelection,
@@ -192,7 +215,18 @@ pub(crate) fn build_dash_media(
             label: format_audio_label(norm.as_deref(), a.label.as_deref(), dash_audio_role(a)),
         }
     });
-    let container = selection.format_profile.target_container();
+    let video_mp4_compat = sel
+        .video
+        .as_ref()
+        .and_then(|v| v.codecs.as_deref())
+        .is_none_or(is_mp4_compatible_video_codec);
+    let audio_mp4_compat = sel
+        .audio
+        .as_ref()
+        .and_then(|a| a.codecs.as_deref())
+        .is_none_or(is_mp4_compatible_audio_codec);
+    let container =
+        resolve_video_container(selection.format_profile, video_mp4_compat, audio_mp4_compat);
     let summary = compose_media_summary(
         &quality_label,
         container.extension(),
@@ -200,6 +234,23 @@ pub(crate) fn build_dash_media(
         &audio_meta,
         subs.len(),
     );
+    let plan = match raw_xml {
+        Some(xml) => SelectedStreamPlan::InlineDashManifest {
+            base_url: url.clone(),
+            raw_xml: xml.to_string(),
+            headers: headers.to_vec(),
+            format_profile: selection.format_profile,
+            video_track_id: sel.video.map(|v| v.id),
+            audio_track_id: sel.audio.map(|a| a.id),
+        },
+        None => SelectedStreamPlan::DashManifest {
+            url: url.clone(),
+            headers: headers.to_vec(),
+            format_profile: selection.format_profile,
+            video_track_id: sel.video.map(|v| v.id),
+            audio_track_id: sel.audio.map(|a| a.id),
+        },
+    };
     Ok(ResolvedMedia {
         title: title.to_string(),
         sanitized_title: SanitizedFilename::from_raw(title),
@@ -214,12 +265,6 @@ pub(crate) fn build_dash_media(
         audio_meta,
         subtitles: subs,
         subtitle_delivery: selection.subtitle_delivery,
-        plan: SelectedStreamPlan::DashManifest {
-            url: url.clone(),
-            headers: headers.to_vec(),
-            format_profile: selection.format_profile,
-            video_track_id: sel.video.map(|v| v.id),
-            audio_track_id: sel.audio.map(|a| a.id),
-        },
+        plan,
     })
 }

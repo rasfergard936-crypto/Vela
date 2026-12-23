@@ -1,12 +1,30 @@
 use std::collections::HashMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::path::SanitizedFilename;
 use crate::subtitle::SubtitleSourcePlan;
-use crate::tracks::{AudioTrackMetadata, SubtitleDeliveryMode};
+use crate::tracks::{
+    AudioLanguagePreference, AudioTrackMetadata, MediaSelection, SubtitleDeliveryMode,
+};
 use crate::types::{EngineKind, FormatProfile, OutputContainer};
 use crate::url::{Origin, SafeHttpUrl, ScopedHeaders};
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PersistedJobSelection {
+    #[serde(default)]
+    pub selection: Option<MediaSelection>,
+    #[serde(default)]
+    pub audio_preference: AudioLanguagePreference,
+    #[serde(default)]
+    pub audio_meta: Option<AudioTrackMetadata>,
+    #[serde(default)]
+    pub subtitles: Vec<SubtitleSourcePlan>,
+    #[serde(default)]
+    pub subtitle_delivery: SubtitleDeliveryMode,
+    #[serde(default)]
+    pub container: Option<OutputContainer>,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct RawSubtitle {

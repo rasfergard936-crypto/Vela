@@ -28,11 +28,11 @@ fn file_backed_store_enables_wal_foreign_keys_and_idempotent_v1_schema() {
             "wal"
         );
         assert!(store.foreign_keys_enabled().expect("fk"));
-        assert_eq!(store.schema_version().expect("version"), 4);
+        assert_eq!(store.schema_version().expect("version"), 5);
     }
     {
         let reopened = Store::open(&db).expect("reopen store");
-        assert_eq!(reopened.schema_version().expect("version"), 4);
+        assert_eq!(reopened.schema_version().expect("version"), 5);
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -350,7 +350,7 @@ fn migrates_v2_job_streams_to_explicit_base_url_and_request_origin() {
     }
 
     let store = Store::open(&db).expect("open migrated store");
-    assert_eq!(store.schema_version().expect("version"), 4);
+    assert_eq!(store.schema_version().expect("version"), 5);
     let streams = store
         .list_streams_for_job("legacy-job")
         .expect("legacy streams");

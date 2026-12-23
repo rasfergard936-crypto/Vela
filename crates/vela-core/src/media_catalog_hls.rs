@@ -2,7 +2,10 @@ use std::collections::BTreeMap;
 
 use crate::error::CoreError;
 use crate::manifest::{AudioRendition, MasterPlaylist};
-use crate::media_catalog::{compose_media_summary, format_height_label, format_quality_detail};
+use crate::media_catalog::{
+    compose_media_summary, format_height_label, format_quality_detail,
+    is_mp4_compatible_audio_codec, is_mp4_compatible_video_codec, resolve_video_container,
+};
 use crate::media_types::{ResolvedMedia, SelectedStreamPlan};
 use crate::path::SanitizedFilename;
 use crate::subtitle::SubtitleSourcePlan;
@@ -18,16 +21,24 @@ pub(crate) fn hls_available_tracks(
     master: &MasterPlaylist,
     profile: FormatProfile,
 ) -> AvailableTracks {
-    let mut by_height: BTreeMap<u32, VideoQualityOption> = BTreeMap::new();
+    let mut by_height: BTreeMap<u32, (bool, u64, VideoQualityOption)> = BTreeMap::new();
     for v in &master.variants {
         let Some((_, h)) = v.resolution.filter(|(_, h)| *h > 0) else {
             continue;
         };
-        let is_h264 = v
+        let video_compat = v
             .codecs
             .as_deref()
-            .is_some_and(|c| c.to_ascii_lowercase().contains("avc1"));
-        let requires_mkv = profile == FormatProfile::Mp4Universal && v.codecs.is_some() && !is_h264;
+            .is_none_or(is_mp4_compatible_video_codec);
+        let requires_mkv = profile == FormatProfile::Mp4Universal && !video_compat;
+        let prefer_compat = profile == FormatProfile::Mp4Universal && video_compat;
+        let replace = by_height.get(&h).is_none_or(|(prev_compat, prev_bw, _)| {
+            (prefer_compat && !*prev_compat)
+                || (prefer_compat == *prev_compat && v.bandwidth > *prev_bw)
+        });
+        if !replace {
+            continue;
+        }
         let codec = v.codecs.as_deref().and_then(|c| {
             let l = c.to_ascii_lowercase();
             if l.contains("avc1") {
@@ -38,18 +49,26 @@ pub(crate) fn hls_available_tracks(
                 None
             }
         });
-        by_height.entry(h).or_insert_with(|| VideoQualityOption {
-            id: format!("h:{h}"),
-            label: format_height_label(h),
-            detail: format_quality_detail(codec.as_deref(), None, requires_mkv),
-            height: h,
-            fps: None,
-            codec,
-            estimated_bytes: None,
-            requires_mkv,
-        });
+        by_height.insert(
+            h,
+            (
+                prefer_compat,
+                v.bandwidth,
+                VideoQualityOption {
+                    id: format!("h:{h}"),
+                    label: format_height_label(h),
+                    detail: format_quality_detail(codec.as_deref(), None, requires_mkv),
+                    height: h,
+                    fps: None,
+                    codec,
+                    estimated_bytes: None,
+                    requires_mkv,
+                },
+            ),
+        );
     }
-    let mut qualities: Vec<VideoQualityOption> = by_height.into_values().collect();
+    let mut qualities: Vec<VideoQualityOption> =
+        by_height.into_values().map(|(_, _, opt)| opt).collect();
     qualities.sort_by_key(|q| std::cmp::Reverse(q.height));
 
     let audio_tracks = master
@@ -194,7 +213,16 @@ pub(crate) fn build_hls_media(
         .collect();
 
     let h = best_variant.resolution.map_or(0, |(_, height)| height);
-    let container = selection.format_profile.target_container();
+    let video_mp4_compat = best_variant
+        .codecs
+        .as_deref()
+        .is_none_or(is_mp4_compatible_video_codec);
+    let audio_mp4_compat = best_variant
+        .codecs
+        .as_deref()
+        .is_none_or(is_mp4_compatible_audio_codec);
+    let container =
+        resolve_video_container(selection.format_profile, video_mp4_compat, audio_mp4_compat);
     let audio_meta = picked_audio.map(|a| {
         let norm = a
             .language

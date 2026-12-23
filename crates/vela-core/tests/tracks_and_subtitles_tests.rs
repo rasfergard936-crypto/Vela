@@ -280,6 +280,7 @@ fn hls_and_dash_catalogs_expose_audio_and_subtitles() {
     let dash_cat = ResolvedCatalog::DashManifest {
         url: dash_base,
         manifest: dash,
+        raw_xml: None,
         headers: Vec::new(),
         title: "Dash".to_string(),
     };

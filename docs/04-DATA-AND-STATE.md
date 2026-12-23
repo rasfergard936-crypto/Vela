@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     error_code      TEXT,
     error_message   TEXT,
     created_at      INTEGER NOT NULL,
-    updated_at      INTEGER NOT NULL
+    updated_at      INTEGER NOT NULL,
+    selection_json  TEXT           -- v5: kalıcı MediaSelection / altyazı / ses metadata / konteyner JSON
 );
 
 CREATE TABLE IF NOT EXISTS job_streams (

@@ -6,8 +6,8 @@ use crate::media_scoring::{
 };
 use crate::media_scoring_pick::short_video_codec;
 pub use crate::media_types::{
-    scoped_headers_from_origin, scoped_headers_from_pairs, RawFormat, RawMediaInfo, RawSubtitle,
-    ResolvedMedia, SelectedStreamPlan,
+    scoped_headers_from_origin, scoped_headers_from_pairs, PersistedJobSelection, RawFormat,
+    RawMediaInfo, RawSubtitle, ResolvedMedia, SelectedStreamPlan,
 };
 use crate::path::SanitizedFilename;
 use crate::tracks::{

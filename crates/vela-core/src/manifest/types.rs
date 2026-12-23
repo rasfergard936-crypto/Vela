@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::url::SafeHttpUrl;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,7 +49,7 @@ pub struct SubtitleRendition {
     pub is_forced: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaPlaylist {
     pub target_duration_secs: u64,
     pub media_sequence: u64,
@@ -57,13 +59,13 @@ pub struct MediaPlaylist {
     pub is_vod_ended: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InitSegment {
     pub url: SafeHttpUrl,
     pub byte_range: Option<ByteRange>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MediaSegment {
     pub seq_index: u64,
     pub url: SafeHttpUrl,
@@ -73,20 +75,20 @@ pub struct MediaSegment {
     pub discontinuity: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ByteRange {
     pub length: u64,
     pub offset: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SegmentKey {
     pub method: KeyMethod,
     pub uri: SafeHttpUrl,
     pub iv: [u8; 16],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum KeyMethod {
     Aes128,
 }

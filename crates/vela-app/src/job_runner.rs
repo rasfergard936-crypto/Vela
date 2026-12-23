@@ -6,6 +6,7 @@ use std::sync::Arc;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::{mpsc, watch, Mutex};
 use uuid::Uuid;
+use vela_core::media_types::PersistedJobSelection;
 use vela_core::types::TransferOptions;
 use vela_engine::http_client::HttpClientConfig;
 use vela_engine::output_path::validate_safe_output_dir;
@@ -112,23 +113,41 @@ pub async fn create_and_spawn_job(
         .thumbnail_url
         .as_ref()
         .map(|u| u.as_str().to_string());
+    let persisted_sel = PersistedJobSelection {
+        selection: Some(entry.selection.clone()),
+        audio_preference: settings.audio_preference,
+        audio_meta: entry.media.audio_meta.clone(),
+        subtitles: entry.media.subtitles.clone(),
+        subtitle_delivery: entry.media.subtitle_delivery,
+        container: Some(entry.media.container),
+    };
+    let selection_json = match serde_json::to_string(&persisted_sel) {
+        Ok(s) => Some(s),
+        Err(err) => {
+            tracing::warn!(job_id = %job_id, error = %err, "failed to serialize job selection");
+            None
+        }
+    };
     state
         .store
-        .insert_job(&NewJobRecord {
-            id: job_id.clone(),
-            source_url: entry.source_url.clone(),
-            title: entry.media.title.clone(),
-            thumbnail_url: thumbnail_url.clone(),
-            output_dir: settings.download_dir.clone(),
-            format_profile: entry.media.format_profile,
-            quality_target: if entry.media.quality_label.trim().is_empty() {
-                "best".to_string()
-            } else {
-                entry.media.quality_label.clone()
+        .insert_job_with_selection(
+            &NewJobRecord {
+                id: job_id.clone(),
+                source_url: entry.source_url.clone(),
+                title: entry.media.title.clone(),
+                thumbnail_url: thumbnail_url.clone(),
+                output_dir: settings.download_dir.clone(),
+                format_profile: entry.media.format_profile,
+                quality_target: if entry.media.quality_label.trim().is_empty() {
+                    "best".to_string()
+                } else {
+                    entry.media.quality_label.clone()
+                },
+                engine_kind: entry.media.engine_kind,
+                duration_sec: entry.media.duration_secs,
             },
-            engine_kind: entry.media.engine_kind,
-            duration_sec: entry.media.duration_secs,
-        })
+            selection_json.as_deref(),
+        )
         .map_err(|e| e.to_string())?;
 
     let initial_event = JobProgressEvent {

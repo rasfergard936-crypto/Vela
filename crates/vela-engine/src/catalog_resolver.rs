@@ -139,6 +139,7 @@ pub async fn resolve_media_catalog_with_headers(
             ResolvedCatalog::DashManifest {
                 url: doc.final_url,
                 manifest,
+                raw_xml: None,
                 headers,
                 title: filename_from_url(url, "DASH Akışı"),
             }
@@ -303,6 +304,7 @@ pub async fn resolve_bridge_catalog(
                 ResolvedCatalog::DashManifest {
                     url: anchor,
                     manifest,
+                    raw_xml: Some(body),
                     headers: clean_headers,
                     title,
                 }
