@@ -2,7 +2,7 @@
 
 **Vela**, DRM'siz video ve ses akışlarını hız düşmeden, ses takılmadan ve yarım kalmadan indiren **Rust + Tauri v2 + Svelte 5** tabanlı native Windows masaüstü medya indiricisidir.
 
-> **Sürüm:** `v1.1.1` · **Mimari:** Portsuz Masaüstü + Chrome MV3 Native Messaging Köprüsü
+> **Sürüm:** `v1.2.0` · **Mimari:** Portsuz Masaüstü + Chrome MV3 Native Messaging Köprüsü
 
 ---
 
@@ -14,13 +14,13 @@
 - **Format ve Hız Profilleri:** `MP4 (Evrensel: H.264/AAC)`, `MKV (Orijinal)`, `Ses (M4A / MP3)` ve `Akıllı / Hızlı / Nazik` hız profilleri + isteğe bağlı global bant genişliği limiti.
 - **Otomatik Araç Kurulumu & Güncelleme:** `yt-dlp.exe`, `ffmpeg.exe` ve `ffprobe.exe` araçlarını resmi kaynaklardan SHA-256 doğrulamasıyla `%LOCALAPPDATA%\Vela\bin\` altına kurar; tek tıkla `yt-dlp.exe -U` günceller ve alt süreçleri Windows Job Object ile güvenle temizler.
 - **Obsidian Studio / Paper Studio Arayüz:** Koyu ve açık tema, `tabular-nums` canlı hız/yüzde takibi, 16:9 küçük resimler, satır içi dosya adı düzenleme, teknik detay çekmecesi, sistem tepsisi, bildirimler ve tek-örnek (Single Instance) desteği.
-- **Portsuz Tarayıcı Köprüsü (`vela-bridge`):** Açık yerel HTTP portu veya eşleştirme anahtarı olmadan Chrome / Edge / Chromium MV3 eklentisinden Native Messaging ile doğrudan akış aktarımı, erken DRM tespiti ve hassas alan adı gizlilik koruması.
+- **Portsuz Tarayıcı Köprüsü (`vela-bridge`):** Açık yerel HTTP portu veya eşleştirme anahtarı olmadan Chrome / Edge / Chromium MV3 eklentisinden Native Messaging ile doğrudan akış aktarımı, manifest dışı harici sidecar altyazı (`.vtt`/`.srt`/`<track>`) yakalama, erken DRM tespiti ve hassas alan adı gizlilik koruması.
 
 ---
 
 ## Hızlı Kurulum (Windows)
 
-1. **Releases** sayfasından `Vela-v1.1.1-windows-x64.zip` paketini indirin ve sabit bir klasöre (ör. `C:\Uygulamalar\Vela`) çıkarın (`Vela.exe` ve `vela-bridge.exe` aynı klasörde kalmalıdır).
+1. **Releases** sayfasından `Vela-v1.2.0-windows-x64.zip` paketini indirin ve sabit bir klasöre (ör. `C:\Uygulamalar\Vela`) çıkarın (`Vela.exe` ve `vela-bridge.exe` aynı klasörde kalmalıdır).
 2. **`Vela.exe`** dosyasını çalıştırın; ilk açılışta sağ üstteki **"Araçları Kur"** butonuna tıklayarak `yt-dlp`, `ffmpeg` ve `ffprobe` araçlarını kurun.
 3. **Tarayıcı Eklentisi (İsteğe Bağlı):**
    - Tarayıcıda `chrome://extensions` adresini açıp **Geliştirici Modu**'nu etkinleştirin.
