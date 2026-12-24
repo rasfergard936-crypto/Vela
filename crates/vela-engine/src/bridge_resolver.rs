@@ -1,5 +1,6 @@
 use vela_core::bridge::{
-    detect_raw_manifest_drm, sanitize_bridge_headers, sniff_manifest_format, ManifestFormat,
+    detect_raw_manifest_drm, sanitize_bridge_headers, sniff_manifest_format, BridgeSubtitleInput,
+    ManifestFormat,
 };
 use vela_core::error::CoreError;
 use vela_core::manifest::{parse_dash_manifest, parse_hls_manifest, ValidatedManifest};
@@ -23,6 +24,7 @@ pub struct BridgeResolveInput {
     pub manifest_body: Option<String>,
     pub is_drm: bool,
     pub drm_reason: Option<String>,
+    pub subtitles: Vec<BridgeSubtitleInput>,
 }
 
 pub async fn resolve_bridge_media(

@@ -128,3 +128,57 @@ Mevcut makinede yapılan gerçek ortam kontrolü:
   - Tek geçişli harici altyazı (`.vtt`/`.srt`) gömme (Türkçe öncelikli — çift disk yazımı olmadan doğrudan mux aşamasında).
   - Canlı yayın kaydı (`ffmpeg` ile nazik `'q'` sonlandırma ve yarım kayıt koruması).
   - İsteğe bağlı playlist seçici modalı.
+
+---
+
+## FAZ 5.1 — Tarayıcı Köprüsü Harici (Sidecar) Altyazı Desteği (V1.2)
+
+**Amaç:** `7movies.mn` (`embed.vidrift.net`) gibi manifest dışı sidecar `.vtt`/`.srt` veya `<track>` kullanan oynatıcılarda altyazıları kökünden yakalayıp mevcut `SubtitleSourcePlan::DirectUrl` → `subtitle_fetch` → `ffmpeg` mux hattına tek noktadan bağlamak (ADR-007).
+
+> **Durum:** Tamamlandı (`v1.2.0` — Dilim 5.1-A, 5.1-B ve 5.1-C tüm doğrulama kapılarından geçti).
+
+### Dilim 5.1-A — `vela-core` Saf Protokol + Doğrulama + Katalog Birleştirme
+- **Önce Test:** `crates/vela-core/tests/bridge_subtitles_tests.rs`
+  - `SafeHttpUrl` doğrulaması (`file:`, `data:`, `concat:`, `javascript:` ve `is_sensitive_url` kesin reddi).
+  - Sert tavanlar: en fazla 24 altyazı, URL `<= 4096` bayt, etiket `<= 120` karakter.
+  - HLS parçalı `.vtt` segment URL kalıplarının elenmesi.
+  - Dil/ISO 639-2/Türkçe etiket normalizasyonu (`normalize_lang_code`, `turkish_language_name`).
+  - Geriye dönük uyumlu `EnqueueMedia` JSON deserialization (`subtitles` alanı yokken `vec![]`).
+  - `ResolvedCatalog::WithExternalSubtitles` ile `SingleSource` / `HlsMaster` seçenekleri (`ext_sub:0`, ...), `SubtitleSourcePlan::DirectUrl` üretimi, URL tekilleştirme ve `default_subtitle_lang` otomatik seçimi.
+- **Sonra Kod:**
+  - `crates/vela-core/src/bridge/subtitles.rs` (yeni modül)
+  - `crates/vela-core/src/media_catalog_external.rs` (yeni modül)
+  - Minimal bağlantılar: `protocol.rs`, `enqueue.rs`, `media_catalog.rs`, `bridge/mod.rs`, `lib.rs`
+
+### Dilim 5.1-B — `vela-store` V6 Migration + `vela-bridge` Host + `vela-engine` / `vela-app` Bağlantısı
+- **Önce Test:**
+  - `crates/vela-store/tests/store_v6_tests.rs`: v5→v6 migration, `subtitles_json` yaz/oku, eski satırların `'[]'` varsayılanı.
+  - `crates/vela-bridge/tests/bridge_host_tests.rs`: doğrulanmış `subtitles` dizisinin `bridge_inbox.subtitles_json` alanına yazılması ve geçersiz öğelerin sınırda reddi/elenmesi.
+  - `crates/vela-engine/tests/bridge_resolver_tests.rs`: harici `.vtt` taşıyan tekil HLS medya playlist'inin `available_subtitles` ve `SubtitleSourcePlan::DirectUrl` üretmesi + uçtan uca yerel mock HTTP sunucu ile indirip `ffmpeg` mux doğrulaması.
+  - `crates/vela-app/tests/phase4_bridge_tests.rs`: `bridge_inbox.subtitles_json` → `ResolvedEntry` aktarım doğrulaması.
+- **Sonra Kod:**
+  - `crates/vela-store/src/schema.rs` (V6), `crates/vela-store/src/bridge_inbox.rs`
+  - `crates/vela-bridge/src/handler.rs`
+  - `crates/vela-engine/src/bridge_resolver.rs`, `crates/vela-engine/src/catalog_resolver.rs`
+  - `crates/vela-app/src/bridge.rs`
+
+### Dilim 5.1-C — Chrome MV3 Eklentisi (`extension/subtitles.js` + Kancalar)
+- **Önce Test:** `extension/tests/subtitles.test.js`
+  - `.vtt`/`.srt` medya aday listesine (`st.items`) girmez, ayrı `st.subtitles` havuzuna girer.
+  - `X-TIMESTAMP-MAP=` başlığı ve `seg_001.vtt` sayısal HLS segment kalıpları reddedilir.
+  - `<track kind="subtitles|captions">` DOM öğeleri ile `fetch`/`XHR` `WEBVTT`/`.vtt`/`.srt` yanıtları yakalanır.
+  - `clearFrameCandidates`, `pagehide` ve `clearTab` eski iframe altyazılarını temizler.
+  - Hassas alan adları (`velaIsSensitiveUrl`) reddedilir.
+  - Frame öncelikli eşleştirme (seçilen videonun frame'i + üst `frame_id = 0`) ve 24 öğe tavanı uygulanır.
+- **Sonra Kod:**
+  - `extension/subtitles.js` (yeni modül)
+  - `extension/page-hook.js`, `extension/tab_items.js`, `extension/tab_state.js`, `extension/background.js`
+
+### Faz 5.1 Bitti Tanımı (DoD) — Zorunlu 6 Kapı
+1. `cargo fmt --check` → 0 fark.
+2. `cargo clippy --workspace --all-targets -- -D warnings` → 0 uyarı.
+3. `cargo test --workspace` → tüm testler geçer.
+4. `node --test extension/tests/*.test.js` → tüm eklenti testleri geçer.
+5. `npm.cmd --prefix ui run check` ve `npm.cmd --prefix ui run build` → 0 hata.
+6. Release derleme + satır sınırı: `cargo build --release -p vela-bridge` ve `cargo build --release -p vela-app --features tauri/custom-protocol` hatasız tamamlanır; tüm `.rs`, `.ts`, `.svelte`, `.js` kaynak dosyaları `<= 400` satır sınırında kalır.
+- **DUR KAPISI 5.1:** Her dilim bitiminde test ve doğrulama çıktıları raporlanır; kullanıcı onayı olmadan bir sonraki dilime geçilmez.

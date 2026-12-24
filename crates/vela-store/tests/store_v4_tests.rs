@@ -23,7 +23,7 @@ fn v4_migration_creates_indexes_and_rejects_newer_schema_version() {
     std::fs::create_dir_all(&dir).expect("mkdir");
     {
         let store = Store::open(&db).expect("open store");
-        assert_eq!(store.schema_version().expect("version"), 5);
+        assert_eq!(store.schema_version().expect("version"), 6);
     }
     {
         let conn = Connection::open(&db).expect("open raw");

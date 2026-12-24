@@ -90,3 +90,28 @@ Bu belge, kritik her mimari karar için en az iki alternatifin kıyaslanmasını
 ### ADR-006: Tarayıcı Köprüsü (Faz 4) — Chrome Native Messaging
 - **Bağlam:** Localhost `47891` HTTP sunucusu sabit port çakışması, kullanıcıya anahtar kopyalatma ve 400 satırlık CORS/CSRF savunması gerektiriyordu.
 - **Karar:** Faz 4'te Chrome eklentisi **`chrome.runtime.connectNative`** ile doğrudan `vela-bridge.exe` üzerinden konuşur; sıfır açık TCP portu, sıfır eşleştirme anahtarı, masaüstü kapalıysa otomatik uyanma sağlanır.
+
+### ADR-007: Tarayıcı Köprüsü Harici (Sidecar) Altyazı Mimarisi (Faz 5.1)
+- **Bağlam:** Vela v1.1.1 halihazırda `SubtitleSourcePlan::DirectUrl`, `subtitle_fetch.rs` (VTT/SRT/TTML → SRT) ve tek geçişli `ffmpeg` muxer altyapısına sahiptir. Ancak tarayıcı köprüsü harici (manifest dışı) altyazıları taşımadığı için `7movies.mn` (`embed.vidrift.net`) gibi oynatıcılarda yalnızca manifest içi altyazılar görünmekte, sidecar `.vtt`/`.srt` ve `<track>` öğeleri "Altyazı yok" olarak düşmektedir.
+- **Reddedilen Alternatifler:**
+  1. *Site-özel altyazı extractor/scraper yazmak:* `AGENTS.md` §2.7 kuralına aykırıdır ve kırılgandır.
+  2. *`.vtt`/`.srt`'yi `VELA_NOISE_EXT_RE`'den çıkarıp `st.items` medya aday listesine karıştırmak:* HLS parçalı `.vtt` segment seli üretir, rozet sayısını ve popup video listesini kirletir.
+  3. *Ham `.vtt` gövdelerini `EnqueueMedia` mesajına gömmek:* `MAX_NATIVE_MESSAGE_BYTES = 1 MiB` sınırını zorlar ve `SafeHttpUrl` sınır modelini deler.
+- **Seçilen Mimari (Kök Neden Çözümü):**
+  1. **Eklenti (`extension/subtitles.js` yeni modül + minimal kanca):**
+     - `.vtt`/`.srt`, medya adayları için `VELA_NOISE_EXT_RE` içinde kalır (video listesi kirlenmez).
+     - Sekme durumunda ayrı `st.subtitles` havuzu tutulur (`owners: [{ frame_id, document_id }]`, `url`, `lang`, `label`, `format`, `headers`, `source: 'track' | 'network'`, `capture_seq`).
+     - İki kaynak dinlenir: (a) `page-hook.js` içinde `<track kind="subtitles|captions">` DOM taraması + `MutationObserver` ve `fetch`/`XHR` `WEBVTT`/`.vtt`/`.srt` yanıt kontrolü (`X-TIMESTAMP-MAP=` içeren HLS parçalı VTT'ler reddedilir); (b) `background.js` `webRequest` üzerinde `.vtt`/`.srt`/`text/vtt`/`application/x-subrip` yanıtlarının yakalanması (sayısal HLS segment kalıpları reddedilir).
+     - `clearTab`, `clearFrameCandidates` (`sub_frame`/`pagehide`) ve `clearTabItems` hem `st.items` hem `st.subtitles` havuzunu birlikte temizler.
+     - `popup_enqueue` sırasında seçilen videonun frame'ine ait altyazılar + üst frame (`frame_id = 0`) altyazıları önceliklendirilir; hassas siteler (`velaIsSensitiveUrl`) her noktada reddedilir.
+  2. **Saf Çekirdek (`crates/vela-core/src/bridge/subtitles.rs` & `crates/vela-core/src/media_catalog_external.rs` yeni modüller — sıfır I/O):**
+     - `BridgeSubtitleInput` (serde wire tipi) → `ValidatedBridgeSubtitle` (`SafeHttpUrl`, `sanitize_bridge_headers`, `is_sensitive_url` reddi, `normalize_lang_code`, ISO 639-2 + Türkçe etiket `turkish_language_name`, HLS segment URL filtresi, URL bazlı tekilleştirme ve sert tavanlar: en fazla 24 altyazı, URL `<= 4096` bayt, etiket `<= 120` karakter).
+     - `BridgeRequest::EnqueueMedia` içine geriye dönük uyumlu `#[serde(default)] subtitles: Vec<BridgeSubtitleInput>` alanı eklenir.
+     - `ResolvedCatalog::WithExternalSubtitles { inner: Box<ResolvedCatalog>, external_subtitles: Vec<ExternalSubtitleSource> }` dekoratör varyantı ile **tüm** katalog türlerine (`HlsMaster`, `DashManifest`, `SingleSource`, `Ytdlp`) tek noktadan harici altyazı eklenir (`ext_sub:0`, `ext_sub:1`, ... ID'leriyle). `build_resolved_media()` seçilen harici altyazıları mevcut `SubtitleSourcePlan::DirectUrl` tipine dönüştürür; böylece `subtitle_fetch`, `ffmpeg` muxer, `selection_json` (pause/resume) ve UI altyazı seçici sıfır yama ile doğal olarak çalışır.
+  3. **Depolama (`vela-store` — V6 Migration):**
+     - `bridge_inbox` tablosuna `subtitles_json TEXT NOT NULL DEFAULT '[]'` sütunu eklenir (`CURRENT_SCHEMA_VERSION = 6`).
+  4. **Köprü ve Orkestrasyon (`vela-bridge`, `vela-engine`, `vela-app`):**
+     - `vela-bridge` doğrulanmış altyazıları JSON olarak `bridge_inbox.subtitles_json` içine yazar.
+     - `vela-app` (`bridge.rs`) ve `vela-engine` (`bridge_resolver.rs` + `catalog_resolver.rs`) `BridgeResolveInput.subtitles` üzerinden `ResolvedCatalog::with_external_subtitles()` çağırır.
+- **Modül Boyutu & Korkuluk Uyumu:** Mevcut 300+ satırlı dosyaları (`subtitle.rs` 336, `bridge_resolver.rs` 319) şişirmemek için yeni sorumluluk modülleri açılır; her `.rs`/`.ts`/`.svelte`/`.js` dosyası `<= 350` satır hedefi (`<= 400` kesin tavan) içinde kalır.
+- **Bedel:** `Vela.exe`, `vela-bridge.exe` ve `extension/` birlikte güncellenmelidir; mevcut `vela.db` V6 migration ile geriye dönük uyumlu yükselir ve eski eklenti/mesajlar `#[serde(default)]` ile çalışmaya devam eder.

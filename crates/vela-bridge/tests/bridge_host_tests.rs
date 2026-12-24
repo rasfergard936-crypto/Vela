@@ -158,6 +158,7 @@ fn handler_processes_ping_analyze_enqueue_drm_and_privacy_over_stdio_loop() {
             manifest_body: Some("#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n".to_string()),
             eme_encrypted: false,
             action: BridgeAction::Download,
+            subtitles: vec![],
         },
         BridgeRequest::EnqueueMedia {
             source_url: "https://cdn.example.com/protected.mpd".to_string(),
@@ -168,6 +169,7 @@ fn handler_processes_ping_analyze_enqueue_drm_and_privacy_over_stdio_loop() {
             manifest_body: None,
             eme_encrypted: true,
             action: BridgeAction::Download,
+            subtitles: vec![],
         },
         BridgeRequest::EnqueueMedia {
             source_url: "https://accounts.google.com/video.mp4".to_string(),
@@ -178,6 +180,7 @@ fn handler_processes_ping_analyze_enqueue_drm_and_privacy_over_stdio_loop() {
             manifest_body: None,
             eme_encrypted: false,
             action: BridgeAction::Preview,
+            subtitles: vec![],
         },
     ];
 
@@ -311,4 +314,90 @@ fn bridge_analyze_json_ignores_extension_owners_field() {
     let analyzed = vela_core::bridge::analyze_candidates(&candidates);
     assert_eq!(analyzed.len(), 1);
     assert_eq!(analyzed[0].kind, CandidateKind::HlsMaster);
+}
+
+#[test]
+fn enqueue_persists_validated_subtitles_and_filters_unsafe_or_segment_entries() {
+    use vela_core::bridge::{BridgeSubtitleInput, ValidatedBridgeSubtitle};
+
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let launch_calls = Arc::new(AtomicUsize::new(0));
+    let launcher = MockLauncher {
+        calls: Arc::clone(&launch_calls),
+    };
+    let handler = BridgeHandler::new(Arc::clone(&store), launcher, "1.1.1");
+
+    let req = BridgeRequest::EnqueueMedia {
+        source_url: "https://cdn.example.com/hls/index_287.m3u8".to_string(),
+        base_url: None,
+        page_url: Some("https://player.example.com/watch".to_string()),
+        title: Some("With Sidecar".to_string()),
+        headers: vec![],
+        manifest_body: None,
+        eme_encrypted: false,
+        action: BridgeAction::Preview,
+        subtitles: vec![
+            BridgeSubtitleInput {
+                url: "https://sub.example.com/ep1-tr.vtt".to_string(),
+                lang: Some("tr".to_string()),
+                label: None,
+                format: None,
+                headers: vec![
+                    (
+                        "Referer".to_string(),
+                        "https://embed.example.com/".to_string(),
+                    ),
+                    ("Range".to_string(), "bytes=0-10".to_string()),
+                ],
+                is_forced: false,
+            },
+            BridgeSubtitleInput {
+                url: "file:///C:/secret.vtt".to_string(),
+                lang: Some("en".to_string()),
+                label: None,
+                format: None,
+                headers: vec![],
+                is_forced: false,
+            },
+            BridgeSubtitleInput {
+                url: "https://accounts.google.com/s.vtt".to_string(),
+                lang: Some("de".to_string()),
+                label: None,
+                format: None,
+                headers: vec![],
+                is_forced: false,
+            },
+            BridgeSubtitleInput {
+                url: "https://cdn.example.com/hls/seg_001.vtt".to_string(),
+                lang: Some("fr".to_string()),
+                label: None,
+                format: None,
+                headers: vec![],
+                is_forced: false,
+            },
+        ],
+    };
+
+    let resp = handler.handle(req);
+    assert!(matches!(
+        resp,
+        BridgeResponse::Enqueued { is_drm: false, .. }
+    ));
+
+    let pending = store.list_pending_bridge_items().unwrap();
+    assert_eq!(pending.len(), 1);
+    let subs: Vec<ValidatedBridgeSubtitle> =
+        serde_json::from_str(&pending[0].subtitles_json).expect("parse subtitles_json");
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs[0].url.as_str(), "https://sub.example.com/ep1-tr.vtt");
+    assert_eq!(subs[0].language, "tr");
+    assert_eq!(subs[0].iso639_2, "tur");
+    assert_eq!(subs[0].label, "Türkçe");
+    assert_eq!(
+        subs[0].headers,
+        vec![(
+            "Referer".to_string(),
+            "https://embed.example.com/".to_string()
+        )]
+    );
 }

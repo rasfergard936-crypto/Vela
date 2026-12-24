@@ -10,6 +10,8 @@
       version: 0,
       captureSeq: 0,
       items: new Map(),
+      subtitles: new Map(),
+      rejectedSubtitles: new Set(),
       recentHeaders: new Map()
     };
   }
@@ -22,7 +24,8 @@
       badgeCount: st.badgeCount,
       version: st.version,
       captureSeq: st.captureSeq || 0,
-      items: Array.from(st.items.entries())
+      items: Array.from(st.items.entries()),
+      subtitles: Array.from((st.subtitles || new Map()).entries())
     };
   }
 
@@ -35,6 +38,8 @@
       version: Number.isInteger(raw?.version) ? raw.version : 0,
       captureSeq: Number.isInteger(raw?.captureSeq) ? raw.captureSeq : 0,
       items: new Map(Array.isArray(raw?.items) ? raw.items : []),
+      subtitles: new Map(Array.isArray(raw?.subtitles) ? raw.subtitles : []),
+      rejectedSubtitles: new Set(),
       recentHeaders: new Map()
     };
   }
@@ -135,16 +140,16 @@
     return { changed: true, meaningful };
   }
 
-  function velaClearFrameItems(st, frameId, documentId) {
-    if (!st || !Number.isInteger(frameId)) return false;
+  function velaClearFrameMap(map, frameId, documentId) {
+    if (!(map instanceof Map)) return false;
     let removed = false;
-    for (const [key, item] of st.items.entries()) {
+    for (const [key, item] of map.entries()) {
       if (!Array.isArray(item.owners)) continue;
       const kept = item.owners.filter((owner) => !velaOwnerMatches(owner, frameId, documentId));
       if (kept.length === item.owners.length) continue;
       removed = true;
       if (kept.length === 0) {
-        st.items.delete(key);
+        map.delete(key);
       } else {
         item.owners = kept;
       }
@@ -152,9 +157,22 @@
     return removed;
   }
 
+  function velaClearFrameItems(st, frameId, documentId) {
+    if (!st || !Number.isInteger(frameId)) return false;
+    const itemRemoved = velaClearFrameMap(st.items, frameId, documentId);
+    const subRemoved = velaClearFrameMap(st.subtitles, frameId, documentId);
+    return itemRemoved || subRemoved;
+  }
+
   function velaClearTabItems(st) {
-    if (!st || st.items.size === 0) return false;
+    if (!st) return false;
+    const hadItems = st.items.size > 0;
+    const hadSubs = (st.subtitles?.size || 0) > 0;
+    const hadRej = (st.rejectedSubtitles?.size || 0) > 0;
+    if (!hadItems && !hadSubs && !hadRej) return false;
     st.items = new Map();
+    st.subtitles = new Map();
+    st.rejectedSubtitles = new Set();
     return true;
   }
 
@@ -164,6 +182,8 @@
   root.velaMergeHeaders = velaMergeHeaders;
   root.velaRememberHeaders = velaRememberHeaders;
   root.velaFrameId = velaFrameId;
+  root.velaAddOwner = velaAddOwner;
+  root.velaOwnerMatches = velaOwnerMatches;
   root.velaUpsertCandidate = velaUpsertCandidate;
   root.velaClearFrameItems = velaClearFrameItems;
   root.velaClearTabItems = velaClearTabItems;
@@ -176,6 +196,8 @@
       velaMergeHeaders,
       velaRememberHeaders,
       velaFrameId,
+      velaAddOwner,
+      velaOwnerMatches,
       velaUpsertCandidate,
       velaClearFrameItems,
       velaClearTabItems

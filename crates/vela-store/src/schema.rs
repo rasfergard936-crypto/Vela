@@ -2,7 +2,7 @@ use rusqlite::{Connection, TransactionBehavior};
 
 use crate::error::StoreError;
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 5;
+pub const CURRENT_SCHEMA_VERSION: i64 = 6;
 
 const V1_MIGRATION_SQL: &str = r#"
 CREATE TABLE IF NOT EXISTS jobs (
@@ -111,6 +111,25 @@ const V5_MIGRATION_SQL: &str = r#"
 ALTER TABLE jobs ADD COLUMN selection_json TEXT;
 "#;
 
+const V6_MIGRATION_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS bridge_inbox (
+    id              TEXT PRIMARY KEY,
+    source_url      TEXT NOT NULL,
+    base_url        TEXT,
+    page_url        TEXT,
+    title           TEXT NOT NULL,
+    headers_json    TEXT NOT NULL DEFAULT '[]',
+    manifest_body   TEXT,
+    is_drm          INTEGER NOT NULL DEFAULT 0 CHECK (is_drm IN (0, 1)),
+    drm_reason      TEXT,
+    action          TEXT NOT NULL CHECK (action IN ('preview', 'download')),
+    status          TEXT NOT NULL CHECK (status IN ('pending', 'consumed')),
+    created_at      INTEGER NOT NULL,
+    consumed_at     INTEGER
+);
+ALTER TABLE bridge_inbox ADD COLUMN subtitles_json TEXT NOT NULL DEFAULT '[]';
+"#;
+
 pub fn configure_and_migrate(conn: &mut Connection) -> Result<(), StoreError> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -138,7 +157,10 @@ pub fn configure_and_migrate(conn: &mut Connection) -> Result<(), StoreError> {
         apply_migration(conn, V4_MIGRATION_SQL, 4)?;
     }
     if version < 5 {
-        apply_migration(conn, V5_MIGRATION_SQL, CURRENT_SCHEMA_VERSION)?;
+        apply_migration(conn, V5_MIGRATION_SQL, 5)?;
+    }
+    if version < 6 {
+        apply_migration(conn, V6_MIGRATION_SQL, CURRENT_SCHEMA_VERSION)?;
     }
     Ok(())
 }

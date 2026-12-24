@@ -308,6 +308,7 @@ fn detects_all_drm_variants_and_rejects_xxe_in_inline_manifests() {
         Some("#EXTM3U\n<!DOCTYPE evil>\n#EXTINF:4.0,\nseg.ts\n"),
         false,
         BridgeAction::Download,
+        &[],
     );
     assert!(matches!(
         xxe_enqueue,
@@ -323,6 +324,7 @@ fn detects_all_drm_variants_and_rejects_xxe_in_inline_manifests() {
         Some("#EXTM3U\n#EXTINF:4.0,\nfile:///C:/secret.ts\n"),
         false,
         BridgeAction::Download,
+        &[],
     );
     assert!(matches!(
         file_scheme_enqueue,

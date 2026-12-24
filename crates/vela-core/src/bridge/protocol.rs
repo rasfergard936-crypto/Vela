@@ -4,6 +4,7 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
+use crate::bridge::subtitles::BridgeSubtitleInput;
 use crate::error::CoreError;
 use crate::media_types::scoped_headers_from_pairs;
 use crate::url::{SafeHttpUrl, ScopedHeaders};
@@ -150,6 +151,8 @@ pub enum BridgeRequest {
         eme_encrypted: bool,
         #[serde(default)]
         action: BridgeAction,
+        #[serde(default)]
+        subtitles: Vec<BridgeSubtitleInput>,
     },
 }
 

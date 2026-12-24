@@ -1,6 +1,6 @@
 'use strict';
 
-importScripts('privacy.js', 'filters.js', 'tab_items.js', 'tab_state.js');
+importScripts('privacy.js', 'filters.js', 'tab_items.js', 'subtitles.js', 'tab_state.js');
 
 const HOST = 'com.vela.bridge';
 const NON_SECRET_HDR_RE = /^(referer|origin|user-agent)$/i;
@@ -19,13 +19,22 @@ chrome.webRequest.onBeforeRequest.addListener((d) => {
 }, { urls: ['http://*/*', 'https://*/*'], types: ['sub_frame'] });
 
 chrome.webRequest.onBeforeSendHeaders.addListener((d) => {
-  if (d.tabId < 0 || velaIsNoiseUrl(d.url) || velaIsSensitiveUrl(d.url) || (d.initiator && velaIsSensitiveUrl(d.initiator))) return;
+  if (d.tabId < 0 || velaIsSensitiveUrl(d.url) || (d.initiator && velaIsSensitiveUrl(d.initiator))) return;
+  const isSub = velaIsSubtitleUrl(d.url) && !velaIsHlsSubtitleSegmentUrl(d.url);
+  if (!isSub && velaIsNoiseUrl(d.url)) return;
   const isMedia = VELA_MEDIA_EXT_RE.test(d.url) || d.type === 'media';
-  if (!isMedia && d.type !== 'xmlhttprequest') return;
+  if (!isSub && !isMedia && d.type !== 'xmlhttprequest') return;
   const rawHeaders = d.requestHeaders || [];
   withTab(d.tabId, async () => {
     const st = ensureTab(d.tabId);
     if (st.pageUrl && velaIsSensitiveUrl(st.pageUrl)) return;
+    if (isSub) {
+      const headers = rawHeaders
+        .filter((h) => h.name && h.value && FULL_MEDIA_HDR_RE.test(h.name))
+        .map((h) => [h.name, h.value]);
+      if (headers.length > 0) velaRememberHeaders(st, d.url, headers);
+      return;
+    }
     const isKnownItem = st.items.has(d.url);
     if (isMedia || isKnownItem) {
       const headers = rawHeaders
@@ -51,9 +60,27 @@ chrome.webRequest.onBeforeSendHeaders.addListener((d) => {
 }, { urls: ['http://*/*', 'https://*/*'] }, ['requestHeaders', 'extraHeaders']);
 
 chrome.webRequest.onHeadersReceived.addListener((d) => {
-  if (d.tabId < 0 || velaIsNoiseUrl(d.url) || velaIsSensitiveUrl(d.url)) return;
+  if (d.tabId < 0 || velaIsSensitiveUrl(d.url) || (d.initiator && velaIsSensitiveUrl(d.initiator))) return;
   const ctHdr = (d.responseHeaders || []).find((h) => h.name && h.name.toLowerCase() === 'content-type');
   const ct = velaNormalizeMime(ctHdr?.value);
+  const isSubUrl = velaIsSubtitleUrl(d.url);
+  if (isSubUrl || velaIsSubtitleMime(ct)) {
+    const okStatus = typeof d.statusCode !== 'number' || (d.statusCode >= 200 && d.statusCode < 300);
+    const allowedMime = !ct || velaIsSubtitleMime(ct) || ct === 'text/plain' || ct === 'application/octet-stream' || ct === 'application/xml' || ct === 'text/xml';
+    if (okStatus && allowedMime && !velaIsHlsSubtitleSegmentUrl(d.url)) {
+      withTab(d.tabId, async () => {
+        if (recordSubtitle(d.tabId, {
+          url: d.url,
+          mime_type: ct || null,
+          source: 'network',
+          frame_id: frameOf(d),
+          document_id: docOf(d)
+        })) await persistTab(d.tabId);
+      });
+    }
+    return;
+  }
+  if (velaIsNoiseUrl(d.url)) return;
   if (velaIsNoiseMime(ct)) {
     if (d.type === 'media' || tabs.get(d.tabId)?.items.has(d.url)) {
       withTab(d.tabId, async () => {
@@ -165,6 +192,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           document_id: sender.documentId || null
         });
         if (added) await persistTab(tabId);
+      } else if (msg.payload?.kind === 'subtitle') {
+        const added = recordSubtitle(tabId, {
+          url: msg.payload.url,
+          lang: msg.payload.lang || null,
+          label: msg.payload.label || null,
+          format: msg.payload.format || null,
+          source: msg.payload.source || 'network',
+          frame_id: velaFrameId(sender.frameId ?? 0),
+          document_id: sender.documentId || null
+        });
+        if (added) await persistTab(tabId);
+      } else if (msg.payload?.kind === 'subtitle_reject') {
+        if (rejectSubtitle(tabId, msg.payload.url)) await persistTab(tabId);
       }
     });
     return;
@@ -254,9 +294,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'popup_enqueue') {
     (async () => {
       let raw = null;
+      let subtitles = [];
       if (typeof msg.tabId === 'number') {
         await withTab(msg.tabId, async () => {
-          raw = tabs.get(msg.tabId)?.items.get(msg.url) || null;
+          const cur = tabs.get(msg.tabId) || null;
+          raw = cur?.items.get(msg.url) || null;
+          subtitles = velaSelectSubtitlesForCandidate(cur, raw);
         });
       }
       const manifestBody = msg.hasInlineManifest === false ? null : (raw?.manifest_body || null);
@@ -264,7 +307,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         op: 'enqueue_media', source_url: msg.url, base_url: raw?.base_url || msg.baseUrl || null,
         page_url: msg.pageUrl || null, title: msg.title || null, headers: raw?.headers || [],
         manifest_body: manifestBody,
-        eme_encrypted: Boolean(raw?.eme_encrypted || msg.emeDetected), action: msg.action || 'preview'
+        eme_encrypted: Boolean(raw?.eme_encrypted || msg.emeDetected), action: msg.action || 'preview',
+        subtitles
       }));
     })();
     return true;

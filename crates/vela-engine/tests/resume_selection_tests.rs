@@ -118,6 +118,7 @@ async fn resolve_bridge_catalog_preserves_inline_dash_xml_across_selection_chang
             manifest_body: Some(mpd.to_string()),
             is_drm: false,
             drm_reason: None,
+            subtitles: Vec::new(),
         },
         &paths,
         &pjob,

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 use vela_core::bridge::{
     analyze_candidates, validate_enqueue_request, BridgeAction, BridgeRequest, BridgeResponse,
-    BRIDGE_PROTOCOL_VERSION, NATIVE_HOST_NAME,
+    BridgeSubtitleInput, BRIDGE_PROTOCOL_VERSION, NATIVE_HOST_NAME,
 };
 use vela_core::error::CoreError;
 use vela_store::{NewBridgeInboxItem, Store};
@@ -47,6 +47,7 @@ impl<L: AppLauncher> BridgeHandler<L> {
                 manifest_body,
                 eme_encrypted,
                 action,
+                subtitles,
             } => self.handle_enqueue(
                 &source_url,
                 base_url.as_deref(),
@@ -56,6 +57,7 @@ impl<L: AppLauncher> BridgeHandler<L> {
                 manifest_body.as_deref(),
                 eme_encrypted,
                 action,
+                &subtitles,
             ),
         }
     }
@@ -71,6 +73,7 @@ impl<L: AppLauncher> BridgeHandler<L> {
         manifest_body: Option<&str>,
         eme_encrypted: bool,
         action: BridgeAction,
+        subtitles: &[BridgeSubtitleInput],
     ) -> BridgeResponse {
         let validated = match validate_enqueue_request(
             source_url,
@@ -81,12 +84,22 @@ impl<L: AppLauncher> BridgeHandler<L> {
             manifest_body,
             eme_encrypted,
             action,
+            subtitles,
         ) {
             Ok(v) => v,
             Err(err) => return map_core_error_response(&err),
         };
 
         let headers_json = match serde_json::to_string(&validated.headers) {
+            Ok(j) => j,
+            Err(err) => {
+                return BridgeResponse::Error {
+                    code: "serialization_error".to_string(),
+                    message: err.to_string(),
+                }
+            }
+        };
+        let subtitles_json = match serde_json::to_string(&validated.subtitles) {
             Ok(j) => j,
             Err(err) => {
                 return BridgeResponse::Error {
@@ -104,6 +117,7 @@ impl<L: AppLauncher> BridgeHandler<L> {
             page_url: validated.page_url.map(|u| u.as_str().to_string()),
             title: validated.title,
             headers_json,
+            subtitles_json,
             manifest_body: validated.manifest_body,
             is_drm: validated.is_drm,
             drm_reason: validated.drm_reason.clone(),

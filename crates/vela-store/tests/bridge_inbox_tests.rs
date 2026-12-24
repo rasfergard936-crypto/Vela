@@ -68,7 +68,7 @@ fn migrates_v1_database_sequentially_to_v2_without_losing_existing_jobs() {
     }
 
     let store = Store::open(&db).expect("open migrated store");
-    assert_eq!(store.schema_version().expect("version"), 5);
+    assert_eq!(store.schema_version().expect("version"), 6);
     let legacy = store.get_job("legacy-1").expect("legacy job preserved");
     assert_eq!(legacy.title, "Legacy Job");
 
@@ -80,6 +80,7 @@ fn migrates_v1_database_sequentially_to_v2_without_losing_existing_jobs() {
             page_url: None,
             title: "V2 Item".to_string(),
             headers_json: "[]".to_string(),
+            subtitles_json: "[]".to_string(),
             manifest_body: None,
             is_drm: false,
             drm_reason: None,
@@ -94,7 +95,7 @@ fn migrates_v1_database_sequentially_to_v2_without_losing_existing_jobs() {
 #[test]
 fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
     let store = Store::open_in_memory().expect("in-memory");
-    assert_eq!(store.schema_version().expect("version"), 5);
+    assert_eq!(store.schema_version().expect("version"), 6);
 
     store
         .enqueue_bridge_item(&NewBridgeInboxItem {
@@ -104,6 +105,7 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
             page_url: Some("https://watch.example.com/1".to_string()),
             title: "First Preview".to_string(),
             headers_json: r#"[["Referer","https://watch.example.com/"]]"#.to_string(),
+            subtitles_json: "[]".to_string(),
             manifest_body: Some("#EXTM3U\n#EXTINF:4.0,\nseg.ts\n".to_string()),
             is_drm: false,
             drm_reason: None,
@@ -119,6 +121,7 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
             page_url: None,
             title: "Second Download".to_string(),
             headers_json: "[]".to_string(),
+            subtitles_json: "[]".to_string(),
             manifest_body: None,
             is_drm: false,
             drm_reason: None,
@@ -134,6 +137,7 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
             page_url: None,
             title: "Third DRM".to_string(),
             headers_json: "[]".to_string(),
+            subtitles_json: "[]".to_string(),
             manifest_body: None,
             is_drm: true,
             drm_reason: Some("Widevine".to_string()),
@@ -180,6 +184,7 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
             page_url: None,
             title: "Fourth".to_string(),
             headers_json: "[]".to_string(),
+            subtitles_json: "[]".to_string(),
             manifest_body: None,
             is_drm: false,
             drm_reason: None,
@@ -219,6 +224,7 @@ fn concurrent_wal_enqueue_and_consume_do_not_fail_with_sqlite_busy() {
                 page_url: None,
                 title: format!("Item {i}"),
                 headers_json: "[]".to_string(),
+                subtitles_json: "[]".to_string(),
                 manifest_body: None,
                 is_drm: false,
                 drm_reason: None,

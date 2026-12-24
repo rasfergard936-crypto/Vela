@@ -46,6 +46,7 @@ pub struct NewBridgeInboxItem {
     pub page_url: Option<String>,
     pub title: String,
     pub headers_json: String,
+    pub subtitles_json: String,
     pub manifest_body: Option<String>,
     pub is_drm: bool,
     pub drm_reason: Option<String>,
@@ -60,6 +61,7 @@ pub struct BridgeInboxRecord {
     pub page_url: Option<String>,
     pub title: String,
     pub headers_json: String,
+    pub subtitles_json: String,
     pub manifest_body: Option<String>,
     pub is_drm: bool,
     pub drm_reason: Option<String>,
@@ -75,9 +77,9 @@ impl Store {
         let conn = self.lock_conn()?;
         conn.execute(
             "INSERT INTO bridge_inbox (
-                id, source_url, base_url, page_url, title, headers_json,
+                id, source_url, base_url, page_url, title, headers_json, subtitles_json,
                 manifest_body, is_drm, drm_reason, action, status, created_at, consumed_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, NULL)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 'pending', ?12, NULL)",
             params![
                 item.id,
                 item.source_url,
@@ -85,6 +87,7 @@ impl Store {
                 item.page_url,
                 item.title,
                 item.headers_json,
+                item.subtitles_json,
                 item.manifest_body,
                 i64::from(item.is_drm),
                 item.drm_reason,
@@ -99,7 +102,8 @@ impl Store {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
             "SELECT id, source_url, base_url, page_url, title, headers_json,
-                    manifest_body, is_drm, drm_reason, action, status, created_at, consumed_at
+                    manifest_body, is_drm, drm_reason, action, status, created_at, consumed_at,
+                    subtitles_json
              FROM bridge_inbox
              WHERE status = 'pending'
              ORDER BY created_at ASC, rowid ASC",
@@ -120,7 +124,8 @@ impl Store {
         let mut records = {
             let mut stmt = tx.prepare(
                 "SELECT id, source_url, base_url, page_url, title, headers_json,
-                        manifest_body, is_drm, drm_reason, action, status, created_at, consumed_at
+                        manifest_body, is_drm, drm_reason, action, status, created_at, consumed_at,
+                        subtitles_json
                  FROM bridge_inbox
                  WHERE status = 'pending'
                  ORDER BY created_at ASC, rowid ASC",
@@ -195,6 +200,7 @@ fn row_to_bridge_record(row: &Row<'_>) -> rusqlite::Result<BridgeInboxRecord> {
         page_url: row.get(3)?,
         title: row.get(4)?,
         headers_json: row.get(5)?,
+        subtitles_json: row.get(13)?,
         manifest_body: row.get(6)?,
         is_drm: is_drm_int != 0,
         drm_reason: row.get(8)?,

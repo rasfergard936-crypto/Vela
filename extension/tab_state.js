@@ -123,6 +123,18 @@ function recordCandidate(tabId, entry) {
   return true;
 }
 
+function recordSubtitle(tabId, entry) {
+  const st = ensureTab(tabId);
+  const res = velaUpsertSubtitle(st, entry);
+  return Boolean(res?.changed);
+}
+
+function rejectSubtitle(tabId, url) {
+  const st = tabs.get(tabId);
+  if (!st) return false;
+  return velaRejectSubtitle(st, url);
+}
+
 const UTF8_ENCODER = new TextEncoder();
 
 function buildBoundedCandidates(items) {

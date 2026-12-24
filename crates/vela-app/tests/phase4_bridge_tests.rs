@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use vela_app::bridge::{build_drm_warning, has_bridge_wakeup_arg};
+use vela_app::bridge::{build_bridge_resolve_input, build_drm_warning, has_bridge_wakeup_arg};
 use vela_app::commands_bridge::{find_bridge_exe, find_extension_dir};
 use vela_core::bridge::{BridgeAction, BRIDGE_WAKEUP_ARG};
 use vela_store::bridge_inbox::{BridgeInboxRecord, BridgeInboxStatus};
@@ -85,6 +85,7 @@ fn builds_clear_drm_warning_from_bridge_inbox_record() {
         page_url: Some("https://player.example.com/watch".to_string()),
         title: "Encrypted Movie".to_string(),
         headers_json: "[]".to_string(),
+        subtitles_json: "[]".to_string(),
         manifest_body: None,
         is_drm: true,
         drm_reason: Some("Widevine DRM tespit edildi".to_string()),
@@ -99,4 +100,37 @@ fn builds_clear_drm_warning_from_bridge_inbox_record() {
     assert_eq!(warn.source_url, "https://cdn.example.com/drm.mpd");
     assert!(warn.reason.contains("DRM Korumalı"));
     assert!(warn.reason.contains("Widevine"));
+}
+
+#[test]
+fn build_bridge_resolve_input_parses_validated_subtitles_json() {
+    let subs_json = r#"[{"url":"https://sub.example.com/tr.vtt","language":"tr","iso639_2":"tur","label":"Türkçe","format":"vtt","headers":[["Referer","https://embed.example.com/"]],"is_forced":false}]"#;
+    let rec = BridgeInboxRecord {
+        id: "in-sub".to_string(),
+        source_url: "https://cdn.example.com/index.m3u8".to_string(),
+        base_url: None,
+        page_url: Some("https://player.example.com/watch".to_string()),
+        title: "Subtitled Movie".to_string(),
+        headers_json: r#"[["Origin","https://player.example.com"]]"#.to_string(),
+        subtitles_json: subs_json.to_string(),
+        manifest_body: None,
+        is_drm: false,
+        drm_reason: None,
+        action: BridgeAction::Preview,
+        status: BridgeInboxStatus::Consumed,
+        created_at: 100,
+        consumed_at: Some(200),
+    };
+
+    let input = build_bridge_resolve_input(&rec);
+    assert_eq!(input.headers.len(), 1);
+    assert_eq!(input.subtitles.len(), 1);
+    assert_eq!(input.subtitles[0].url, "https://sub.example.com/tr.vtt");
+    assert_eq!(input.subtitles[0].lang.as_deref(), Some("tr"));
+    assert_eq!(input.subtitles[0].label.as_deref(), Some("Türkçe"));
+
+    let mut broken = rec;
+    broken.subtitles_json = "not-valid-json".to_string();
+    let fallback = build_bridge_resolve_input(&broken);
+    assert!(fallback.subtitles.is_empty());
 }

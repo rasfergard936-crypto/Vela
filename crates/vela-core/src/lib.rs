@@ -11,6 +11,7 @@ pub mod error;
 pub mod manifest;
 pub mod media_catalog;
 pub(crate) mod media_catalog_dash;
+pub mod media_catalog_external;
 pub(crate) mod media_catalog_hls;
 pub(crate) mod media_catalog_ytdlp;
 pub(crate) mod media_scoring;

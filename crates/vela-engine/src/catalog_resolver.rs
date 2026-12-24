@@ -1,9 +1,10 @@
 use vela_core::bridge::{
-    detect_raw_manifest_drm, sanitize_bridge_headers, sniff_manifest_format, ManifestFormat,
+    detect_raw_manifest_drm, sanitize_bridge_headers, sniff_manifest_format,
+    validate_bridge_subtitles, ManifestFormat,
 };
 use vela_core::error::CoreError;
 use vela_core::manifest::{parse_dash_manifest, parse_hls_manifest, ValidatedManifest};
-use vela_core::media_catalog::ResolvedCatalog;
+use vela_core::media_catalog::{ExternalSubtitleSource, ResolvedCatalog};
 use vela_core::media_select::{scoped_headers_from_pairs, ResolvedMedia, SelectedStreamPlan};
 use vela_core::path::SanitizedFilename;
 use vela_core::tracks::{MediaPreferences, MediaSelection, SubtitleDeliveryMode};
@@ -205,6 +206,10 @@ pub async fn resolve_bridge_catalog(
         return Err(EngineError::Core(CoreError::DrmProtected(reason)));
     }
     let clean_headers = sanitize_bridge_headers(&input.headers);
+    let external_subs: Vec<ExternalSubtitleSource> = validate_bridge_subtitles(&input.subtitles)
+        .into_iter()
+        .map(ExternalSubtitleSource::from)
+        .collect();
     let parsed_base = input
         .base_url
         .as_deref()
@@ -310,6 +315,7 @@ pub async fn resolve_bridge_catalog(
                 }
             }
         };
+        let catalog = catalog.with_external_subtitles(external_subs);
         let selection = catalog.default_selection(format_profile, prefs);
         let media = catalog.build_resolved_media(&selection, prefs)?;
         return Ok(ResolvedBundle {
@@ -333,6 +339,13 @@ pub async fn resolve_bridge_catalog(
         prefs,
     )
     .await?;
+    if !external_subs.is_empty() {
+        bundle.catalog = bundle.catalog.with_external_subtitles(external_subs);
+        bundle.selection = bundle.catalog.default_selection(format_profile, prefs);
+        bundle.media = bundle
+            .catalog
+            .build_resolved_media(&bundle.selection, prefs)?;
+    }
     if let Some(t) = custom_title {
         bundle.media.title = t.to_string();
         bundle.media.sanitized_title = SanitizedFilename::from_raw(t);

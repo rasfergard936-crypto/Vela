@@ -1,6 +1,10 @@
 use crate::error::CoreError;
 use crate::manifest::{DashManifest, MasterPlaylist};
 use crate::media_catalog_dash::{build_dash_media, dash_available_tracks};
+pub use crate::media_catalog_external::ExternalSubtitleSource;
+use crate::media_catalog_external::{
+    build_external_media, dedup_external_subtitles, external_available_tracks,
+};
 use crate::media_catalog_hls::{build_hls_media, hls_available_tracks};
 use crate::media_catalog_ytdlp::{build_ytdlp_media, ytdlp_available_tracks};
 use crate::media_types::{RawMediaInfo, ResolvedMedia, SelectedStreamPlan};
@@ -35,15 +39,52 @@ pub enum ResolvedCatalog {
         direct_url: Option<SafeHttpUrl>,
         headers: Vec<(String, String)>,
     },
+    WithExternalSubtitles {
+        inner: Box<ResolvedCatalog>,
+        external_subtitles: Vec<ExternalSubtitleSource>,
+    },
 }
 
 impl ResolvedCatalog {
+    pub fn with_external_subtitles(self, subs: Vec<ExternalSubtitleSource>) -> Self {
+        if subs.is_empty() {
+            return self;
+        }
+        match self {
+            Self::WithExternalSubtitles {
+                inner,
+                mut external_subtitles,
+            } => {
+                external_subtitles.extend(subs);
+                Self::WithExternalSubtitles {
+                    inner,
+                    external_subtitles: dedup_external_subtitles(external_subtitles),
+                }
+            }
+            inner => {
+                let deduped = dedup_external_subtitles(subs);
+                if deduped.is_empty() {
+                    inner
+                } else {
+                    Self::WithExternalSubtitles {
+                        inner: Box::new(inner),
+                        external_subtitles: deduped,
+                    }
+                }
+            }
+        }
+    }
+
     pub fn options(&self, profile: FormatProfile) -> AvailableTracks {
         match self {
             Self::Ytdlp { raw, .. } => ytdlp_available_tracks(raw, profile),
             Self::HlsMaster { master, .. } => hls_available_tracks(master, profile),
             Self::DashManifest { manifest, .. } => dash_available_tracks(manifest, profile),
             Self::SingleSource { .. } => AvailableTracks::default(),
+            Self::WithExternalSubtitles {
+                inner,
+                external_subtitles,
+            } => external_available_tracks(inner, external_subtitles, profile),
         }
     }
 
@@ -149,6 +190,10 @@ impl ResolvedCatalog {
                 }
                 Ok(m)
             }
+            Self::WithExternalSubtitles {
+                inner,
+                external_subtitles,
+            } => build_external_media(inner, external_subtitles, selection, prefs),
         }
     }
 }

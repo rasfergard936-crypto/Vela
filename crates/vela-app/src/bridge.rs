@@ -42,6 +42,22 @@ pub fn has_bridge_wakeup_arg(argv: &[String]) -> bool {
     argv.iter().any(|arg| arg == BRIDGE_WAKEUP_ARG)
 }
 
+pub fn build_bridge_resolve_input(record: &BridgeInboxRecord) -> BridgeResolveInput {
+    let headers: Vec<(String, String)> =
+        serde_json::from_str(&record.headers_json).unwrap_or_default();
+    let subtitles = serde_json::from_str(&record.subtitles_json).unwrap_or_default();
+    BridgeResolveInput {
+        source_url: record.source_url.clone(),
+        base_url: record.base_url.clone(),
+        title: Some(record.title.clone()),
+        headers,
+        manifest_body: record.manifest_body.clone(),
+        is_drm: record.is_drm,
+        drm_reason: record.drm_reason.clone(),
+        subtitles,
+    }
+}
+
 pub fn build_drm_warning(record: &BridgeInboxRecord, detail: Option<&str>) -> BridgeDrmWarningDto {
     let raw_reason = detail
         .or(record.drm_reason.as_deref())
@@ -88,18 +104,8 @@ pub async fn process_pending_bridge_items(
             continue;
         }
 
-        let headers: Vec<(String, String)> =
-            serde_json::from_str(&record.headers_json).unwrap_or_default();
         let resolve_res = resolve_bridge_catalog(
-            BridgeResolveInput {
-                source_url: record.source_url.clone(),
-                base_url: record.base_url.clone(),
-                title: Some(record.title.clone()),
-                headers,
-                manifest_body: record.manifest_body.clone(),
-                is_drm: record.is_drm,
-                drm_reason: record.drm_reason.clone(),
-            },
+            build_bridge_resolve_input(&record),
             &state.tools,
             &state.process_job,
             HttpClientConfig::default(),

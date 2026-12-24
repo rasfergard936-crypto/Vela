@@ -49,7 +49,7 @@ fn v4_to_v5_migration_preserves_legacy_rows_with_none_selection() {
     }
 
     let store = Store::open(&db).expect("migrate v4 -> v5");
-    assert_eq!(store.schema_version().expect("version"), 5);
+    assert_eq!(store.schema_version().expect("version"), 6);
     let legacy = store.get_job("legacy-v4").expect("legacy row");
     assert_eq!(legacy.title, "Legacy V4");
     assert_eq!(legacy.selection_json, None);
@@ -60,7 +60,7 @@ fn v4_to_v5_migration_preserves_legacy_rows_with_none_selection() {
 #[test]
 fn insert_job_with_selection_roundtrips_through_all_queries() {
     let store = Store::open_in_memory().expect("in-memory");
-    assert_eq!(store.schema_version().expect("version"), 5);
+    assert_eq!(store.schema_version().expect("version"), 6);
 
     let sel_json = r#"{"selection":{"format_profile":"mp4_universal","quality_id":"h:720","audio_track_id":"hls_a:1","subtitle_ids":["hls_s:0"],"subtitle_delivery":"both"},"audio_preference":"turkish"}"#;
     store

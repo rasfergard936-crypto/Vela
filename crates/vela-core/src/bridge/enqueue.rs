@@ -1,5 +1,8 @@
 use crate::bridge::privacy::is_sensitive_url;
 use crate::bridge::protocol::{sanitize_bridge_headers, BridgeAction};
+use crate::bridge::subtitles::{
+    validate_bridge_subtitles, BridgeSubtitleInput, ValidatedBridgeSubtitle,
+};
 use crate::error::CoreError;
 use crate::manifest::{parse_dash_manifest, parse_hls_manifest};
 use crate::url::SafeHttpUrl;
@@ -21,6 +24,7 @@ pub struct ValidatedBridgeEnqueue {
     pub is_drm: bool,
     pub drm_reason: Option<String>,
     pub action: BridgeAction,
+    pub subtitles: Vec<ValidatedBridgeSubtitle>,
 }
 
 pub fn sniff_manifest_format(body: &str) -> Option<ManifestFormat> {
@@ -74,6 +78,7 @@ pub fn validate_enqueue_request(
     manifest_body: Option<&str>,
     eme_encrypted: bool,
     action: BridgeAction,
+    subtitles: &[BridgeSubtitleInput],
 ) -> Result<ValidatedBridgeEnqueue, CoreError> {
     if is_sensitive_url(source_url)
         || base_url.is_some_and(is_sensitive_url)
@@ -143,6 +148,7 @@ pub fn validate_enqueue_request(
         is_drm,
         drm_reason,
         action,
+        subtitles: validate_bridge_subtitles(subtitles),
     })
 }
 

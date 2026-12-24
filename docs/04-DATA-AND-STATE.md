@@ -80,6 +80,15 @@ CREATE TABLE IF NOT EXISTS host_limits (
 );
 ```
 
+### 1.1. SQLite V6 Migration Sözleşmesi (`CURRENT_SCHEMA_VERSION = 6`)
+Tarayıcı köprüsünden gelen harici (sidecar) altyazıları kalıcı ve geriye dönük uyumlu taşımak için `bridge_inbox` tablosu V6'da genişletilir:
+
+```sql
+ALTER TABLE bridge_inbox ADD COLUMN subtitles_json TEXT NOT NULL DEFAULT '[]';
+```
+- V5 ve öncesi satırlarda `subtitles_json` otomatik olarak `'[]'` değerini alır.
+- `subtitles_json`, yalnızca `vela-core` sınırında doğrulanmış `BridgeSubtitleInput` / `ValidatedBridgeSubtitle` JSON dizisini saklar (ham `.vtt`/`.srt` gövdesi saklanmaz).
+
 ---
 
 ## 2. Resmi Durum Makinesi (`JobState` & `JobEvent`)
@@ -164,3 +173,4 @@ Dış dünyadan (kullanıcı, `yt-dlp`, manifest, dosya sistemi) gelen her veri 
 - `SafeDownloadDir`: Kök dizin (`C:\`), UNC yolu (`\\...`), Windows sistem dizini (`SystemRoot`, `ProgramFiles`, `Startup`) ve `%LOCALAPPDATA%\Vela` olmadığı doğrulanmış yazılabilir yerel klasör.
 - `ValidatedManifest`: `file://`, `concat:`, `pipe:`, yerel sürücü yolları ve XML `DOCTYPE`/`ENTITY` içermediği doğrulanmış, göreli segment/key URI'leri `base_url` ile mutlak `SafeHttpUrl`'e çözümlenmiş M3U8/MPD modeli.
 - `ScopedHeaders`: Her hedef `Origin (scheme, host, port)` için `Authorization` ve `Cookie` başlıklarını yalnızca izinli origin'e gönderen izole başlık taşıyıcısı (3xx yönlendirmesinde veya 3. parti CDN'de otomatik düşürülür).
+- `ValidatedBridgeSubtitle` / `ExternalSubtitleSource`: Tarayıcı köprüsünden gelen harici (sidecar) altyazı kayıtları; yalnızca `SafeHttpUrl` (hassas alan adları ve HLS segment kalıpları reddedilir), `ScopedHeaders` uyumlu `sanitize_bridge_headers`, normalize edilmiş dil/ISO 639-2/etiket ve sert tavanlar (en fazla 24 öğe, URL `<= 4096` bayt, etiket `<= 120` karakter) ile doğrulanır.
