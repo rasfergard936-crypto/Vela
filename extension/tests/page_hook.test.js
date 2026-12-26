@@ -17,7 +17,7 @@ const HLS = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg-1.ts\n';
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-function loadPageHook({ pageUrl = PAGE_URL, body = HLS } = {}) {
+function loadPageHook({ pageUrl = PAGE_URL, body = HLS, contentType = 'application/vnd.apple.mpegurl' } = {}) {
   const messages = [];
   let blobSeq = 0;
 
@@ -56,7 +56,7 @@ function loadPageHook({ pageUrl = PAGE_URL, body = HLS } = {}) {
         ok: true,
         url,
         headers: {
-          get: (name) => (name.toLowerCase() === 'content-type' ? 'application/vnd.apple.mpegurl' : null)
+          get: (name) => (name.toLowerCase() === 'content-type' ? contentType : null)
         },
         clone: () => ({ text: async () => body })
       };
@@ -160,4 +160,16 @@ test('tab_items: createObjectURL ve ardindan fetch raporu base_url http(s) kalir
   assert.ok(item);
   assert.match(item.base_url, /^https?:\/\//);
   assert.equal(item.base_url, PAGE_URL);
+});
+
+test('fetch: Content-Type bos olan sahte .txt HLS manifestini (master.txt) yakalar', async () => {
+  const fakeExtUrl = 'https://balancehls4.playmix.uno/hls/k/demo/ep.mp4/master.txt?s=tok';
+  const { sandbox, manifests } = loadPageHook({ contentType: '' });
+  await sandbox.fetch(fakeExtUrl);
+  await tick();
+
+  const payloads = manifests();
+  assert.equal(payloads.length, 1);
+  assert.equal(payloads[0].url, fakeExtUrl);
+  assert.equal(payloads[0].body, HLS);
 });
