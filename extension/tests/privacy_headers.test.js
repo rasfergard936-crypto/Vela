@@ -178,3 +178,37 @@ test('popup_enqueue ignores calls originating from webpage content scripts (send
   assert.equal(ret, undefined);
   assert.equal(responded, false);
 });
+
+test('vela_page_signal stores valid inline manifest body and rejects >192 KiB manifest', async () => {
+  const { ctx, listeners } = loadBackground();
+  const hls = '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nsublist_2.txt\n';
+  const masterUrl = 'https://balancehls4.playmix.uno/hls/k/demo/ep.mp4/master.txt?s=tok';
+  listeners.onMessage(
+    {
+      type: 'vela_page_signal',
+      pageUrl: 'https://hdfilmcehennemi.is/dizi/demo/',
+      title: 'Demo',
+      payload: { kind: 'manifest', url: masterUrl, baseUrl: masterUrl, body: hls }
+    },
+    { tab: { id: 55, url: 'https://hdfilmcehennemi.is/dizi/demo/', title: 'Demo' }, frameId: 0 },
+    () => {}
+  );
+  listeners.onMessage(
+    {
+      type: 'vela_page_signal',
+      pageUrl: 'https://hdfilmcehennemi.is/dizi/demo/',
+      title: 'Demo',
+      payload: { kind: 'manifest', url: 'https://cdn.example.com/huge.m3u8', baseUrl: 'https://cdn.example.com/huge.m3u8', body: '#EXTM3U\n' + 'A'.repeat(200 * 1024) }
+    },
+    { tab: { id: 55, url: 'https://hdfilmcehennemi.is/dizi/demo/', title: 'Demo' }, frameId: 0 },
+    () => {}
+  );
+  await new Promise((r) => setTimeout(r, 40));
+
+  const saved = vm.runInContext(`({
+    master: ensureTab(55).items.get('${masterUrl}')?.manifest_body || null,
+    huge: ensureTab(55).items.has('https://cdn.example.com/huge.m3u8')
+  })`, ctx);
+  assert.equal(saved.master, hls);
+  assert.equal(saved.huge, false);
+});

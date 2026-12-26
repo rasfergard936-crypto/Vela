@@ -183,7 +183,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (newlyDetected) notifyTabUpdated(tabId);
       } else if (msg.payload?.kind === 'manifest') {
         const body = typeof msg.payload.body === 'string' ? msg.payload.body : null;
-        if (body && utf8ByteLen(body) > 192 * 1024) return;
+        if (body && UTF8_ENCODER.encode(body).length > 192 * 1024) return;
         const added = recordCandidate(tabId, {
           url: msg.payload.url,
           base_url: msg.payload.baseUrl || msg.pageUrl || null,
