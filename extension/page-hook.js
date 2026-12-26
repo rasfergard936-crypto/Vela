@@ -93,7 +93,7 @@
       const cl = Number(rawCl);
       if (!Number.isFinite(cl) || cl <= 0 || cl > limit) return false;
     }
-    if (!ct) return true;
+    if (!ct) return isSubHint || MANIFEST_EXT_RE.test(absUrl);
     if (REJECT_CT_PREFIXES.some((p) => ct.startsWith(p)) || REJECT_CT_EXACT.has(ct)) return false;
     if (isSubHint || ct.includes('mpegurl') || ct.includes('dash+xml') || ct === 'text/plain' || ct === 'application/xml' || ct === 'text/xml') {
       return true;
@@ -103,6 +103,35 @@
       return hasValidCl;
     }
     return false;
+  };
+
+  const readBoundedText = async (resp, limit) => {
+    const body = resp && resp.body;
+    if (!body || typeof body.getReader !== 'function') {
+      const txt = await resp.text();
+      return typeof txt === 'string' && txt.length <= limit ? txt : null;
+    }
+    const reader = body.getReader();
+    const decoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
+    let total = 0;
+    let out = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const size = value ? value.byteLength || value.length || 0 : 0;
+        total += size;
+        if (total > limit) {
+          reader.cancel().catch(() => {});
+          return null;
+        }
+        if (decoder && value) out += decoder.decode(value, { stream: true });
+      }
+      if (decoder) out += decoder.decode();
+      return out;
+    } catch {
+      return null;
+    }
   };
 
   const reportManifest = (url, baseUrl, body) => {
@@ -126,7 +155,12 @@
         const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
         const absUrl = toAbs(resp.url, reqUrl);
         if (absUrl && shouldInspectFetch(resp, absUrl)) {
-          resp.clone().text().then((txt) => reportTextResponse(absUrl, baseUrlFor(absUrl), txt)).catch(() => {});
+          const rawCt = (resp.headers && resp.headers.get('content-type')) || '';
+          const ct = rawCt.split(';')[0].trim().toLowerCase();
+          const lim = (SUBTITLE_MIMES.has(ct) || SUBTITLE_EXT_RE.test(absUrl)) ? MAX_SUB_LEN : MAX_LEN;
+          readBoundedText(resp.clone(), lim).then((txt) => {
+            if (txt) reportTextResponse(absUrl, baseUrlFor(absUrl), txt);
+          }).catch(() => {});
         }
       } catch {}
       return resp;
@@ -199,28 +233,41 @@
     } catch {}
   };
 
-  if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
-    scanTracks(document);
-    if (document.readyState === 'loading' && typeof document.addEventListener === 'function') {
-      document.addEventListener('DOMContentLoaded', () => scanTracks(document), { once: true });
-    }
-    if (typeof MutationObserver === 'function' && document.documentElement) {
-      try {
-        const obs = new MutationObserver((mutations) => {
-          for (const m of mutations) {
-            if (m.type === 'attributes') reportTrackElement(m.target);
-            else if (m.addedNodes) {
-              for (const node of m.addedNodes) scanTracks(node);
+  let observerAttached = false;
+  const attachTrackObserver = () => {
+    if (observerAttached || typeof MutationObserver !== 'function' || !document.documentElement) return;
+    observerAttached = true;
+    try {
+      const obs = new MutationObserver((mutations) => {
+        for (const m of mutations) {
+          if (m.type === 'attributes') reportTrackElement(m.target);
+          else if (m.addedNodes) {
+            for (const node of m.addedNodes) {
+              if (node && (node.nodeType === undefined || node.nodeType === 1)) scanTracks(node);
             }
           }
-        });
-        obs.observe(document.documentElement, {
-          childList: true,
-          subtree: true,
-          attributes: true,
-          attributeFilter: ['src', 'kind', 'srclang', 'label']
-        });
-      } catch {}
+        }
+      });
+      obs.observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['src', 'kind', 'srclang', 'label']
+      });
+    } catch {}
+  };
+
+  if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+    scanTracks(document);
+    if (document.documentElement) {
+      attachTrackObserver();
+    }
+    if (document.readyState === 'loading' && typeof document.addEventListener === 'function') {
+      document.addEventListener('DOMContentLoaded', () => {
+        scanTracks(document);
+        if (!document.documentElement) return;
+        attachTrackObserver();
+      }, { once: true });
     }
   }
 

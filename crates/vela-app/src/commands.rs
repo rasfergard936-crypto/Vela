@@ -121,13 +121,16 @@ pub async fn start_download(
         .resolved_cache
         .lock()
         .await
-        .get(&token)
-        .cloned()
+        .remove(&token)
         .ok_or_else(|| "Çözümlenen bağlantı süresi doldu; lütfen tekrar çözümleyin.".to_string())?;
 
-    let (job_id, _) = create_and_spawn_job(app, &state, entry).await?;
-    state.resolved_cache.lock().await.remove(&token);
-    Ok(job_id)
+    match create_and_spawn_job(app, &state, entry.clone()).await {
+        Ok((job_id, _)) => Ok(job_id),
+        Err(err) => {
+            state.resolved_cache.lock().await.insert(token, entry);
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -248,9 +251,36 @@ pub async fn rename_job_title(
 }
 
 #[tauri::command]
-pub async fn show_in_folder(path: String) -> Result<(), String> {
-    let target = PathBuf::from(path);
-    open_in_explorer(&target).map_err(|e| e.to_string())
+pub async fn show_in_folder(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return Err("Geçersiz veya izin verilmeyen dosya yolu.".to_string());
+    }
+    let target = PathBuf::from(trimmed);
+    let canon_target =
+        std::fs::canonicalize(&target).map_err(|_| "Dosya veya klasör bulunamadı.".to_string())?;
+
+    let settings = load_app_settings(&state.store, &state.default_output_dir);
+    let in_download_dir = std::fs::canonicalize(&settings.download_dir)
+        .is_ok_and(|dir| canon_target.starts_with(&dir));
+    let matches_job = in_download_dir
+        || state
+            .store
+            .list_jobs(200)
+            .unwrap_or_default()
+            .into_iter()
+            .any(|job| {
+                job.output_path
+                    .as_deref()
+                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .is_some_and(|p| p == canon_target)
+                    || std::fs::canonicalize(&job.output_dir)
+                        .is_ok_and(|dir| canon_target.starts_with(&dir))
+            });
+    if !matches_job {
+        return Err("Yalnızca Vela indirme klasörü veya görev dosyaları açılabilir.".to_string());
+    }
+    open_in_explorer(&canon_target).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

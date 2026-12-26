@@ -150,3 +150,31 @@ test('buildBoundedCandidates measures UTF-8 byte length rather than UTF-16 code 
   // 210,000 emojis = 420,000 UTF-16 chars (< 800 KiB), but 840,000 UTF-8 bytes (> 800 KiB cap)
   assert.equal(res, 0);
 });
+
+test('privacy filter allows id.* and benign *bank* domains while blocking real banks', () => {
+  const { ctx } = loadBackground();
+  const res = vm.runInContext(`({
+    idTwitch: velaIsSensitiveUrl('https://id.twitch.tv/video/1'),
+    idWiki: velaIsSensitiveUrl('https://id.wikipedia.org/wiki/Test'),
+    softbank: velaIsSensitiveUrl('https://softbank.jp/video'),
+    soundbank: velaIsSensitiveUrl('https://soundbank.example.com/a.mp3'),
+    mybank: velaIsSensitiveUrl('https://mybank.com/login')
+  })`, ctx);
+  assert.equal(res.idTwitch, false);
+  assert.equal(res.idWiki, false);
+  assert.equal(res.softbank, false);
+  assert.equal(res.soundbank, false);
+  assert.equal(res.mybank, true);
+});
+
+test('popup_enqueue ignores calls originating from webpage content scripts (sender.tab set)', () => {
+  const { listeners } = loadBackground();
+  let responded = false;
+  const ret = listeners.onMessage(
+    { type: 'popup_enqueue', tabId: 1, url: 'https://cdn.example.com/v.mp4', action: 'download' },
+    { tab: { id: 1, url: 'https://evil.example.com/' }, frameId: 0 },
+    () => { responded = true; }
+  );
+  assert.equal(ret, undefined);
+  assert.equal(responded, false);
+});

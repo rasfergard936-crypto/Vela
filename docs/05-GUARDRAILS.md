@@ -4,17 +4,20 @@ Bu dosya, projenin 6 ay sonra tekrar spagettiye dönüşmesini mekanik olarak en
 
 ---
 
-## 1. Yapısal Sınırlar (Anti-Spagetti)
+## 1. Yapısal Sınırlar (Anti-Spagetti & Anti-Parçalanma)
 
-1. **Dosya Satır Limiti:**
-   - Hedef: `<= 350` satır.
-   - **Kesin üst sınır: `400` satır** (test dosyaları hariç). Bir dosya `400` satıra yaklaşırsa o modül tek sorumluluğunu aşmış demektir → hemen parçalanır.
-2. **Fonksiyon Boyutu ve İç İçe Geçme:**
-   - Fonksiyonlar `<= 60` satır ve sığ iç içe geçme (`early return`) hedefler.
+1. **Dosya Boyutu (Yumuşak Rehber — Yapay Bölme Yasak):**
+   - Hedef: `<= 450–500` satır (test dosyaları hariç).
+   - **Mekanik satır tavanı için yapay bölme YASAKTIR:** Bir dosyayı sırf satır sayısını düşürmek için ilgisiz başka bir dosyanın dibine fonksiyon atarak veya `*_helpers.rs` / `*_types.rs` çöp çekmecesi açarak bölmek yasaktır.
+   - Bir modül gerçekten birden fazla sorumluluk taşıyorsa, düz dosya yığmak yerine anlamlı alt klasör/modül hiyerarşisine (`resolver/`, `transfer/`, `media/` gibi) ayrılır.
+2. **Fonksiyon Boyutu, Parametre Sayısı ve İç İçe Geçme:**
+   - Fonksiyonlar tek amaçlı, `<= 60–80` satır ve sığ iç içe geçme (`early return`) hedefler.
+   - Yeni `#[allow(clippy::too_many_arguments)]` eklemek yasaktır; birlikte taşınan 4+ parametre için anlamlı bir context/options `struct` tanımlanır.
 3. **Tek Yönlü Bağımlılık (DAG):**
    - `vela-core` hiçbir I/O/network crate'i alamaz (`std::fs`, `tokio`, `reqwest`, `rusqlite` yasak).
    - `vela-engine` doğrudan Tauri penceresine dokunamaz.
    - `ui/` tarafı iş mantığı (manifest parsing, hız hesabı, dosya adı temizleme) içeremez; yalnızca Rust'ın gönderdiği durumu render eder.
+   - İç uygulama detayları gereksiz yere `pub mod` olarak dışarı açılmaz (`pub(crate)` tercih edilir).
 
 ---
 
@@ -42,17 +45,19 @@ Bu dosya, projenin 6 ay sonra tekrar spagettiye dönüşmesini mekanik olarak en
 
 1. **Test-First:** Her yeni durum geçişi, manifest kuralı, hız regülatörü davranışı veya hata düzeltmesi önce başarısız olan birim/entegrasyon testiyle sabitlenir.
 2. **Yama Yasak, Kök Neden Şart:** Bir test veya gerçek indirme başarısız olursa mevcut fonksiyonun içine ekstra `if`, `sleep` veya "bir kez daha dene" yaması atmak YASAKTIR. Kök neden teşhis edilir; gerekirse `docs/03` veya `docs/04` güncellenip temiz çözülür.
-3. **Erken Soyutlama Yasak:** Aynı desen somut olarak en az 3 yerde tekrarlanmadan genel trait/framework yazma.
+3. **Gereksiz Soyutlama ve Kopya Kod Dengesi:**
+   - İhtiyaç yokken genel amaçlı framework/trait katmanı icat etme; **ancak** aynı iş mantığını (resolver, scheduler, kodek/DRM/dil sınıflandırması, alt süreç başlatma, atomic rename) ikinci kez yazmak yerine tek ortak yardımcıya/modüle taşı. Kopyala-yapıştır biriktirmek yasaktır.
 4. **Bağlam Hijyeni:** Her büyük faz arasında veya sohbet uzadığında bağlam tazelenir (`/compact` veya yeni oturum + `AGENTS.md` + `docs/` okuma).
 
 ---
 
 ## 5. Her Faz/Dilim Sonu Zorunlu Kapı Kontrolü
 
-Bir faz "bitti" sayılmadan önce şu 6 kontrol **bizzat çalıştırılıp** çıktısı raporlanmalıdır:
+Bir faz "bitti" sayılmadan önce şu 7 kontrol **bizzat çalıştırılıp** çıktısı raporlanmalıdır:
 1. `cargo fmt --check` → 0 fark.
 2. `cargo clippy --workspace --all-targets -- -D warnings` → 0 uyarı.
 3. `cargo test --workspace` → tüm testler geçer, atlanan/gevşetilen assertion yok.
-4. UI eklendiyse: `npm.cmd run check` ve `npm.cmd run build` → 0 hata.
-5. Release binary (`Vela.exe`): önce `npm.cmd --prefix ui run build`, ardından `cargo build --release -p vela-app --features tauri/custom-protocol` (bayraksız `cargo build --release` dev modunda `localhost:5173` açar, YASAK).
-6. Satır sayısı denetimi: hiçbir `.rs`, `.ts`, `.svelte` dosyası `400` satırı aşmamış olmalı.
+4. Eklenti değiştiyse: `node --test extension/tests/*.test.js` → 0 hata.
+5. UI değiştiyse: `npm.cmd --prefix ui run check` ve `npm.cmd --prefix ui run build` → 0 hata (ve `ui/src/lib/` içindeki saf yardımcı fonksiyonlara eklenen yeni mantık birim testiyle kapsanır).
+6. Release binary (`Vela.exe`): önce `npm.cmd --prefix ui run build`, ardından `cargo build --release -p vela-app --features tauri/custom-protocol` (bayraksız `cargo build --release` dev modunda `localhost:5173` açar, YASAK).
+7. Kalite gözden geçirmesi: yeni `#[allow(clippy::too_many_arguments)]`, kopya iş mantığı veya ilgisiz dosyaya sığdırılmış fonksiyon yok.

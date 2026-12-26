@@ -20,7 +20,11 @@
     'login', 'signin', 'sign-in', 'auth', 'oauth', 'sso', 'account',
     'accounts', 'mail', 'webmail', 'outlook', 'banking', 'ebanking',
     'internetbanking', 'checkout', 'pay', 'payment', 'payments', 'billing',
-    'wallet', 'id', 'identity'
+    'wallet', 'identity'
+  ]);
+  const BENIGN_BANK_LABELS = new Set([
+    'softbank', 'soundbank', 'foodbank', 'riverbank', 'databank',
+    'powerbank', 'bloodbank', 'seedbank', 'wordbank', 'codebank'
   ]);
 
   function velaIsSensitiveHost(host) {
@@ -30,8 +34,12 @@
       if (h === d || h.endsWith('.' + d)) return true;
     }
     if (/\.(gov|gov\.tr|gov\.uk|mil|bel\.tr|pol\.tr)$/.test(h)) return true;
-    if (h.includes('bank') || h.includes('webmail') || h.includes('e-devlet')) return true;
     const parts = h.split('.');
+    if (
+      parts.some((p) => p.includes('bank') && !BENIGN_BANK_LABELS.has(p)) ||
+      h.includes('webmail') ||
+      h.includes('e-devlet')
+    ) return true;
     if (FIRST_LABELS.has(parts[0])) return true;
     return parts.some((p) => p === 'outlook' || p === 'auth0' || p === 'okta');
   }

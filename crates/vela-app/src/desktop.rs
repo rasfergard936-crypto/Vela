@@ -121,15 +121,23 @@ pub fn setup_tray(app: &AppHandle) -> Result<(), String> {
 }
 
 fn quit_from_tray(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    state.request_quit();
-    if let Ok(controls) = state.active_controls.try_lock() {
-        for tx in controls.values() {
-            let _ = tx.send(StopSignal::Pause);
-        }
-    }
+    let app_handle = app.clone();
     tracing::info!("quit requested from system tray");
-    app.exit(0);
+    tauri::async_runtime::spawn(async move {
+        let state = app_handle.state::<AppState>();
+        state.request_quit();
+        {
+            let controls = state.active_controls.lock().await;
+            for tx in controls.values() {
+                let _ = tx.send(StopSignal::Pause);
+            }
+        }
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while state.active_job_count() > 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        app_handle.exit(0);
+    });
 }
 
 pub fn maybe_send_job_toast(app: &AppHandle, state: &AppState, ev: &JobProgressEvent) {

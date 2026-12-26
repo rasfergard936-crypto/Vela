@@ -65,16 +65,7 @@ pub(crate) async fn dispatch_resumed_plan(
                 },
             )
             .await?;
-            Ok(FetchedMedia::Segments {
-                video_init: r.video_init_file,
-                video_files: r.video_files,
-                audio_init: r.audio_init_file,
-                audio_files: r.audio_files,
-                video_has_discontinuity: r.video_has_discontinuity,
-                audio_has_discontinuity: r.audio_has_discontinuity,
-                expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
-                total_bytes: r.total_bytes,
-            })
+            Ok(report_to_segments(r))
         }
         ResumedJobPlan::DirectRange { specs, .. } => {
             run_direct_specs(ctx, work_dir, progress_tx, runtime, specs.clone()).await
@@ -378,5 +369,18 @@ pub(crate) fn build_hls_spec(
         checkpoint,
         pre_completed_segments: 0,
         pre_completed_bytes: 0,
+    }
+}
+
+pub(crate) fn report_to_segments(r: crate::segmented::DownloadReport) -> FetchedMedia {
+    FetchedMedia::Segments {
+        video_init: r.video_init_file,
+        video_files: r.video_files,
+        audio_init: r.audio_init_file,
+        audio_files: r.audio_files,
+        video_has_discontinuity: r.video_has_discontinuity,
+        audio_has_discontinuity: r.audio_has_discontinuity,
+        expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
+        total_bytes: r.total_bytes,
     }
 }

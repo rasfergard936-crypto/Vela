@@ -63,6 +63,8 @@
   });
 
   async function commitDraft(patch: Partial<AppSettingsDto>) {
+    if (saving) return;
+    const prev = { ...draft };
     const next = { ...draft, ...patch };
     draft = next;
     saving = true;
@@ -70,6 +72,7 @@
     try {
       await onSave(next);
     } catch (err) {
+      draft = prev;
       saveError = String(err);
     } finally {
       saving = false;

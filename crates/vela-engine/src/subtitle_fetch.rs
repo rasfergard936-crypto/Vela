@@ -241,26 +241,30 @@ fn sanitize_lang_tag(raw: &str) -> String {
 pub(crate) async fn prepare_subtitles_for_pipeline(
     ctx: &crate::pipeline_types::PipelineContext,
     work_dir: &Path,
-) -> (
-    Vec<FetchedSubtitle>,
-    Vec<vela_tools::muxer::MuxSubtitleInput>,
-) {
+) -> Result<
+    (
+        Vec<FetchedSubtitle>,
+        Vec<vela_tools::muxer::MuxSubtitleInput>,
+    ),
+    EngineError,
+> {
     if ctx.media.subtitles.is_empty() {
-        return (Vec::new(), Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let client = match crate::http_client::build_http_client(&ctx.http_config) {
         Ok(c) => c,
         Err(err) => {
             tracing::warn!(job_id = %ctx.job_id, error = %err, "subtitle client init failed");
-            return (Vec::new(), Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
     };
     let fetched = match fetch_subtitles(&client, &ctx.media.subtitles, work_dir, &ctx.stop_rx).await
     {
         Ok(items) => items,
+        Err(err @ (EngineError::Paused | EngineError::Cancelled)) => return Err(err),
         Err(err) => {
             tracing::warn!(job_id = %ctx.job_id, error = %err, "subtitle fetch failed; continuing without subtitles");
-            return (Vec::new(), Vec::new());
+            return Ok((Vec::new(), Vec::new()));
         }
     };
     let want_embed = !ctx.media.container.is_audio_only()
@@ -281,7 +285,7 @@ pub(crate) async fn prepare_subtitles_for_pipeline(
     } else {
         Vec::new()
     };
-    (fetched, mux_subs)
+    Ok((fetched, mux_subs))
 }
 
 pub(crate) async fn finalize_sidecar_subtitles(

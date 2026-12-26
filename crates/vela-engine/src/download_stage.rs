@@ -11,8 +11,8 @@ use vela_core::StreamKind;
 use crate::dash_downloader::DashEngine;
 use crate::direct_stream::DirectStreamSpec;
 use crate::download_dispatch::{
-    dispatch_resumed_plan, run_direct_specs, run_inline_dash_manifest, run_inline_hls_media,
-    run_ytdlp_fallback_stage, TransferRuntime,
+    dispatch_resumed_plan, report_to_segments, run_direct_specs, run_inline_dash_manifest,
+    run_inline_hls_media, run_ytdlp_fallback_stage, TransferRuntime,
 };
 use crate::error::EngineError;
 use crate::hls_downloader::{DownloadProgress, HlsEngine};
@@ -170,16 +170,7 @@ async fn dispatch_plan(
                     headers.clone(),
                 )
                 .await?;
-            Ok(FetchedMedia::Segments {
-                video_init: r.video_init_file,
-                video_files: r.video_files,
-                audio_init: r.audio_init_file,
-                audio_files: r.audio_files,
-                video_has_discontinuity: r.video_has_discontinuity,
-                audio_has_discontinuity: r.audio_has_discontinuity,
-                expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
-                total_bytes: r.total_bytes,
-            })
+            Ok(report_to_segments(r))
         }
         SelectedStreamPlan::HlsSeparate {
             video_url,
@@ -209,16 +200,7 @@ async fn dispatch_plan(
                     Some(ctx.job_id.clone()),
                 )
                 .await?;
-            Ok(FetchedMedia::Segments {
-                video_init: r.video_init_file,
-                video_files: r.video_files,
-                audio_init: r.audio_init_file,
-                audio_files: r.audio_files,
-                video_has_discontinuity: r.video_has_discontinuity,
-                audio_has_discontinuity: r.audio_has_discontinuity,
-                expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
-                total_bytes: r.total_bytes,
-            })
+            Ok(report_to_segments(r))
         }
         SelectedStreamPlan::AudioOnlyHls {
             audio_url,
@@ -226,33 +208,78 @@ async fn dispatch_plan(
             ..
         } => {
             let mut cfg = ctx.http_config.clone();
-            if !audio_headers.is_empty() {
-                cfg.scoped_headers = Some(scoped_headers_from_pairs(audio_url, audio_headers));
-            }
-            let engine = HlsEngine::with_runtime(cfg, regulator, Some(bw))?;
-            let r = engine
-                .download_hls_urls_controlled(
-                    audio_url,
-                    None,
-                    None,
-                    None,
-                    audio_headers.clone(),
-                    Vec::new(),
-                    work_dir,
-                    progress_tx,
-                    ctx.stop_rx.clone(),
-                    Some(Arc::clone(&ctx.store)),
-                    Some(ctx.job_id.clone()),
-                )
-                .await?;
+            let scoped = if audio_headers.is_empty() {
+                cfg.scoped_headers.clone()
+            } else {
+                let s = scoped_headers_from_pairs(audio_url, audio_headers);
+                cfg.scoped_headers = Some(s.clone());
+                Some(s)
+            };
+            let engine = HlsEngine::with_runtime(cfg.clone(), regulator, Some(bw))?;
+            let client = crate::http_client::build_http_client(&cfg)?;
+            let doc = crate::http_client::fetch_manifest_bytes_with_retry(
+                &client,
+                audio_url,
+                scoped.as_ref(),
+                runtime.reg_cfg.max_retry_after.as_secs().max(1),
+                Some(&ctx.stop_rx),
+            )
+            .await?;
+            let (store, jid) = (Some(Arc::clone(&ctx.store)), Some(ctx.job_id.clone()));
+            let r = match vela_core::manifest::parse_hls_manifest(&doc.final_url, &doc.bytes)? {
+                vela_core::manifest::ValidatedManifest::Media(media) => {
+                    let spec = crate::download_dispatch::build_hls_spec(
+                        StreamKind::Audio,
+                        media,
+                        work_dir.join("audio"),
+                        &doc.final_url,
+                        &audio_url.origin(),
+                        audio_headers.clone(),
+                        scoped,
+                        &store,
+                        &jid,
+                    );
+                    engine
+                        .download_streams_controlled(
+                            vec![spec],
+                            progress_tx,
+                            ctx.stop_rx.clone(),
+                            0.0,
+                        )
+                        .await?
+                }
+                vela_core::manifest::ValidatedManifest::Master(_) => {
+                    engine
+                        .resolve_and_download_master_controlled(
+                            audio_url,
+                            false,
+                            work_dir,
+                            progress_tx,
+                            ctx.stop_rx.clone(),
+                            store,
+                            jid,
+                            audio_headers.clone(),
+                        )
+                        .await?
+                }
+            };
+            let has_a = !r.audio_files.is_empty() || r.audio_init_file.is_some();
             Ok(FetchedMedia::Segments {
                 video_init: None,
                 video_files: Vec::new(),
-                audio_init: r.video_init_file,
-                audio_files: r.video_files,
                 video_has_discontinuity: false,
-                audio_has_discontinuity: r.video_has_discontinuity,
-                expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
+                audio_init: if has_a {
+                    r.audio_init_file
+                } else {
+                    r.video_init_file
+                },
+                audio_files: if has_a { r.audio_files } else { r.video_files },
+                audio_has_discontinuity: if has_a {
+                    r.audio_has_discontinuity
+                } else {
+                    r.video_has_discontinuity
+                },
+                expected_duration_secs: r.audio_duration_secs.or(r.video_duration_secs),
                 total_bytes: r.total_bytes,
             })
         }
@@ -282,16 +309,7 @@ async fn dispatch_plan(
                     Some(ctx.initial_progress_pct),
                 )
                 .await?;
-            Ok(FetchedMedia::Segments {
-                video_init: r.video_init_file,
-                video_files: r.video_files,
-                audio_init: r.audio_init_file,
-                audio_files: r.audio_files,
-                video_has_discontinuity: r.video_has_discontinuity,
-                audio_has_discontinuity: r.audio_has_discontinuity,
-                expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
-                total_bytes: r.total_bytes,
-            })
+            Ok(report_to_segments(r))
         }
         SelectedStreamPlan::DirectSeparate {
             video_url,

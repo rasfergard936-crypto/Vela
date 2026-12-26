@@ -191,8 +191,25 @@ fn is_windows_reserved_name(name: &str) -> bool {
 }
 
 fn normalize_windows_path(raw: &str) -> String {
-    let replaced = raw.replace('\\', "/").to_ascii_lowercase();
-    let trimmed = replaced.trim_end_matches('/');
+    let mut collapsed = String::with_capacity(raw.len());
+    let mut prev_slash = false;
+    for ch in raw.chars() {
+        let mapped = if ch == '\\' {
+            '/'
+        } else {
+            ch.to_ascii_lowercase()
+        };
+        if mapped == '/' {
+            if !prev_slash {
+                collapsed.push('/');
+                prev_slash = true;
+            }
+        } else {
+            collapsed.push(mapped);
+            prev_slash = false;
+        }
+    }
+    let trimmed = collapsed.trim_end_matches('/');
     if trimmed.len() == 2 && trimmed.ends_with(':') {
         format!("{trimmed}/")
     } else {

@@ -388,3 +388,11 @@ fn single_source_direct_switches_cleanly_between_audio_and_video() {
         }
     ));
 }
+
+#[test]
+fn ttml_to_srt_parses_millisecond_suffix_and_avoids_double_unescape() {
+    let ttml = r#"<tt><body><div><p begin="500ms" end="1500ms">A &amp;lt; B &amp; C</p></div></body></tt>"#;
+    let srt = vela_core::subtitle::ttml_to_srt(ttml);
+    assert!(srt.contains("00:00:00,500 --> 00:00:01,500"), "got: {srt}");
+    assert!(srt.contains("A &lt; B & C"), "got: {srt}");
+}

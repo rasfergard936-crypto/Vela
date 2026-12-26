@@ -182,53 +182,15 @@ impl HostRegulator {
         let mut stop_sub = stop_rx.clone();
         let (guard, wait_until) = loop {
             check_stop(&stop_sub)?;
-            let now = Instant::now();
-            let acquired = {
-                let mut inner = self
-                    .inner
-                    .lock()
-                    .map_err(|_| EngineError::StreamAborted("regulator mutex poisoned".into()))?;
-                let cfg = inner.config.clone();
-                let host_state = inner.host_mut(host, now);
-                let host_rps = host_state.host_rps.max(cfg.host_min_rps);
-                let cooldown_until = host_state.cooldown_until;
-                let kind_rps = match kind {
-                    StreamKind::Video => cfg.video_initial_rps,
-                    StreamKind::Audio | StreamKind::Subtitle => cfg.audio_initial_rps,
-                }
-                .min(host_rps.max(1.0));
-
-                let host_slot = host_state.next_host_slot.max(now).max(cooldown_until);
-                let bucket = host_state.bucket_mut(kind, &cfg, now);
-                if bucket.in_flight >= bucket.limit {
-                    Err(Arc::clone(&bucket.notify))
-                } else {
-                    bucket.in_flight += 1;
-                    let notify = Arc::clone(&bucket.notify);
-                    let host_interval = Duration::from_secs_f64(1.0 / host_rps);
-                    let kind_interval = Duration::from_secs_f64(1.0 / kind_rps.max(0.5));
-                    let kind_slot = bucket.next_slot.max(now).max(cooldown_until);
-                    let dispatch_at = host_slot.max(kind_slot);
-                    bucket.next_slot = dispatch_at + kind_interval;
-                    host_state.next_host_slot = dispatch_at + host_interval;
-                    Ok((notify, dispatch_at))
-                }
-            };
-
-            match acquired {
-                Ok((notify, dispatch_at)) => {
-                    let guard = SlotGuard {
-                        inner: Arc::clone(&self.inner),
-                        host: host.to_string(),
-                        kind,
-                        notify,
-                    };
-                    break (guard, dispatch_at);
-                }
+            match self.try_acquire_slot(host, kind)? {
+                Ok(acquired) => break acquired,
                 Err(n) => {
                     let notified = n.notified();
                     tokio::pin!(notified);
                     notified.as_mut().enable();
+                    if let Ok(acquired) = self.try_acquire_slot(host, kind)? {
+                        break acquired;
+                    }
                     tokio::select! {
                         _ = &mut notified => {}
                         err = wait_for_stop(&mut stop_sub) => return Err(err),
@@ -245,6 +207,49 @@ impl HostRegulator {
             }
         }
         Ok(guard)
+    }
+
+    fn try_acquire_slot(
+        &self,
+        host: &str,
+        kind: StreamKind,
+    ) -> Result<Result<(SlotGuard, Instant), Arc<Notify>>, EngineError> {
+        let now = Instant::now();
+        let mut inner = self
+            .inner
+            .lock()
+            .map_err(|_| EngineError::StreamAborted("regulator mutex poisoned".into()))?;
+        let cfg = inner.config.clone();
+        let host_state = inner.host_mut(host, now);
+        let host_rps = host_state.host_rps.max(cfg.host_min_rps);
+        let cooldown_until = host_state.cooldown_until;
+        let kind_rps = match kind {
+            StreamKind::Video => cfg.video_initial_rps,
+            StreamKind::Audio | StreamKind::Subtitle => cfg.audio_initial_rps,
+        }
+        .min(host_rps.max(1.0));
+
+        let host_slot = host_state.next_host_slot.max(now).max(cooldown_until);
+        let bucket = host_state.bucket_mut(kind, &cfg, now);
+        if bucket.in_flight >= bucket.limit {
+            Ok(Err(Arc::clone(&bucket.notify)))
+        } else {
+            bucket.in_flight += 1;
+            let notify = Arc::clone(&bucket.notify);
+            let host_interval = Duration::from_secs_f64(1.0 / host_rps);
+            let kind_interval = Duration::from_secs_f64(1.0 / kind_rps.max(0.5));
+            let kind_slot = bucket.next_slot.max(now).max(cooldown_until);
+            let dispatch_at = host_slot.max(kind_slot);
+            bucket.next_slot = dispatch_at + kind_interval;
+            host_state.next_host_slot = dispatch_at + host_interval;
+            let guard = SlotGuard {
+                inner: Arc::clone(&self.inner),
+                host: host.to_string(),
+                kind,
+                notify,
+            };
+            Ok(Ok((guard, dispatch_at)))
+        }
     }
 
     pub async fn on_success(&self, host: &str, kind: StreamKind) {

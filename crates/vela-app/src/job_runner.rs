@@ -24,13 +24,41 @@ struct ActiveJobCleanup {
     job_id: String,
     controls: Arc<Mutex<HashMap<String, watch::Sender<StopSignal>>>>,
     active_count: Arc<AtomicUsize>,
+    released: bool,
 }
 
 impl ActiveJobCleanup {
-    async fn release(self) {
+    async fn release(mut self) {
+        self.released = true;
         let mut guard = self.controls.lock().await;
         guard.remove(&self.job_id);
         self.active_count.store(guard.len(), Ordering::SeqCst);
+    }
+}
+
+impl Drop for ActiveJobCleanup {
+    fn drop(&mut self) {
+        if self.released {
+            return;
+        }
+        if let Ok(mut guard) = self.controls.try_lock() {
+            guard.remove(&self.job_id);
+            self.active_count.store(guard.len(), Ordering::SeqCst);
+            return;
+        }
+        let job_id = self.job_id.clone();
+        let controls = Arc::clone(&self.controls);
+        let active_count = Arc::clone(&self.active_count);
+        let _ = active_count.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
+            Some(n.saturating_sub(1))
+        });
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let mut guard = controls.lock().await;
+                guard.remove(&job_id);
+                active_count.store(guard.len(), Ordering::SeqCst);
+            });
+        }
     }
 }
 
@@ -72,6 +100,7 @@ pub async fn spawn_new_job(
         job_id,
         controls: state.active_controls_handle(),
         active_count: state.active_count_handle(),
+        released: false,
     };
     let forwarder = spawn_progress_forwarder(app);
 
@@ -216,6 +245,7 @@ pub async fn spawn_resumed_job(
         job_id: job_id.clone(),
         controls: state.active_controls_handle(),
         active_count: state.active_count_handle(),
+        released: false,
     };
     let forwarder = spawn_progress_forwarder(app);
 

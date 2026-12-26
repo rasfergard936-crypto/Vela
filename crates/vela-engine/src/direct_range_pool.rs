@@ -290,6 +290,12 @@ async fn fetch_range_chunk<P: DirectProgressSink>(
     if status.is_server_error() {
         return ChunkOutcome::Transient(format!("HTTP {}", status.as_u16()), false);
     }
+    if !status.is_success() {
+        return ChunkOutcome::Fatal(EngineError::HttpStatus {
+            status: status.as_u16(),
+            url: url.to_string(),
+        });
+    }
     if status != reqwest::StatusCode::PARTIAL_CONTENT {
         return ChunkOutcome::Fatal(EngineError::StreamAborted(format!(
             "expected HTTP 206 Partial Content for range chunk, got {} ({url})",

@@ -230,16 +230,16 @@ fn parse_vtt_time(token: &str) -> Option<u64> {
 
 fn parse_ttml_time(raw: &str) -> Option<u64> {
     let t = raw.trim();
+    if let Some(ms_s) = t.strip_suffix("ms") {
+        let ms = ms_s.parse::<f64>().ok()?;
+        return (ms.is_finite() && ms >= 0.0).then_some(ms.round() as u64);
+    }
     if let Some(secs_s) = t.strip_suffix('s') {
         let secs = secs_s.parse::<f64>().ok()?;
         if !secs.is_finite() || secs < 0.0 {
             return None;
         }
         return Some((secs * 1000.0).round() as u64);
-    }
-    if let Some(ms_s) = t.strip_suffix("ms") {
-        let ms = ms_s.parse::<f64>().ok()?;
-        return (ms.is_finite() && ms >= 0.0).then_some(ms.round() as u64);
     }
     if t.matches(':').count() == 3 {
         let mut iter = t.split(':');
@@ -301,13 +301,13 @@ fn clean_ttml_body(raw: &str) -> String {
 }
 
 fn unescape_xml(s: &str) -> String {
-    s.replace("&amp;", "&")
-        .replace("&lt;", "<")
+    s.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
         .replace("&#39;", "'")
         .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
 }
 
 fn find_p_open_tag(xml: &str) -> Option<usize> {

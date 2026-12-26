@@ -74,8 +74,20 @@ const SENSITIVE_FIRST_LABELS: &[&str] = &[
     "payments",
     "billing",
     "wallet",
-    "id",
     "identity",
+];
+
+const BENIGN_BANK_LABELS: &[&str] = &[
+    "softbank",
+    "soundbank",
+    "foodbank",
+    "riverbank",
+    "databank",
+    "powerbank",
+    "bloodbank",
+    "seedbank",
+    "wordbank",
+    "codebank",
 ];
 
 pub fn is_sensitive_host(host: &str) -> bool {
@@ -101,7 +113,9 @@ pub fn is_sensitive_host(host: &str) -> bool {
         return true;
     }
 
-    if normalized.contains("bank")
+    if normalized
+        .split('.')
+        .any(|label| label.contains("bank") && !BENIGN_BANK_LABELS.contains(&label))
         || normalized.contains("webmail")
         || normalized.contains("e-devlet")
     {

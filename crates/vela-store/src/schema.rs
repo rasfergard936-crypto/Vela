@@ -132,10 +132,10 @@ ALTER TABLE bridge_inbox ADD COLUMN subtitles_json TEXT NOT NULL DEFAULT '[]';
 
 pub fn configure_and_migrate(conn: &mut Connection) -> Result<(), StoreError> {
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
-         PRAGMA foreign_keys = ON;
-         PRAGMA busy_timeout = 5000;",
+         PRAGMA foreign_keys = ON;",
     )?;
 
     let version: i64 = conn.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
@@ -171,6 +171,10 @@ fn apply_migration(
     target_version: i64,
 ) -> Result<(), StoreError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let current: i64 = tx.query_row("PRAGMA user_version;", [], |row| row.get(0))?;
+    if current >= target_version {
+        return Ok(());
+    }
     tx.execute_batch(sql)?;
     tx.execute_batch(&format!("PRAGMA user_version = {target_version};"))?;
     tx.commit()?;

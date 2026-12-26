@@ -90,6 +90,8 @@ fn rejects_trailing_dots_and_spaces_in_directory_segments() {
     for bad in [
         r"C:\Windows.\TempVela",
         r"C:\Windows \TempVela",
+        r"C:\\Windows",
+        r"C:\\Windows\\System32",
         r"C:\Users\Halil\Downloads.\Vela",
         r"C:\Users\Halil\Downloads \Vela",
     ] {

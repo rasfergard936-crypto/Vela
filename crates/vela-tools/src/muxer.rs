@@ -225,7 +225,7 @@ fn build_ffmpeg_args(
                     cmd.args(["-map", "0:v:0", "-map", "1:a:0"]);
                 }
                 _ => {
-                    cmd.args(["-map", "0"]);
+                    cmd.args(["-map", "0:v:0?", "-map", "0:a:0?"]);
                 }
             }
             for idx in 0..subtitles.len() {

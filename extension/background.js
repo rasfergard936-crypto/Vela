@@ -144,6 +144,7 @@ function sendNative(msg) {
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'vela_request_page_hook' && sender.tab?.id >= 0) {
     if (velaIsSensitiveUrl(msg.pageUrl) || (sender.tab.url && velaIsSensitiveUrl(sender.tab.url))) return;
     chrome.scripting.executeScript({
@@ -181,12 +182,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await persistTab(tabId);
         if (newlyDetected) notifyTabUpdated(tabId);
       } else if (msg.payload?.kind === 'manifest') {
+        const body = typeof msg.payload.body === 'string' ? msg.payload.body : null;
+        if (body && utf8ByteLen(body) > 192 * 1024) return;
         const added = recordCandidate(tabId, {
           url: msg.payload.url,
           base_url: msg.payload.baseUrl || msg.pageUrl || null,
           page_url: topUrl || cur.pageUrl || null,
           title: topTitle || cur.title || msg.title || null,
-          manifest_body: msg.payload.body,
+          manifest_body: body,
           eme_encrypted: cur.eme,
           frame_id: velaFrameId(sender.frameId ?? 0),
           document_id: sender.documentId || null
@@ -216,7 +219,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return;
   }
 
-  if (msg.type === 'popup_clear_tab' && typeof msg.tabId === 'number') {
+  if (msg.type === 'popup_clear_tab' && !sender?.tab && typeof msg.tabId === 'number') {
     (async () => {
       await withTab(msg.tabId, () => clearTabItems(msg.tabId));
       sendResponse({ ok: true, tabId: msg.tabId, itemCount: tabs.get(msg.tabId)?.items.size ?? 0 });
@@ -224,7 +227,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  if (msg.type === 'popup_get_state') {
+  if (msg.type === 'popup_get_state' && !sender?.tab) {
     (async () => {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       const pageUrl = tab?.url || '';
@@ -291,7 +294,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  if (msg.type === 'popup_enqueue') {
+  if (msg.type === 'popup_enqueue' && !sender?.tab) {
     (async () => {
       let raw = null;
       let subtitles = [];

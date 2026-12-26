@@ -115,18 +115,18 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
             is_transport: false,
         };
     }
+    if !status.is_success() {
+        return SegmentOutcome::FatalError(EngineError::HttpStatus {
+            status: status.as_u16(),
+            url: req.url.to_string(),
+        });
+    }
     if req.byte_range.is_some() && status != reqwest::StatusCode::PARTIAL_CONTENT {
         return SegmentOutcome::FatalError(EngineError::StreamAborted(format!(
             "expected HTTP 206 Partial Content for byte-range segment, got {} ({})",
             status.as_u16(),
             req.url
         )));
-    }
-    if !status.is_success() {
-        return SegmentOutcome::FatalError(EngineError::HttpStatus {
-            status: status.as_u16(),
-            url: req.url.to_string(),
-        });
     }
 
     let http2 = resp.version() == reqwest::Version::HTTP_2;

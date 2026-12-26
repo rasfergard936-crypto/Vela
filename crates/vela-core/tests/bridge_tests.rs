@@ -132,6 +132,10 @@ fn privacy_filter_blocks_sensitive_domains_and_allows_media_sites() {
         "https://vimeo.com/123456",
         "https://player.vimeo.com/video/123456",
         "https://www.twitch.tv/videos/98765",
+        "https://id.twitch.tv/videos/98765",
+        "https://id.wikipedia.org/wiki/Video",
+        "https://softbank.jp/video/demo",
+        "https://soundbank.example.com/audio.mp3",
         "https://cdn.example.com/media/master.m3u8",
         "https://media.site.org/watch/episode-1",
     ];

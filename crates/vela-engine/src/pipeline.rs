@@ -120,20 +120,7 @@ pub async fn execute_job_pipeline(
             return;
         }
         DownloadStageOutcome::Cancelled => {
-            if let Ok(cancelled) = transition(state, JobEvent::CancelRequested) {
-                tracing::warn!(job_id = %ctx.job_id, "job cancelled by user");
-                persist_and_emit(
-                    &ctx,
-                    &cancelled,
-                    ProgressSnapshotValues::default(),
-                    None,
-                    None,
-                    &event_tx,
-                )
-                .await;
-            }
-            let _ = tokio::fs::remove_dir_all(&work_dir).await;
-            let _ = ctx.store.delete_checkpoint_for_job(&ctx.job_id);
+            cancel_and_cleanup(&ctx, state, &work_dir, &event_tx).await;
             return;
         }
         DownloadStageOutcome::Failed(err, snap) => {
@@ -154,6 +141,22 @@ pub async fn execute_job_pipeline(
                 let _ = ctx.store.delete_checkpoint_for_job(&ctx.job_id);
             }
             return;
+        }
+    };
+
+    let (fetched_subs, mux_subs) = if matches!(fetched, FetchedMedia::AlreadyMuxed { .. }) {
+        (Vec::new(), Vec::new())
+    } else {
+        match prepare_subtitles_for_pipeline(&ctx, &work_dir).await {
+            Ok(pair) => pair,
+            Err(crate::error::EngineError::Paused) => {
+                if let Ok(paused) = transition(state, JobEvent::PauseRequested) {
+                    let p = resolve_preserved_progress(&ctx, Some(&last_snap), est_bytes);
+                    persist_and_emit(&ctx, &paused, p, None, None, &event_tx).await;
+                }
+                return;
+            }
+            Err(_) => return cancel_and_cleanup(&ctx, state, &work_dir, &event_tx).await,
         }
     };
 
@@ -189,39 +192,79 @@ pub async fn execute_job_pipeline(
         _ => None,
     };
     let expected_duration_secs = manifest_expected_duration.or(ctx.media.duration_secs);
-    let (is_already_muxed, fetched_subs, (downloaded_bytes, expect_audio, final_path)) =
-        match fetched {
-            FetchedMedia::AlreadyMuxed {
-                file_path,
-                total_bytes,
-            } => {
-                persist_and_emit(
+    let (is_already_muxed, (downloaded_bytes, expect_audio, final_path)) = match fetched {
+        FetchedMedia::AlreadyMuxed {
+            file_path,
+            total_bytes,
+        } => {
+            persist_and_emit(
+                &ctx,
+                &state,
+                ProgressSnapshotValues {
+                    downloaded_bytes: total_bytes,
+                    total_bytes_est: Some(total_bytes),
+                    percent: mux_snap.percent,
+                    metrics: stage_metrics,
+                },
+                None,
+                None,
+                &event_tx,
+            )
+            .await;
+            let ext = file_path
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or_else(|| ctx.media.container.extension());
+            let dest =
+                allocate_unique_output_path(&ctx.output_dir, &ctx.media.sanitized_title, ext);
+            if let Err(err) = rename_with_av_retry(&file_path, &dest).await {
+                let preserved =
+                    resolve_preserved_progress(&ctx, Some(&last_snap), Some(total_bytes));
+                fail_job(
                     &ctx,
-                    &state,
-                    ProgressSnapshotValues {
-                        downloaded_bytes: total_bytes,
-                        total_bytes_est: Some(total_bytes),
-                        percent: mux_snap.percent,
-                        metrics: stage_metrics,
-                    },
-                    None,
-                    None,
+                    state,
+                    ErrorCode::IoFailed,
+                    err.to_string(),
+                    preserved,
                     &event_tx,
                 )
                 .await;
-                let ext = file_path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .unwrap_or_else(|| ctx.media.container.extension());
-                let dest =
-                    allocate_unique_output_path(&ctx.output_dir, &ctx.media.sanitized_title, ext);
-                if let Err(err) = rename_with_av_retry(&file_path, &dest).await {
+                let _ = tokio::fs::remove_dir_all(&work_dir).await;
+                return;
+            }
+            (true, (total_bytes, !expect_video, dest))
+        }
+        other => {
+            let (dl_bytes, has_audio, mux_req) =
+                build_mux_request(&ctx, &work_dir, other, mux_subs);
+            persist_and_emit(
+                &ctx,
+                &state,
+                ProgressSnapshotValues {
+                    downloaded_bytes: dl_bytes,
+                    total_bytes_est: Some(dl_bytes),
+                    percent: mux_snap.percent,
+                    metrics: stage_metrics,
+                },
+                None,
+                None,
+                &event_tx,
+            )
+            .await;
+            let mux_res = run_cancellable_mux(&ctx, &mux_req).await;
+            match mux_res {
+                Ok(p) => (false, (dl_bytes, has_audio || !expect_video, p)),
+                Err(ToolError::Cancelled) => {
+                    cancel_and_cleanup(&ctx, state, &work_dir, &event_tx).await;
+                    return;
+                }
+                Err(err) => {
                     let preserved =
-                        resolve_preserved_progress(&ctx, Some(&last_snap), Some(total_bytes));
+                        resolve_preserved_progress(&ctx, Some(&last_snap), Some(dl_bytes));
                     fail_job(
                         &ctx,
                         state,
-                        ErrorCode::IoFailed,
+                        map_tool_error(&err),
                         err.to_string(),
                         preserved,
                         &event_tx,
@@ -230,68 +273,9 @@ pub async fn execute_job_pipeline(
                     let _ = tokio::fs::remove_dir_all(&work_dir).await;
                     return;
                 }
-                (true, Vec::new(), (total_bytes, !expect_video, dest))
             }
-            other => {
-                let (fetched_subs, mux_subs) =
-                    prepare_subtitles_for_pipeline(&ctx, &work_dir).await;
-                let (dl_bytes, has_audio, mux_req) =
-                    build_mux_request(&ctx, &work_dir, other, mux_subs);
-                persist_and_emit(
-                    &ctx,
-                    &state,
-                    ProgressSnapshotValues {
-                        downloaded_bytes: dl_bytes,
-                        total_bytes_est: Some(dl_bytes),
-                        percent: mux_snap.percent,
-                        metrics: stage_metrics,
-                    },
-                    None,
-                    None,
-                    &event_tx,
-                )
-                .await;
-                let mux_res = run_cancellable_mux(&ctx, &mux_req).await;
-                match mux_res {
-                    Ok(p) => (
-                        false,
-                        fetched_subs,
-                        (dl_bytes, has_audio || !expect_video, p),
-                    ),
-                    Err(ToolError::Cancelled) => {
-                        if let Ok(cancelled) = transition(state, JobEvent::CancelRequested) {
-                            persist_and_emit(
-                                &ctx,
-                                &cancelled,
-                                ProgressSnapshotValues::default(),
-                                None,
-                                None,
-                                &event_tx,
-                            )
-                            .await;
-                        }
-                        let _ = tokio::fs::remove_dir_all(&work_dir).await;
-                        let _ = ctx.store.delete_checkpoint_for_job(&ctx.job_id);
-                        return;
-                    }
-                    Err(err) => {
-                        let preserved =
-                            resolve_preserved_progress(&ctx, Some(&last_snap), Some(dl_bytes));
-                        fail_job(
-                            &ctx,
-                            state,
-                            map_tool_error(&err),
-                            err.to_string(),
-                            preserved,
-                            &event_tx,
-                        )
-                        .await;
-                        let _ = tokio::fs::remove_dir_all(&work_dir).await;
-                        return;
-                    }
-                }
-            }
-        };
+        }
+    };
 
     state = match transition(state.clone(), JobEvent::MuxCompleted) {
         Ok(s) => s,
@@ -391,4 +375,26 @@ pub async fn execute_job_pipeline(
         )
         .await;
     }
+}
+
+async fn cancel_and_cleanup(
+    ctx: &PipelineContext,
+    state: JobState,
+    work_dir: &std::path::Path,
+    event_tx: &mpsc::Sender<JobProgressEvent>,
+) {
+    if let Ok(cancelled) = transition(state, JobEvent::CancelRequested) {
+        tracing::warn!(job_id = %ctx.job_id, "job cancelled by user");
+        persist_and_emit(
+            ctx,
+            &cancelled,
+            ProgressSnapshotValues::default(),
+            None,
+            None,
+            event_tx,
+        )
+        .await;
+    }
+    let _ = tokio::fs::remove_dir_all(work_dir).await;
+    let _ = ctx.store.delete_checkpoint_for_job(&ctx.job_id);
 }
