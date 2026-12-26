@@ -93,7 +93,7 @@
       const cl = Number(rawCl);
       if (!Number.isFinite(cl) || cl <= 0 || cl > limit) return false;
     }
-    if (!ct) return isSubHint || MANIFEST_EXT_RE.test(absUrl);
+    if (!ct) return true;
     if (REJECT_CT_PREFIXES.some((p) => ct.startsWith(p)) || REJECT_CT_EXACT.has(ct)) return false;
     if (isSubHint || ct.includes('mpegurl') || ct.includes('dash+xml') || ct === 'text/plain' || ct === 'application/xml' || ct === 'text/xml') {
       return true;
