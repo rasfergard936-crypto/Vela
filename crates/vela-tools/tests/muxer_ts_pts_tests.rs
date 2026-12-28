@@ -372,3 +372,152 @@ async fn muxes_discontinuous_ts_segments_through_local_hls_playlist() {
     .expect("verify discontinuity mp4");
     assert!((report.duration_secs - 24.0).abs() < 0.5);
 }
+
+#[tokio::test]
+async fn muxes_separate_mp3_in_ts_audio_into_mp4_without_adtstoasc_crash() {
+    let ToolPaths {
+        ffmpeg, ffprobe, ..
+    } = ToolPaths::default_local_appdata().expect("tool paths");
+    let job = ProcessJob::new().expect("job");
+    let temp = TempDirGuard::new("mp3_in_ts").expect("temp");
+    let v_segments = generate_continuous_segments(&ffmpeg, &temp.path().join("video"), "v", true);
+    assert!(v_segments.len() >= 20);
+
+    let a_dir = temp.path().join("audio_mp3");
+    std::fs::create_dir_all(&a_dir).expect("audio dir");
+    let pattern = a_dir.join("a%03d.ts");
+    let status = Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100:duration=24",
+            "-c:a",
+            "libmp3lame",
+            "-b:a",
+            "128k",
+            "-f",
+            "segment",
+            "-segment_time",
+            "1",
+            "-reset_timestamps",
+            "0",
+            "-segment_format",
+            "mpegts",
+        ])
+        .arg(&pattern)
+        .status()
+        .expect("run ffmpeg mp3 segmenter");
+    assert!(status.success(), "ffmpeg mp3 segmenter failed");
+
+    let mut a_segments: Vec<PathBuf> = std::fs::read_dir(&a_dir)
+        .expect("read dir")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("ts"))
+        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.len() > 0))
+        .collect();
+    a_segments.sort();
+    assert!(a_segments.len() >= 20);
+
+    let final_mp4 = temp.path().join("mp3_audio.mp4");
+    mux_single_pass(
+        &ffmpeg,
+        &job,
+        &MuxRequest {
+            video: Some(MuxInput::SegmentFiles {
+                init_file: None,
+                segments: v_segments,
+                has_discontinuity: false,
+            }),
+            audio: Some(MuxInput::SegmentFiles {
+                init_file: None,
+                segments: a_segments,
+                has_discontinuity: false,
+            }),
+            subtitles: Vec::new(),
+            audio_metadata: None,
+            output_path: final_mp4.clone(),
+            work_dir: temp.path().join("work"),
+            container: OutputContainer::Mp4,
+            audio_copy_ok: true,
+        },
+    )
+    .await
+    .expect("mux MP3-in-TS into MP4 without aac_adtstoasc crash");
+
+    let report = verify_media_fast(
+        &ffprobe,
+        &job,
+        &final_mp4,
+        VerifyExpectation {
+            expect_video: true,
+            expect_audio: true,
+            expected_duration_secs: Some(24.0),
+        },
+    )
+    .await
+    .expect("verify MP3-in-TS MP4");
+    assert!(report.has_video && report.has_audio);
+    assert_eq!(report.audio_codec.as_deref(), Some("mp3"));
+}
+
+#[tokio::test]
+async fn muxes_png_prefixed_fake_header_ts_segments_into_valid_mp4() {
+    let ToolPaths {
+        ffmpeg, ffprobe, ..
+    } = ToolPaths::default_local_appdata().expect("tool paths");
+    let job = ProcessJob::new().expect("job");
+    let temp = TempDirGuard::new("png_prefixed_ts").expect("temp");
+    let gen = temp.path().join("gen");
+    let raw_segments = generate_independent_muxed_segments(&ffmpeg, &gen, 5);
+
+    let mut disguised_segments = Vec::with_capacity(raw_segments.len());
+    for (idx, seg) in raw_segments.iter().enumerate() {
+        let mut bytes = b"\x89PNG\r\n\x1A\n".to_vec();
+        bytes.extend_from_slice(&[0x00; 24]);
+        bytes.extend_from_slice(&std::fs::read(seg).expect("read ts"));
+        let out_seg = gen.join(format!("fake_{idx:03}.png"));
+        std::fs::write(&out_seg, bytes).expect("write fake png ts");
+        disguised_segments.push(out_seg);
+    }
+
+    let final_mp4 = temp.path().join("from_fake_png.mp4");
+    mux_single_pass(
+        &ffmpeg,
+        &job,
+        &MuxRequest {
+            video: Some(MuxInput::SegmentFiles {
+                init_file: None,
+                segments: disguised_segments,
+                has_discontinuity: false,
+            }),
+            audio: None,
+            subtitles: Vec::new(),
+            audio_metadata: None,
+            output_path: final_mp4.clone(),
+            work_dir: temp.path().join("work"),
+            container: OutputContainer::Mp4,
+            audio_copy_ok: false,
+        },
+    )
+    .await
+    .expect("mux PNG-prefixed fake-header TS segments");
+
+    let report = verify_media_fast(
+        &ffprobe,
+        &job,
+        &final_mp4,
+        VerifyExpectation {
+            expect_video: true,
+            expect_audio: true,
+            expected_duration_secs: Some(5.0),
+        },
+    )
+    .await
+    .expect("verify MP4 from PNG-prefixed TS");
+    assert!((report.duration_secs - 5.0).abs() < 0.8);
+}

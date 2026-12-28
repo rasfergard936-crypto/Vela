@@ -148,13 +148,7 @@ pub(crate) async fn rename_with_av_retry(from: &Path, to: &Path) -> std::io::Res
     for attempt in 0..6u32 {
         match tokio::fs::rename(from, to).await {
             Ok(()) => return Ok(()),
-            Err(e)
-                if attempt < 5
-                    && matches!(
-                        e.kind(),
-                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
-                    ) =>
-            {
+            Err(e) if attempt < 5 && crate::segment_worker::is_retryable_rename_err(&e) => {
                 tokio::time::sleep(Duration::from_millis(15 * u64::from(attempt + 1))).await;
             }
             Err(e) => return Err(e),

@@ -20,6 +20,7 @@ pub mod media_select;
 pub mod media_types;
 pub mod path;
 pub mod progress;
+pub mod segment_probe;
 pub mod state;
 pub mod subtitle;
 pub mod tracks;

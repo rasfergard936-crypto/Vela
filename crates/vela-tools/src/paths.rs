@@ -94,3 +94,10 @@ pub fn open_in_explorer(target: &Path) -> Result<(), ToolError> {
         ))
     }
 }
+
+pub(crate) fn is_retryable_rename_err(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
+    ) || matches!(err.raw_os_error(), Some(32) | Some(33))
+}

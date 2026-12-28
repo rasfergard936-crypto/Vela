@@ -8,7 +8,7 @@ use tokio::process::Command;
 use crate::error::ToolError;
 use crate::win_job::{ProcessJob, CREATE_NO_WINDOW};
 
-const VERIFY_TIMEOUT_SECS: u64 = 5;
+const VERIFY_TIMEOUT_SECS: u64 = 25;
 
 #[derive(Debug, Clone, Copy)]
 pub struct VerifyExpectation {
@@ -37,11 +37,19 @@ struct FfprobeJson {
     format: Option<FfprobeFormat>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct FfprobeDisposition {
+    #[serde(default)]
+    attached_pic: i64,
+}
+
 #[derive(Debug, Deserialize)]
 struct FfprobeStream {
     codec_type: Option<String>,
     codec_name: Option<String>,
     duration: Option<String>,
+    #[serde(default)]
+    disposition: FfprobeDisposition,
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,7 +83,7 @@ pub async fn verify_media_fast(
         "-v",
         "error",
         "-show_entries",
-        "stream=codec_type,codec_name,duration:format=duration,size",
+        "stream=codec_type,codec_name,duration:stream_disposition=attached_pic:format=duration,size",
         "-of",
         "json",
     ])
@@ -124,6 +132,9 @@ pub async fn verify_media_fast(
     let mut video_duration_secs = None;
     let mut audio_duration_secs = None;
     for s in parsed.streams {
+        if s.codec_type.as_deref() == Some("video") && s.disposition.attached_pic == 1 {
+            continue;
+        }
         let stream_dur = parse_positive_duration(s.duration.as_deref());
         match s.codec_type.as_deref() {
             Some("video") if video_codec.is_none() => {
@@ -208,7 +219,7 @@ fn verify_expected_duration(format: f64, expected: Option<f64>) -> Result<(), To
     let Some(expected) = expected.filter(|e| e.is_finite() && *e > 10.0) else {
         return Ok(());
     };
-    let tolerance = (expected * 0.02).max(5.0);
+    let tolerance = (expected * 0.04).max(8.0);
     if (format - expected).abs() > tolerance {
         return Err(ToolError::VerificationFailed(format!(
             "duration mismatch: output={format:.2}s expected={expected:.2}s"

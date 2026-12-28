@@ -132,3 +132,80 @@ async fn verify_rejects_expected_duration_deviation_of_fifty_seconds() {
         "unexpected error: {err:?}"
     );
 }
+
+#[tokio::test]
+async fn verify_ignores_attached_pic_cover_art_stream() {
+    let ToolPaths {
+        ffmpeg, ffprobe, ..
+    } = ToolPaths::default_local_appdata().expect("tools");
+    let job = ProcessJob::new().expect("job");
+    let temp = TempDirGuard::new("attached_pic").expect("temp");
+    let file = temp.path().join("audio_with_cover.mp4");
+    let cover = temp.path().join("cover.jpg");
+
+    let gen_cover = Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=red:s=64x64:d=1",
+            "-frames:v",
+            "1",
+        ])
+        .arg(&cover)
+        .status()
+        .expect("generate cover");
+    assert!(gen_cover.success(), "ffmpeg cover gen failed");
+
+    let status = Command::new(&ffmpeg)
+        .args([
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=440:sample_rate=44100:duration=12",
+            "-i",
+        ])
+        .arg(&cover)
+        .args([
+            "-map",
+            "0:a:0",
+            "-map",
+            "1:v:0",
+            "-c:a",
+            "aac",
+            "-c:v",
+            "copy",
+            "-disposition:v:0",
+            "attached_pic",
+        ])
+        .arg(&file)
+        .status()
+        .expect("generate audio with cover");
+    assert!(status.success(), "ffmpeg audio+cover gen failed");
+
+    let report = verify_media_fast(
+        &ffprobe,
+        &job,
+        &file,
+        VerifyExpectation {
+            expect_video: false,
+            expect_audio: true,
+            expected_duration_secs: Some(12.0),
+        },
+    )
+    .await
+    .expect("audio with attached_pic must pass verification");
+    assert!(
+        !report.has_video,
+        "cover art must not count as video stream"
+    );
+    assert!(report.has_audio);
+}

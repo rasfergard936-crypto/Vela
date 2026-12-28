@@ -7,6 +7,9 @@ use reqwest::Client;
 use tokio::sync::{watch, Mutex};
 use tokio::time::sleep;
 use vela_core::manifest::{ByteRange, SegmentKey};
+use vela_core::segment_probe::{
+    is_unexpected_error_content_type, looks_like_text_error_body, strip_fake_mpegts_prefix,
+};
 use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 
 use crate::crypto::decrypt_aes128_cbc;
@@ -128,6 +131,16 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
             req.url
         )));
     }
+    let content_type = resp
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok());
+    if is_unexpected_error_content_type(content_type) {
+        return SegmentOutcome::TransientError {
+            message: format!("unexpected error Content-Type in HTTP {code} segment response"),
+            is_transport: false,
+        };
+    }
 
     let http2 = resp.version() == reqwest::Version::HTTP_2;
     let expected_len = req.byte_range.map(|br| br.length).or(resp.content_length());
@@ -177,6 +190,13 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
         }
     }
 
+    if body.is_empty() {
+        return SegmentOutcome::TransientError {
+            message: "empty 0-byte segment response".to_string(),
+            is_transport: true,
+        };
+    }
+
     let payload = if let Some(seg_key) = req.key {
         let raw_key = match req
             .key_cache
@@ -199,8 +219,16 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
         body
     };
 
-    let bytes_written = payload.len() as u64;
-    if let Err(e) = write_atomic(req.output_path, &payload).await {
+    if payload.is_empty() || looks_like_text_error_body(&payload) {
+        return SegmentOutcome::TransientError {
+            message: "unexpected HTML/JSON error page in segment payload".to_string(),
+            is_transport: false,
+        };
+    }
+
+    let clean_payload = strip_fake_mpegts_prefix(&payload);
+    let bytes_written = clean_payload.len() as u64;
+    if let Err(e) = write_atomic(req.output_path, clean_payload).await {
         return SegmentOutcome::FatalError(EngineError::Io(e));
     }
 
@@ -225,7 +253,10 @@ pub(crate) async fn write_atomic(target: &Path, data: &[u8]) -> std::io::Result<
             Err(err) if attempt < 5 && is_retryable_rename_err(&err) => {
                 sleep(Duration::from_millis(10 * u64::from(attempt + 1))).await;
             }
-            Err(err) => return Err(err),
+            Err(err) => {
+                let _ = tokio::fs::remove_file(&part_path).await;
+                return Err(err);
+            }
         }
     }
 
@@ -238,9 +269,9 @@ pub(crate) fn part_path_for(target: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn is_retryable_rename_err(err: &std::io::Error) -> bool {
+pub(crate) fn is_retryable_rename_err(err: &std::io::Error) -> bool {
     matches!(
         err.kind(),
         std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
-    )
+    ) || matches!(err.raw_os_error(), Some(32) | Some(33))
 }

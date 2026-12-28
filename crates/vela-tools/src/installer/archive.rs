@@ -99,16 +99,13 @@ pub(crate) fn write_atomic_sync(target: &Path, data: &[u8]) -> std::io::Result<(
     for attempt in 0..6u32 {
         match std::fs::rename(&part, target) {
             Ok(()) => return Ok(()),
-            Err(e)
-                if attempt < 5
-                    && matches!(
-                        e.kind(),
-                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
-                    ) =>
-            {
+            Err(e) if attempt < 5 && crate::paths::is_retryable_rename_err(&e) => {
                 std::thread::sleep(Duration::from_millis(20 * u64::from(attempt + 1)));
             }
-            Err(e) => return Err(e),
+            Err(e) => {
+                let _ = std::fs::remove_file(&part);
+                return Err(e);
+            }
         }
     }
     Ok(())

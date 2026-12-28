@@ -2,6 +2,7 @@ mod input;
 
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use tokio::io::AsyncReadExt;
@@ -10,10 +11,12 @@ use tokio::sync::watch;
 use vela_core::types::OutputContainer;
 
 use crate::error::ToolError;
+use crate::paths::is_retryable_rename_err;
 use crate::win_job::{ProcessJob, CREATE_NO_WINDOW};
 use input::{prepare_input, PreparedInput};
 
 const MUX_TIMEOUT_SECS: u64 = 600;
+static TEMP_MUX_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone)]
 pub enum MuxInput {
@@ -328,7 +331,14 @@ fn append_input_args(cmd: &mut Command, input: &PreparedInput) {
                 .arg(list_path);
         }
         PreparedInput::HlsPlaylist(path) => {
-            cmd.args(["-allowed_extensions", "ALL", "-i"]).arg(path);
+            cmd.args([
+                "-protocol_whitelist",
+                "file,crypto,data",
+                "-allowed_extensions",
+                "ALL",
+                "-i",
+            ])
+            .arg(path);
         }
     }
 }
@@ -339,20 +349,19 @@ fn temp_output_path(final_path: &Path, container: OutputContainer) -> PathBuf {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "vela".to_string());
-    parent.join(format!(".vela_mux_{stem}.{}", container.extension()))
+    let pid = std::process::id();
+    let seq = TEMP_MUX_SEQ.fetch_add(1, Ordering::Relaxed);
+    parent.join(format!(
+        ".vela_mux_{stem}_{pid}_{seq}.{}",
+        container.extension()
+    ))
 }
 
 async fn rename_with_av_retry(from: &Path, to: &Path) -> std::io::Result<()> {
     for attempt in 0..6u32 {
         match tokio::fs::rename(from, to).await {
             Ok(()) => return Ok(()),
-            Err(e)
-                if attempt < 5
-                    && matches!(
-                        e.kind(),
-                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::WouldBlock
-                    ) =>
-            {
+            Err(e) if attempt < 5 && is_retryable_rename_err(&e) => {
                 tokio::time::sleep(Duration::from_millis(20 * u64::from(attempt + 1))).await;
             }
             Err(e) => return Err(e),
