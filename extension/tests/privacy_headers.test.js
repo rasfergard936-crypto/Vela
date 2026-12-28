@@ -57,7 +57,8 @@ function loadBackground() {
       webRequest: {
         onBeforeRequest: { addListener: () => {} },
         onBeforeSendHeaders: { addListener: (fn) => { listeners.onBeforeSendHeaders = fn; } },
-        onHeadersReceived: { addListener: () => {} }
+        onHeadersReceived: { addListener: (fn) => { listeners.onHeadersReceived = fn; } },
+        onErrorOccurred: { addListener: (fn) => { listeners.onErrorOccurred = fn; } }
       },
       scripting: { executeScript: async () => {} }
     }
@@ -211,4 +212,199 @@ test('vela_page_signal stores valid inline manifest body and rejects >192 KiB ma
   })`, ctx);
   assert.equal(saved.master, hls);
   assert.equal(saved.huge, false);
+});
+
+test('extensionless fake manifest promotes ephemeral Cookie on confirmation while json XHR purges it', async () => {
+  const { ctx, listeners } = loadBackground();
+  const fakeUrl = 'https://cdn.example.com/api/playlist?id=9';
+  const jsonUrl = 'https://api.github.com/user/repos';
+
+  listeners.onBeforeSendHeaders({
+    requestId: 'req-1',
+    tabId: 12,
+    frameId: 0,
+    type: 'xmlhttprequest',
+    url: fakeUrl,
+    initiator: 'https://watch.example.com',
+    requestHeaders: [
+      { name: 'Cookie', value: 'sid=PLAYLIST_COOKIE' },
+      { name: 'Referer', value: 'https://watch.example.com/ep/9' }
+    ]
+  });
+  listeners.onBeforeSendHeaders({
+    requestId: 'req-2',
+    tabId: 12,
+    frameId: 0,
+    type: 'xmlhttprequest',
+    url: jsonUrl,
+    initiator: 'https://github.com',
+    requestHeaders: [
+      { name: 'Cookie', value: 'gh=NEVER_KEEP' },
+      { name: 'Referer', value: 'https://github.com/' }
+    ]
+  });
+  listeners.onHeadersReceived({
+    requestId: 'req-1',
+    tabId: 12,
+    frameId: 0,
+    statusCode: 200,
+    type: 'xmlhttprequest',
+    url: fakeUrl,
+    responseHeaders: [{ name: 'Content-Type', value: 'text/plain; charset=utf-8' }]
+  });
+  listeners.onHeadersReceived({
+    requestId: 'req-2',
+    tabId: 12,
+    frameId: 0,
+    statusCode: 200,
+    type: 'xmlhttprequest',
+    url: jsonUrl,
+    responseHeaders: [{ name: 'Content-Type', value: 'application/json' }]
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  const recentRaw = vm.runInContext('JSON.stringify(Array.from(ensureTab(12).recentHeaders.entries()))', ctx);
+  assert.ok(!recentRaw.includes('PLAYLIST_COOKIE'));
+  assert.ok(!recentRaw.includes('NEVER_KEEP'));
+  assert.equal(vm.runInContext('pendingXhrByTabUrl.has("12:' + jsonUrl + '")', ctx), false);
+
+  listeners.onMessage(
+    {
+      type: 'vela_page_signal',
+      pageUrl: 'https://watch.example.com/ep/9',
+      title: 'Ep 9',
+      payload: { kind: 'manifest', url: fakeUrl, baseUrl: fakeUrl, body: '#EXTM3U\n#EXTINF:4,\nseg.ts\n' }
+    },
+    { tab: { id: 12, url: 'https://watch.example.com/ep/9', title: 'Ep 9' }, frameId: 0 },
+    () => {}
+  );
+  await new Promise((r) => setTimeout(r, 30));
+
+  const itemHdrs = vm.runInContext(`ensureTab(12).items.get('${fakeUrl}')?.headers || []`, ctx);
+  const byName = Object.fromEntries(itemHdrs.map(([k, v]) => [k.toLowerCase(), v]));
+  assert.equal(byName.cookie, 'sid=PLAYLIST_COOKIE');
+  assert.equal(byName.referer, 'https://watch.example.com/ep/9');
+});
+
+test('confirmed media MIME on extensionless URL promotes Cookie in onHeadersReceived', async () => {
+  const { ctx, listeners } = loadBackground();
+  const url = 'https://cdn.example.com/stream/123';
+
+  listeners.onBeforeSendHeaders({
+    requestId: 'req-hls',
+    tabId: 13,
+    frameId: 0,
+    type: 'xmlhttprequest',
+    url,
+    initiator: 'https://watch.example.com',
+    requestHeaders: [
+      { name: 'Cookie', value: 'token=HLS_SID' },
+      { name: 'Origin', value: 'https://watch.example.com' }
+    ]
+  });
+  listeners.onHeadersReceived({
+    requestId: 'req-hls',
+    tabId: 13,
+    frameId: 0,
+    statusCode: 200,
+    type: 'xmlhttprequest',
+    url,
+    responseHeaders: [{ name: 'Content-Type', value: 'application/vnd.apple.mpegurl' }]
+  });
+  await new Promise((r) => setTimeout(r, 30));
+
+  const itemHdrs = vm.runInContext(`ensureTab(13).items.get('${url}')?.headers || []`, ctx);
+  const byName = Object.fromEntries(itemHdrs.map(([k, v]) => [k.toLowerCase(), v]));
+  assert.equal(byName.cookie, 'token=HLS_SID');
+  assert.equal(byName.origin, 'https://watch.example.com');
+});
+
+test('buildBoundedCandidates prioritizes newest capture_seq and strips secret headers', () => {
+  const { ctx } = loadBackground();
+  const result = vm.runInContext(`
+    const items = new Map();
+    const bigBody = '#EXTM3U\\n' + 'A'.repeat(180 * 1024);
+    for (let i = 1; i <= 5; i++) {
+      items.set('https://cdn.example.com/m' + i + '.m3u8', {
+        url: 'https://cdn.example.com/m' + i + '.m3u8',
+        capture_seq: i,
+        manifest_body: bigBody,
+        headers: [
+          ['Referer', 'https://watch.example.com/'],
+          ['Cookie', 'secret=' + i],
+          ['Authorization', 'Bearer tok-' + i],
+          ['X-Secret', 'x-' + i]
+        ]
+      });
+    }
+    const packed = buildBoundedCandidates(items);
+    ({
+      seqs: packed.map((x) => x.capture_seq),
+      headerNames: packed[0].headers.map(([k]) => k),
+      origCookieStillIntact: items.get('https://cdn.example.com/m5.m3u8').headers.some(([k]) => k === 'Cookie')
+    });
+  `, ctx);
+
+  assert.equal(result.seqs[0], 5);
+  assert.ok(result.seqs.includes(4));
+  assert.ok(!result.seqs.includes(1));
+  assert.deepEqual(Array.from(result.headerNames), ['Referer']);
+  assert.equal(result.origCookieStillIntact, true);
+});
+
+test('buildBoundedEnqueueMessage enforces under 960 KiB UTF-8 budget', () => {
+  const { ctx } = loadBackground();
+  const res = vm.runInContext(`
+    const subs = [];
+    for (let i = 0; i < 24; i++) {
+      subs.push({
+        url: 'https://cdn.example.com/sub/' + i + '.vtt',
+        headers: [['Cookie', 'C'.repeat(45 * 1024)]]
+      });
+    }
+    const msg = buildBoundedEnqueueMessage({
+      op: 'enqueue_media',
+      source_url: 'https://cdn.example.com/master.m3u8',
+      manifest_body: '#EXTM3U\\n' + 'M'.repeat(180 * 1024),
+      headers: [['Referer', 'https://watch.example.com/']],
+      subtitles: subs
+    });
+    const bytes = UTF8_ENCODER.encode(JSON.stringify(msg)).length;
+    ({ bytes, subCount: msg.subtitles.length });
+  `, ctx);
+
+  assert.ok(res.bytes <= 960 * 1024, `expected <= 960 KiB, got ${res.bytes}`);
+  assert.ok(res.subCount >= 1);
+});
+
+test('navKey preserves seek/tracking params changes while clearing on video id change', () => {
+  const { ctx } = loadBackground();
+  const res = vm.runInContext(`({
+    sameSeek: navKey('https://watch.example.com/watch?v=abc&t=10') === navKey('https://watch.example.com/watch?v=abc&t=120&utm_source=x#top'),
+    diffVideo: navKey('https://watch.example.com/watch?v=abc&t=10') === navKey('https://watch.example.com/watch?v=xyz&t=10')
+  })`, ctx);
+  assert.equal(res.sameSeek, true);
+  assert.equal(res.diffVideo, false);
+});
+
+test('filters.js ignores CMAF/DASH fragment mp4 stems while keeping real videos', () => {
+  const { ctx } = loadBackground();
+  const res = vm.runInContext(`({
+    init: velaIsNoiseUrl('https://cdn.example.com/dash/init.mp4'),
+    initAudio: velaIsNoiseUrl('https://cdn.example.com/dash/init-stream1.m4a'),
+    seg: velaIsNoiseUrl('https://cdn.example.com/dash/seg-1.mp4?tok=x'),
+    chunk: velaIsNoiseUrl('https://cdn.example.com/dash/chunk_042.m4a'),
+    frag: velaIsNoiseUrl('https://cdn.example.com/dash/frag-3.mp4'),
+    dune: velaIsNoiseUrl('https://cdn.example.com/movies/Dune-Part-1.mp4'),
+    episode: velaIsNoiseUrl('https://cdn.example.com/series/episode-1.mp4'),
+    movie: velaIsNoiseUrl('https://cdn.example.com/movies/movie.mp4')
+  })`, ctx);
+  assert.equal(res.init, true);
+  assert.equal(res.initAudio, true);
+  assert.equal(res.seg, true);
+  assert.equal(res.chunk, true);
+  assert.equal(res.frag, true);
+  assert.equal(res.dune, false);
+  assert.equal(res.episode, false);
+  assert.equal(res.movie, false);
 });

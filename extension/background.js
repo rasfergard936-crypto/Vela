@@ -5,11 +5,100 @@ importScripts('privacy.js', 'filters.js', 'tab_items.js', 'subtitles.js', 'tab_s
 const HOST = 'com.vela.bridge';
 const NON_SECRET_HDR_RE = /^(referer|origin|user-agent)$/i;
 const FULL_MEDIA_HDR_RE = /^(referer|origin|authorization|cookie|user-agent|x-)/i;
+const MAX_ENQUEUE_BYTES = 960 * 1024;
+const PENDING_XHR_TTL_MS = 4000;
+const PENDING_XHR_MAX = 24;
+const DEFINITELY_NON_MEDIA_MIMES = new Set([
+  'application/json',
+  'text/html',
+  'text/css',
+  'application/javascript',
+  'text/javascript',
+  'application/wasm',
+  'application/pdf'
+]);
+// Strictly in-memory ephemeral store (never stored in st.recentHeaders or chrome.storage.session)
+const pendingXhrByReq = new Map();
+const pendingXhrByTabUrl = new Map();
+
+function prunePendingXhr(now = Date.now()) {
+  for (const [k, v] of pendingXhrByReq.entries()) {
+    if (v.expiresAt <= now) pendingXhrByReq.delete(k);
+  }
+  for (const [k, v] of pendingXhrByTabUrl.entries()) {
+    if (v.expiresAt <= now) pendingXhrByTabUrl.delete(k);
+  }
+  while (pendingXhrByReq.size > PENDING_XHR_MAX) {
+    pendingXhrByReq.delete(pendingXhrByReq.keys().next().value);
+  }
+  while (pendingXhrByTabUrl.size > PENDING_XHR_MAX) {
+    pendingXhrByTabUrl.delete(pendingXhrByTabUrl.keys().next().value);
+  }
+}
+
+function rememberPendingXhr(d, headers) {
+  if (!headers || headers.length === 0) return;
+  const now = Date.now();
+  prunePendingXhr(now);
+  const entry = { tabId: d.tabId, url: d.url, headers, expiresAt: now + PENDING_XHR_TTL_MS };
+  if (d.requestId != null) pendingXhrByReq.set(String(d.requestId), entry);
+  pendingXhrByTabUrl.set(`${d.tabId}:${d.url}`, entry);
+}
+
+function takePendingXhr(requestId, tabId, url) {
+  prunePendingXhr();
+  let found = null;
+  if (requestId != null) {
+    const key = String(requestId);
+    found = pendingXhrByReq.get(key) || null;
+    pendingXhrByReq.delete(key);
+  }
+  const urlKey = `${tabId}:${url}`;
+  if (!found) found = pendingXhrByTabUrl.get(urlKey) || null;
+  pendingXhrByTabUrl.delete(urlKey);
+  return found ? found.headers : [];
+}
+
+function purgePendingXhrForTab(tabId) {
+  for (const [k, v] of pendingXhrByReq.entries()) {
+    if (v.tabId === tabId) pendingXhrByReq.delete(k);
+  }
+  const prefix = `${tabId}:`;
+  for (const k of pendingXhrByTabUrl.keys()) {
+    if (k.startsWith(prefix)) pendingXhrByTabUrl.delete(k);
+  }
+}
+
+function isDefinitelyNonMediaMime(ct) {
+  return Boolean(ct) && (DEFINITELY_NON_MEDIA_MIMES.has(ct) || ct.startsWith('font/'));
+}
+
+function buildBoundedEnqueueMessage(rawMsg) {
+  const msg = {
+    ...rawMsg,
+    headers: Array.isArray(rawMsg.headers) ? rawMsg.headers.slice() : [],
+    subtitles: Array.isArray(rawMsg.subtitles) ? rawMsg.subtitles.map((s) => ({ ...s })) : []
+  };
+  const byteLen = () => UTF8_ENCODER.encode(JSON.stringify(msg)).length;
+  if (byteLen() <= MAX_ENQUEUE_BYTES) return msg;
+  for (const sub of msg.subtitles) {
+    if (sub.headers && sub.headers.length > 0) sub.headers = [];
+  }
+  while (msg.subtitles.length > 0 && byteLen() > MAX_ENQUEUE_BYTES) {
+    msg.subtitles.pop();
+  }
+  if (byteLen() > MAX_ENQUEUE_BYTES && msg.headers.length > 0) {
+    msg.headers = msg.headers.filter((pair) => pair?.[0] && NON_SECRET_HDR_RE.test(String(pair[0])));
+  }
+  return msg;
+}
+
 const frameOf = (d) => velaFrameId(d.frameId);
 const docOf = (d) => d.documentId || null;
 
 chrome.webRequest.onBeforeRequest.addListener((d) => {
   if (d.tabId < 0 || (d.frameId ?? 0) !== 0) return;
+  purgePendingXhrForTab(d.tabId);
   withTab(d.tabId, () => clearTab(d.tabId, d.url || '', ''));
 }, { urls: ['http://*/*', 'https://*/*'], types: ['main_frame'] });
 
@@ -25,9 +114,20 @@ chrome.webRequest.onBeforeSendHeaders.addListener((d) => {
   const isMedia = VELA_MEDIA_EXT_RE.test(d.url) || d.type === 'media';
   if (!isSub && !isMedia && d.type !== 'xmlhttprequest') return;
   const rawHeaders = d.requestHeaders || [];
+  const knownPageUrl = tabs.get(d.tabId)?.pageUrl;
+  const knownSensitive = Boolean(knownPageUrl && velaIsSensitiveUrl(knownPageUrl));
+  if (!isSub && !isMedia && !knownSensitive && !tabs.get(d.tabId)?.items.has(d.url)) {
+    const fullHdrs = rawHeaders
+      .filter((h) => h.name && h.value && FULL_MEDIA_HDR_RE.test(h.name))
+      .map((h) => [h.name, h.value]);
+    if (fullHdrs.length > 0) rememberPendingXhr(d, fullHdrs);
+  }
   withTab(d.tabId, async () => {
     const st = ensureTab(d.tabId);
-    if (st.pageUrl && velaIsSensitiveUrl(st.pageUrl)) return;
+    if (st.pageUrl && velaIsSensitiveUrl(st.pageUrl)) {
+      takePendingXhr(d.requestId, d.tabId, d.url);
+      return;
+    }
     if (isSub) {
       const headers = rawHeaders
         .filter((h) => h.name && h.value && FULL_MEDIA_HDR_RE.test(h.name))
@@ -59,12 +159,23 @@ chrome.webRequest.onBeforeSendHeaders.addListener((d) => {
   });
 }, { urls: ['http://*/*', 'https://*/*'] }, ['requestHeaders', 'extraHeaders']);
 
+if (chrome.webRequest.onErrorOccurred) {
+  chrome.webRequest.onErrorOccurred.addListener((d) => {
+    if (d.tabId < 0) return;
+    takePendingXhr(d.requestId, d.tabId, d.url);
+  }, { urls: ['http://*/*', 'https://*/*'] });
+}
+
 chrome.webRequest.onHeadersReceived.addListener((d) => {
-  if (d.tabId < 0 || velaIsSensitiveUrl(d.url) || (d.initiator && velaIsSensitiveUrl(d.initiator))) return;
+  if (d.tabId < 0 || velaIsSensitiveUrl(d.url) || (d.initiator && velaIsSensitiveUrl(d.initiator))) {
+    takePendingXhr(d.requestId, d.tabId, d.url);
+    return;
+  }
   const ctHdr = (d.responseHeaders || []).find((h) => h.name && h.name.toLowerCase() === 'content-type');
   const ct = velaNormalizeMime(ctHdr?.value);
   const isSubUrl = velaIsSubtitleUrl(d.url);
   if (isSubUrl || velaIsSubtitleMime(ct)) {
+    const promoted = takePendingXhr(d.requestId, d.tabId, d.url);
     const okStatus = typeof d.statusCode !== 'number' || (d.statusCode >= 200 && d.statusCode < 300);
     const allowedMime = !ct || velaIsSubtitleMime(ct) || ct === 'text/plain' || ct === 'application/octet-stream' || ct === 'application/xml' || ct === 'text/xml';
     if (okStatus && allowedMime && !velaIsHlsSubtitleSegmentUrl(d.url)) {
@@ -72,6 +183,7 @@ chrome.webRequest.onHeadersReceived.addListener((d) => {
         if (recordSubtitle(d.tabId, {
           url: d.url,
           mime_type: ct || null,
+          headers: promoted,
           source: 'network',
           frame_id: frameOf(d),
           document_id: docOf(d)
@@ -80,13 +192,18 @@ chrome.webRequest.onHeadersReceived.addListener((d) => {
     }
     return;
   }
-  if (velaIsNoiseUrl(d.url)) return;
+  if (velaIsNoiseUrl(d.url)) {
+    takePendingXhr(d.requestId, d.tabId, d.url);
+    return;
+  }
   if (velaIsNoiseMime(ct)) {
+    const promoted = takePendingXhr(d.requestId, d.tabId, d.url);
     if (d.type === 'media' || tabs.get(d.tabId)?.items.has(d.url)) {
       withTab(d.tabId, async () => {
         if (recordCandidate(d.tabId, {
           url: d.url,
           mime_type: ct,
+          headers: promoted,
           frame_id: frameOf(d),
           document_id: docOf(d)
         })) await persistTab(d.tabId);
@@ -95,14 +212,20 @@ chrome.webRequest.onHeadersReceived.addListener((d) => {
     return;
   }
   if (VELA_MEDIA_EXT_RE.test(d.url) || ct.includes('mpegurl') || ct.includes('dash+xml') || ct.startsWith('video/') || ct.startsWith('audio/')) {
+    const promoted = takePendingXhr(d.requestId, d.tabId, d.url);
     withTab(d.tabId, async () => {
       if (recordCandidate(d.tabId, {
         url: d.url,
         mime_type: ct || null,
+        headers: promoted,
         frame_id: frameOf(d),
         document_id: docOf(d)
       })) await persistTab(d.tabId);
     });
+    return;
+  }
+  if (isDefinitelyNonMediaMime(ct)) {
+    takePendingXhr(d.requestId, d.tabId, d.url);
   }
 }, { urls: ['http://*/*', 'https://*/*'] }, ['responseHeaders']);
 
@@ -129,6 +252,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
+  purgePendingXhrForTab(tabId);
   withTab(tabId, async () => {
     tabs.delete(tabId);
     await chrome.storage.session.remove(tabKey(tabId));
@@ -184,11 +308,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       } else if (msg.payload?.kind === 'manifest') {
         const body = typeof msg.payload.body === 'string' ? msg.payload.body : null;
         if (body && UTF8_ENCODER.encode(body).length > 192 * 1024) return;
+        const promotedHdrs = takePendingXhr(null, tabId, msg.payload.url);
+        const fallbackHdrs = promotedHdrs.length > 0 ? promotedHdrs : (msg.payload.baseUrl ? takePendingXhr(null, tabId, msg.payload.baseUrl) : []);
         const added = recordCandidate(tabId, {
           url: msg.payload.url,
           base_url: msg.payload.baseUrl || msg.pageUrl || null,
           page_url: topUrl || cur.pageUrl || null,
           title: topTitle || cur.title || msg.title || null,
+          headers: fallbackHdrs,
           manifest_body: body,
           eme_encrypted: cur.eme,
           frame_id: velaFrameId(sender.frameId ?? 0),
@@ -196,11 +323,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         });
         if (added) await persistTab(tabId);
       } else if (msg.payload?.kind === 'subtitle') {
+        const promotedHdrs = takePendingXhr(null, tabId, msg.payload.url);
         const added = recordSubtitle(tabId, {
           url: msg.payload.url,
           lang: msg.payload.lang || null,
           label: msg.payload.label || null,
           format: msg.payload.format || null,
+          headers: promotedHdrs,
           source: msg.payload.source || 'network',
           frame_id: velaFrameId(sender.frameId ?? 0),
           document_id: sender.documentId || null
@@ -220,6 +349,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'popup_clear_tab' && !sender?.tab && typeof msg.tabId === 'number') {
+    purgePendingXhrForTab(msg.tabId);
     (async () => {
       await withTab(msg.tabId, () => clearTabItems(msg.tabId));
       sendResponse({ ok: true, tabId: msg.tabId, itemCount: tabs.get(msg.tabId)?.items.size ?? 0 });
@@ -306,13 +436,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         });
       }
       const manifestBody = msg.hasInlineManifest === false ? null : (raw?.manifest_body || null);
-      sendResponse(await sendNative({
+      const bounded = buildBoundedEnqueueMessage({
         op: 'enqueue_media', source_url: msg.url, base_url: raw?.base_url || msg.baseUrl || null,
         page_url: msg.pageUrl || null, title: msg.title || null, headers: raw?.headers || [],
         manifest_body: manifestBody,
         eme_encrypted: Boolean(raw?.eme_encrypted || msg.emeDetected), action: msg.action || 'preview',
         subtitles
-      }));
+      });
+      sendResponse(await sendNative(bounded));
     })();
     return true;
   }

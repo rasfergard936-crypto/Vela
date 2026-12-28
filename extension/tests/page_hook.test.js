@@ -17,9 +17,21 @@ const HLS = '#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4,\nseg-1.ts\n';
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-function loadPageHook({ pageUrl = PAGE_URL, body = HLS, contentType = 'application/vnd.apple.mpegurl' } = {}) {
+function loadPageHook({
+  pageUrl = PAGE_URL,
+  body = HLS,
+  contentType = 'application/vnd.apple.mpegurl',
+  contentLength = null,
+  fetchImpl = null,
+  referrer = '',
+  xhrResponseType = '',
+  xhrResponse = null,
+  xhrText = null,
+  streamChunks = null
+} = {}) {
   const messages = [];
   let blobSeq = 0;
+  let readerCancelled = false;
 
   class FakeURL extends URL {}
   FakeURL.createObjectURL = () => `blob:${pageUrl}/created-${++blobSeq}`;
@@ -27,8 +39,9 @@ function loadPageHook({ pageUrl = PAGE_URL, body = HLS, contentType = 'applicati
   class FakeXHR {
     constructor() {
       this.status = 0;
-      this.responseType = '';
+      this.responseType = xhrResponseType;
       this.responseText = '';
+      this.response = null;
       this.responseURL = '';
       this._onLoad = null;
       this._requestUrl = '';
@@ -38,29 +51,65 @@ function loadPageHook({ pageUrl = PAGE_URL, body = HLS, contentType = 'applicati
     send() {
       this.status = 200;
       this.responseURL = this._requestUrl;
-      this.responseText = body;
+      if (this.responseType && this.responseType !== 'text') {
+        this.response = xhrResponse;
+      } else {
+        this.responseText = xhrText !== null ? xhrText : body;
+      }
       if (this._onLoad) this._onLoad();
     }
   }
 
+  class FakeXMLSerializer {
+    serializeToString(node) {
+      return node && node.__xml ? node.__xml : '';
+    }
+  }
+
+  const makeClone = () => {
+    if (Array.isArray(streamChunks)) {
+      let idx = 0;
+      return {
+        body: {
+          getReader: () => ({
+            read: async () => {
+              if (idx >= streamChunks.length) return { done: true, value: undefined };
+              return { done: false, value: streamChunks[idx++] };
+            },
+            cancel: async () => { readerCancelled = true; }
+          })
+        },
+        text: async () => body
+      };
+    }
+    return { text: async () => body };
+  };
+
   const sandbox = {
     location: { href: pageUrl },
-    document: { addEventListener() {} },
+    document: { referrer, addEventListener() {} },
     postMessage: (message) => messages.push(message),
     URL: FakeURL,
     Blob,
+    TextDecoder,
+    XMLSerializer: FakeXMLSerializer,
     XMLHttpRequest: FakeXHR,
-    fetch: async (input) => {
+    fetch: fetchImpl || (async (input) => {
       const url = typeof input === 'string' ? input : input.url;
       return {
         ok: true,
         url,
         headers: {
-          get: (name) => (name.toLowerCase() === 'content-type' ? contentType : null)
+          get: (name) => {
+            const lower = name.toLowerCase();
+            if (lower === 'content-type') return contentType;
+            if (lower === 'content-length') return contentLength;
+            return null;
+          }
         },
-        clone: () => ({ text: async () => body })
+        clone: makeClone
       };
-    }
+    })
   };
 
   vm.createContext(sandbox);
@@ -70,7 +119,7 @@ function loadPageHook({ pageUrl = PAGE_URL, body = HLS, contentType = 'applicati
   const manifests = () => messages
     .filter((m) => m && m.__velaPageHook && m.payload && m.payload.kind === 'manifest')
     .map((m) => m.payload);
-  return { sandbox, manifests };
+  return { sandbox, manifests, wasReaderCancelled: () => readerCancelled };
 }
 
 test('fetch: worker blob (createObjectURL yakalanmadan) icin baseUrl http(s) belge adresidir', async () => {
@@ -172,4 +221,132 @@ test('fetch: Content-Type bos olan sahte .txt HLS manifestini (master.txt) yakal
   assert.equal(payloads.length, 1);
   assert.equal(payloads[0].url, fakeExtUrl);
   assert.equal(payloads[0].body, HLS);
+});
+
+test('fetch: basarisiz istek orijinal Promisei aynen dondurur ve page-hook kaynakli unhandled rejection uretmez', async () => {
+  const networkErr = new TypeError('Failed to fetch');
+  const createdPromises = [];
+  const { sandbox } = loadPageHook({
+    fetchImpl: () => {
+      const p = Promise.reject(networkErr);
+      createdPromises.push(p);
+      return p;
+    }
+  });
+
+  // 1) Hata yakalayan cagirici orijinal Promise'i ve ayni hatayi alir
+  const handled = sandbox.fetch('https://github.com/example/releases');
+  assert.strictEqual(handled, createdPromises[0]);
+  await assert.rejects(handled, (err) => err === networkErr);
+
+  // 2) Fire-and-forget cagri (sayfa .catch() koymadiginda) page-hook kaynakli unhandledRejection uretmez
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const fireAndForget = sandbox.fetch('https://github.com/example/telemetry');
+    assert.strictEqual(fireAndForget, createdPromises[1]);
+    await tick();
+    await tick();
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+  }
+  assert.deepEqual(unhandled, []);
+});
+
+test('fetch: Content-Length gizli CORS image/jpeg ve application/octet-stream manifestini yakalar, gercek PNG akisini hemen iptal eder', async () => {
+  const imgUrl = 'https://cdn.example.com/assets/poster.jpg';
+  const octetUrl = 'https://cdn.example.com/assets/data.bin';
+  const dashBody = '<MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>';
+
+  const imgHook = loadPageHook({
+    contentType: 'image/jpeg',
+    contentLength: null,
+    streamChunks: [new TextEncoder().encode(HLS)]
+  });
+  await imgHook.sandbox.fetch(imgUrl);
+  await tick();
+  await tick();
+  assert.equal(imgHook.manifests().length, 1);
+  assert.equal(imgHook.manifests()[0].url, imgUrl);
+  assert.equal(imgHook.wasReaderCancelled(), false);
+
+  const octetHook = loadPageHook({
+    contentType: 'application/octet-stream',
+    contentLength: null,
+    body: dashBody,
+    streamChunks: [new TextEncoder().encode(dashBody)]
+  });
+  await octetHook.sandbox.fetch(octetUrl);
+  await tick();
+  await tick();
+  assert.equal(octetHook.manifests().length, 1);
+  assert.equal(octetHook.manifests()[0].body, dashBody);
+
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D]);
+  const realPngHook = loadPageHook({
+    contentType: 'image/png',
+    contentLength: null,
+    streamChunks: [pngBytes, new Uint8Array(1024)]
+  });
+  await realPngHook.sandbox.fetch('https://cdn.example.com/real.png');
+  await tick();
+  await tick();
+  assert.equal(realPngHook.manifests().length, 0);
+  assert.equal(realPngHook.wasReaderCancelled(), true);
+});
+
+test('XHR: arraybuffer, blob ve XML document (<MPD>) manifestlerini yakalar, ikili PNG arraybufferi yok sayar', async () => {
+  const mpd = '<?xml version="1.0"?><MPD xmlns="urn:mpeg:dash:schema:mpd:2011"></MPD>';
+  const hlsBuf = new TextEncoder().encode(HLS).buffer;
+  const abHook = loadPageHook({ xhrResponseType: 'arraybuffer', xhrResponse: hlsBuf });
+  const x1 = new abHook.sandbox.XMLHttpRequest();
+  x1.open('GET', 'https://cdn.example.com/shaka/master.m3u8');
+  x1.send();
+  await tick();
+  assert.equal(abHook.manifests().length, 1);
+  assert.equal(abHook.manifests()[0].body, HLS);
+
+  const pngAb = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00]).buffer;
+  const pngHook = loadPageHook({ xhrResponseType: 'arraybuffer', xhrResponse: pngAb });
+  const x2 = new pngHook.sandbox.XMLHttpRequest();
+  x2.open('GET', 'https://cdn.example.com/shaka/thumb.png');
+  x2.send();
+  await tick();
+  assert.equal(pngHook.manifests().length, 0);
+
+  const blobHook = loadPageHook({
+    xhrResponseType: 'blob',
+    xhrResponse: new Blob([mpd], { type: 'application/dash+xml' })
+  });
+  const x3 = new blobHook.sandbox.XMLHttpRequest();
+  x3.open('GET', 'https://cdn.example.com/shaka/manifest.mpd');
+  x3.send();
+  await tick();
+  await tick();
+  assert.equal(blobHook.manifests().length, 1);
+  assert.equal(blobHook.manifests()[0].body, mpd);
+
+  const docHook = loadPageHook({
+    xhrResponseType: 'document',
+    xhrResponse: { documentElement: { tagName: 'MPD' }, __xml: mpd }
+  });
+  const x4 = new docHook.sandbox.XMLHttpRequest();
+  x4.open('GET', 'https://cdn.example.com/shaka/doc.mpd');
+  x4.send();
+  await tick();
+  assert.equal(docHook.manifests().length, 1);
+  assert.equal(docHook.manifests()[0].body, mpd);
+});
+
+test('about:blank iframe icindeki blob manifest baseUrl olarak document.referrer kullanir', async () => {
+  const refUrl = 'https://embed.example.com/p/1';
+  const blobUrl = 'blob:https://embed.example.com/iframe-blob';
+  const { sandbox, manifests } = loadPageHook({ pageUrl: 'about:blank', referrer: refUrl });
+  await sandbox.fetch(blobUrl);
+  await tick();
+  const payloads = manifests();
+  assert.equal(payloads.length, 1);
+  assert.equal(payloads[0].url, blobUrl);
+  assert.equal(payloads[0].baseUrl, refUrl);
 });

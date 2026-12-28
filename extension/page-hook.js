@@ -36,9 +36,43 @@
 
   const baseUrlFor = (url) => {
     try {
-      if (new URL(url).protocol === 'blob:') return location.href;
+      if (new URL(url).protocol === 'blob:') {
+        if (isHttpUrl(location.href)) return location.href;
+        if (typeof document !== 'undefined' && isHttpUrl(document.referrer)) return document.referrer;
+      }
     } catch {}
     return url;
+  };
+
+  const hasBinaryMagic = (input) => {
+    if (!input) return false;
+    let u8 = input instanceof Uint8Array ? input : new Uint8Array(input);
+    if (u8.length === 0) return false;
+    if (u8.length >= 3 && u8[0] === 0xEF && u8[1] === 0xBB && u8[2] === 0xBF) {
+      u8 = u8.subarray(3);
+      if (u8.length === 0) return false;
+    }
+    const len = u8.length;
+    // PNG, JPEG, GIF, BMP, WebP, EBML/WebM, Ogg, PDF, ZIP, WASM
+    if (len >= 4 && u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4E && u8[3] === 0x47) return true;
+    if (len >= 3 && u8[0] === 0xFF && u8[1] === 0xD8 && u8[2] === 0xFF) return true;
+    if (len >= 6 && u8[0] === 0x47 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x38 && (u8[4] === 0x37 || u8[4] === 0x39) && u8[5] === 0x61) return true;
+    if (len >= 12 && u8[0] === 0x52 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x46 && u8[8] === 0x57 && u8[9] === 0x45 && u8[10] === 0x42 && u8[11] === 0x50) return true;
+    if (len >= 2 && u8[0] === 0x42 && u8[1] === 0x4D) return true;
+    if (len >= 4 && u8[0] === 0x1A && u8[1] === 0x45 && u8[2] === 0xDF && u8[3] === 0xA3) return true;
+    if (len >= 4 && u8[0] === 0x4F && u8[1] === 0x67 && u8[2] === 0x67 && u8[3] === 0x53) return true;
+    if (len >= 4 && u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46) return true;
+    if (len >= 4 && u8[0] === 0x50 && u8[1] === 0x4B && u8[2] === 0x03 && u8[3] === 0x04) return true;
+    if (len >= 4 && u8[0] === 0x00 && u8[1] === 0x61 && u8[2] === 0x73 && u8[3] === 0x6D) return true;
+    if (len >= 8) {
+      const box = String.fromCharCode(u8[4], u8[5], u8[6], u8[7]);
+      if (box === 'ftyp' || box === 'styp' || box === 'moof' || box === 'sidx' || box === 'moov' || box === 'mdat') return true;
+    }
+    const probeEnd = Math.min(len, 32);
+    for (let i = 0; i < probeEnd; i++) {
+      if (u8[i] === 0x00) return true;
+    }
+    return false;
   };
 
   const isHttpUrl = (url) => {
@@ -100,7 +134,7 @@
     }
     if (MANIFEST_EXT_RE.test(absUrl)) return true;
     if (ct.startsWith('image/') || ct === 'application/octet-stream') {
-      return hasValidCl;
+      return true;
     }
     return false;
   };
@@ -115,11 +149,19 @@
     const decoder = typeof TextDecoder === 'function' ? new TextDecoder('utf-8') : null;
     let total = 0;
     let out = '';
+    let checkedFirstChunk = false;
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
         const size = value ? value.byteLength || value.length || 0 : 0;
+        if (!checkedFirstChunk && size > 0) {
+          checkedFirstChunk = true;
+          if (hasBinaryMagic(value)) {
+            reader.cancel().catch(() => {});
+            return null;
+          }
+        }
         total += size;
         if (total > limit) {
           reader.cancel().catch(() => {});
@@ -149,21 +191,25 @@
 
   const origFetch = window.fetch;
   if (typeof origFetch === 'function') {
-    window.fetch = async function (...args) {
-      const resp = await origFetch.apply(this, args);
-      try {
-        const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
-        const absUrl = toAbs(resp.url, reqUrl);
-        if (absUrl && shouldInspectFetch(resp, absUrl)) {
-          const rawCt = (resp.headers && resp.headers.get('content-type')) || '';
-          const ct = rawCt.split(';')[0].trim().toLowerCase();
-          const lim = (SUBTITLE_MIMES.has(ct) || SUBTITLE_EXT_RE.test(absUrl)) ? MAX_SUB_LEN : MAX_LEN;
-          readBoundedText(resp.clone(), lim).then((txt) => {
-            if (txt) reportTextResponse(absUrl, baseUrlFor(absUrl), txt);
-          }).catch(() => {});
-        }
-      } catch {}
-      return resp;
+    window.fetch = function (...args) {
+      const promise = origFetch.apply(this, args);
+      if (promise && typeof promise.then === 'function') {
+        promise.then((resp) => {
+          try {
+            const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url) || '';
+            const absUrl = toAbs(resp.url, reqUrl);
+            if (absUrl && shouldInspectFetch(resp, absUrl)) {
+              const rawCt = (resp.headers && resp.headers.get('content-type')) || '';
+              const ct = rawCt.split(';')[0].trim().toLowerCase();
+              const lim = (SUBTITLE_MIMES.has(ct) || SUBTITLE_EXT_RE.test(absUrl)) ? MAX_SUB_LEN : MAX_LEN;
+              readBoundedText(resp.clone(), lim).then((txt) => {
+                if (txt) reportTextResponse(absUrl, baseUrlFor(absUrl), txt);
+              }).catch(() => {});
+            }
+          } catch {}
+        }, () => {});
+      }
+      return promise;
     };
   }
 
@@ -179,10 +225,50 @@
       this.addEventListener('load', () => {
         try {
           if (this.status < 200 || this.status >= 300) return;
-          if (this.responseType && this.responseType !== 'text') return;
-          if (typeof this.responseText !== 'string' || this.responseText.length > MAX_SUB_LEN) return;
           const absUrl = toAbs(this.responseURL, this.__velaUrl);
-          if (absUrl) reportTextResponse(absUrl, baseUrlFor(absUrl), this.responseText);
+          if (!absUrl) return;
+          const rt = this.responseType || '';
+          if (rt === '' || rt === 'text') {
+            if (typeof this.responseText === 'string' && this.responseText.length <= MAX_SUB_LEN) {
+              reportTextResponse(absUrl, baseUrlFor(absUrl), this.responseText);
+            }
+            return;
+          }
+          if (rt === 'arraybuffer') {
+            const buf = this.response;
+            const tag = Object.prototype.toString.call(buf);
+            if (tag === '[object ArrayBuffer]' && buf.byteLength > 0 && buf.byteLength <= MAX_SUB_LEN) {
+              const head = new Uint8Array(buf, 0, Math.min(32, buf.byteLength));
+              if (!hasBinaryMagic(head) && typeof TextDecoder === 'function') {
+                const txt = new TextDecoder('utf-8').decode(buf);
+                reportTextResponse(absUrl, baseUrlFor(absUrl), txt);
+              }
+            }
+            return;
+          }
+          if (rt === 'blob') {
+            const blob = this.response;
+            const tag = Object.prototype.toString.call(blob);
+            if (tag === '[object Blob]' && blob.size > 0 && blob.size <= MAX_SUB_LEN && typeof blob.text === 'function') {
+              const bt = (blob.type || '').toLowerCase();
+              if (!REJECT_CT_PREFIXES.some((p) => bt.startsWith(p))) {
+                blob.text().then((txt) => {
+                  if (txt) reportTextResponse(absUrl, baseUrlFor(absUrl), txt);
+                }).catch(() => {});
+              }
+            }
+            return;
+          }
+          if (rt === 'document') {
+            const doc = this.response;
+            const rootEl = doc && doc.documentElement;
+            if (rootEl && String(rootEl.tagName || '').toUpperCase() === 'MPD' && typeof XMLSerializer === 'function') {
+              const xml = new XMLSerializer().serializeToString(doc);
+              if (typeof xml === 'string' && xml.length > 0 && xml.length <= MAX_LEN) {
+                reportTextResponse(absUrl, baseUrlFor(absUrl), xml);
+              }
+            }
+          }
         } catch {}
       });
       return origSend.apply(this, args);

@@ -26,6 +26,10 @@ async function enqueue(tabId, payload, btn) {
     showFeedback(`DRM Korumalı: ${res.drm_reason || 'Akış şifreli olduğu için indirilemez.'}`, 'err');
     return;
   }
+  if (res.vela_launched === false) {
+    showFeedback("Akış Vela'ya kaydedildi ancak uygulama otomatik açılamadı. Vela'yı elle açın.", 'err');
+    return;
+  }
   showFeedback(
     res.action === 'download' ? "İndirme Vela'da başlatıldı." : "Medya Vela'da Hazır listesine eklendi.",
     'ok'

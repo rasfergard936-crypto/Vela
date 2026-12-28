@@ -4,6 +4,7 @@
   const VELA_MEDIA_EXT_RE = /\.(m3u8|mpd|mp4|webm|mkv|m4a|mp3)(?:$|[?#])/i;
   const VELA_MANIFEST_EXT_RE = /\.(m3u8|mpd)(?:$|[?#])/i;
   const VELA_NOISE_EXT_RE = /\.(ts|m4s|m4f|cmfv|cmfa|f4f|vtt|srt|key)(?:$|[?#])/i;
+  const VELA_CMAF_SEG_STEM_RE = /(?:^|\/)(?:init(?:[_.-][^/?#]*)?|(?:seg|segment|chunk|frag|fragment)[_-]?\d+)\.(?:mp4|m4a|m4v|webm)(?:$|[?#])/i;
   const VELA_NOISE_MIMES = new Set([
     'video/mp2t',
     'video/mp2p',
@@ -16,7 +17,8 @@
   }
 
   function velaIsNoiseUrl(url) {
-    return VELA_NOISE_EXT_RE.test(String(url || ''));
+    const s = String(url || '');
+    return VELA_NOISE_EXT_RE.test(s) || VELA_CMAF_SEG_STEM_RE.test(s);
   }
 
   function velaIsNoiseMime(mime) {

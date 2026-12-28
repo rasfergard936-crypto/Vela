@@ -1,12 +1,30 @@
 'use strict';
 
 const MAX_ANALYZE_BYTES = 800 * 1024;
+const ANALYZE_SAFE_HDR_RE = /^(referer|origin|user-agent)$/i;
+const NAV_STRIP_PARAMS = [
+  't', 'time', 'start', 'seek',
+  'utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content',
+  'fbclid', 'gclid', 'si', 'pp', 'feature'
+];
 const TAB_PREFIX = 'tab_';
 const tabs = new Map();
 const tabLocks = new Map();
 
 const tabKey = (tabId) => `${TAB_PREFIX}${tabId}`;
-const navKey = (rawUrl) => String(rawUrl || '').split('#')[0];
+const navKey = (rawUrl) => {
+  const s = String(rawUrl || '');
+  try {
+    const u = new URL(s);
+    u.hash = '';
+    for (const key of NAV_STRIP_PARAMS) {
+      u.searchParams.delete(key);
+    }
+    return u.toString();
+  } catch {
+    return s.split('#')[0];
+  }
+};
 
 async function hydrateFromSession() {
   try {
@@ -50,13 +68,21 @@ async function persistTab(tabId) {
   try {
     await chrome.storage.session.set({ [tabKey(tabId)]: velaSerializeTab(st) });
   } catch {
-    for (const item of st.items.values()) {
-      if (item.manifest_body) {
-        item.manifest_body = null;
-        break;
-      }
+    const victims = Array.from(st.items.values())
+      .filter((item) => Boolean(item?.manifest_body))
+      .sort((a, b) => {
+        const aBlob = String(a?.url || '').toLowerCase().startsWith('blob:') ? 1 : 0;
+        const bBlob = String(b?.url || '').toLowerCase().startsWith('blob:') ? 1 : 0;
+        if (aBlob !== bBlob) return aBlob - bBlob;
+        return (a.capture_seq || 0) - (b.capture_seq || 0);
+      });
+    for (const victim of victims) {
+      victim.manifest_body = null;
+      try {
+        await chrome.storage.session.set({ [tabKey(tabId)]: velaSerializeTab(st) });
+        return;
+      } catch {}
     }
-    try { await chrome.storage.session.set({ [tabKey(tabId)]: velaSerializeTab(st) }); } catch {}
   }
 }
 
@@ -138,13 +164,18 @@ function rejectSubtitle(tabId, url) {
 const UTF8_ENCODER = new TextEncoder();
 
 function buildBoundedCandidates(items) {
+  const sorted = Array.from(items.values()).sort((a, b) => (b.capture_seq || 0) - (a.capture_seq || 0));
   const out = [];
   let bytes = 64;
-  for (const item of items.values()) {
-    const size = UTF8_ENCODER.encode(JSON.stringify(item)).length;
+  for (const item of sorted) {
+    const safeHeaders = Array.isArray(item.headers)
+      ? item.headers.filter((pair) => pair?.[0] && ANALYZE_SAFE_HDR_RE.test(String(pair[0])))
+      : [];
+    const copy = { ...item, headers: safeHeaders };
+    const size = UTF8_ENCODER.encode(JSON.stringify(copy)).length;
     if (bytes + size > MAX_ANALYZE_BYTES) continue;
     bytes += size + 1;
-    out.push(item);
+    out.push(copy);
   }
   return out;
 }
