@@ -4,10 +4,12 @@
 
 ---
 
-## 1. SQLite Şeması (`vela.db`, WAL Modu, v1)
+## 1. SQLite Şeması (`vela.db`, WAL Modu, v6)
 
 ```sql
+PRAGMA busy_timeout = 5000;
 PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 
 CREATE TABLE IF NOT EXISTS jobs (
@@ -39,7 +41,8 @@ CREATE TABLE IF NOT EXISTS job_streams (
     id              TEXT PRIMARY KEY,
     job_id          TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
     kind            TEXT NOT NULL CHECK (kind IN ('video', 'audio', 'subtitle')),
-    stream_url      TEXT NOT NULL,
+    base_url        TEXT NOT NULL, -- v3: stream_url yeniden adlandırıldı
+    request_origin  TEXT NOT NULL DEFAULT '', -- v3: kaynak origin
     headers_json    TEXT NOT NULL DEFAULT '{}',
     total_segments  INTEGER NOT NULL DEFAULT 0,
     done_segments   INTEGER NOT NULL DEFAULT 0,
@@ -64,6 +67,9 @@ CREATE TABLE IF NOT EXISTS segments (
 
 CREATE INDEX IF NOT EXISTS idx_segments_pending ON segments(stream_id, state) WHERE state != 'done';
 CREATE INDEX IF NOT EXISTS idx_jobs_state_created ON jobs(state, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_job_streams_job_id ON job_streams(job_id); -- v4
+CREATE INDEX IF NOT EXISTS idx_jobs_created_at ON jobs(created_at DESC); -- v4
+CREATE INDEX IF NOT EXISTS idx_segments_pending_seq ON segments(stream_id, seq_index) WHERE state != 'done'; -- v4
 
 CREATE TABLE IF NOT EXISTS settings (
     key             TEXT PRIMARY KEY,
@@ -78,16 +84,35 @@ CREATE TABLE IF NOT EXISTS host_limits (
     updated_at      INTEGER NOT NULL,
     PRIMARY KEY (host, stream_kind)
 );
+
+CREATE TABLE IF NOT EXISTS bridge_inbox (
+    id              TEXT PRIMARY KEY,
+    source_url      TEXT NOT NULL,
+    base_url        TEXT,
+    page_url        TEXT,
+    title           TEXT NOT NULL,
+    headers_json    TEXT NOT NULL DEFAULT '[]',
+    manifest_body   TEXT,
+    is_drm          INTEGER NOT NULL DEFAULT 0 CHECK (is_drm IN (0, 1)),
+    drm_reason      TEXT,
+    action          TEXT NOT NULL CHECK (action IN ('preview', 'download')),
+    status          TEXT NOT NULL CHECK (status IN ('pending', 'consumed')),
+    created_at      INTEGER NOT NULL,
+    consumed_at     INTEGER,
+    subtitles_json  TEXT NOT NULL DEFAULT '[]' -- v6: doğrulanmış sidecar altyazı metaverisi
+);
+
+CREATE INDEX IF NOT EXISTS idx_bridge_inbox_status_created
+    ON bridge_inbox(status, created_at ASC);
 ```
 
-### 1.1. SQLite V6 Migration Sözleşmesi (`CURRENT_SCHEMA_VERSION = 6`)
-Tarayıcı köprüsünden gelen harici (sidecar) altyazıları kalıcı ve geriye dönük uyumlu taşımak için `bridge_inbox` tablosu V6'da genişletilir:
-
-```sql
-ALTER TABLE bridge_inbox ADD COLUMN subtitles_json TEXT NOT NULL DEFAULT '[]';
-```
-- V5 ve öncesi satırlarda `subtitles_json` otomatik olarak `'[]'` değerini alır.
-- `subtitles_json`, yalnızca `vela-core` sınırında doğrulanmış `BridgeSubtitleInput` / `ValidatedBridgeSubtitle` JSON dizisini saklar (ham `.vtt`/`.srt` gövdesi saklanmaz).
+### 1.1. Migration Özeti (`v1 → v6`, `CURRENT_SCHEMA_VERSION = 6`)
+- **v1:** Temel `jobs`, `job_streams`, `segments`, `settings`, `host_limits` tabloları ve ilk indeksler.
+- **v2:** Tarayıcı köprüsü kuyruğu için `bridge_inbox` tablosu ve `idx_bridge_inbox_status_created` indeksi eklendi.
+- **v3:** `job_streams.stream_url` sütunu `base_url` olarak yeniden adlandırıldı; `request_origin` sütunu eklenip boş satırlarda `base_url` ile dolduruldu.
+- **v4:** Sorgu performansı için `idx_job_streams_job_id`, `idx_jobs_created_at` ve `idx_segments_pending_seq` indeksleri eklendi.
+- **v5:** Kalıcı medya/ses/altyazı seçimi ve konteyner metaverisi için `jobs.selection_json` eklendi.
+- **v6:** Tarayıcı köprüsünden gelen harici (sidecar) altyazılar için `bridge_inbox.subtitles_json TEXT NOT NULL DEFAULT '[]'` eklendi; eski satırlar `'[]'` alır. `subtitles_json` yalnızca `vela-core` sınırında doğrulanmış `BridgeSubtitleInput` / `ValidatedBridgeSubtitle` JSON dizisini saklar (ham `.vtt`/`.srt` gövdesi saklanmaz).
 
 ---
 
@@ -168,9 +193,9 @@ Eski sistemde video %99.5'e çıkıp ses başlayınca %85.0'a düşme hatası ş
 
 Dış dünyadan (kullanıcı, `yt-dlp`, manifest, dosya sistemi) gelen her veri yalnızca giriş sınırında doğrulanıp şu sarmalayıcı tiplere çevrilir:
 
-- `SafeHttpUrl`: Yalnızca geçerli `http://` / `https://`, `\r\n\0` içermez, `host()` boştur olamaz.
+- `SafeHttpUrl`: Yalnızca geçerli `http://` / `https://`, `\r\n\0` içermez, `host()` boş olamaz. Üretimde SSRF/yerel ağ koruması kapsamında loopback (`localhost`, `127.0.0.0/8`, `::1`), RFC 1918 / ULA özel aralıkları (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7`) ve link-local/metadata/belirtilmemiş adresler (`169.254.0.0/16`, `fe80::/10`, `0.0.0.0`) engellenir; yerel mock test sunucuları yalnızca açık test-amaçlı opt-in bayrağıyla izinlenir.
 - `SanitizedFilename`: Windows yasak karakterleri (`\/:*?"<>|`) ve kontrol karakterleri temizlenmiş, Windows aygıt adları (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`) kaçırılmış, yol uzunluğu tavanına uygun temiz ad.
 - `SafeDownloadDir`: Kök dizin (`C:\`), UNC yolu (`\\...`), Windows sistem dizini (`SystemRoot`, `ProgramFiles`, `Startup`) ve `%LOCALAPPDATA%\Vela` olmadığı doğrulanmış yazılabilir yerel klasör.
 - `ValidatedManifest`: `file://`, `concat:`, `pipe:`, yerel sürücü yolları ve XML `DOCTYPE`/`ENTITY` içermediği doğrulanmış, göreli segment/key URI'leri `base_url` ile mutlak `SafeHttpUrl`'e çözümlenmiş M3U8/MPD modeli.
-- `ScopedHeaders`: Her hedef `Origin (scheme, host, port)` için `Authorization` ve `Cookie` başlıklarını yalnızca izinli origin'e gönderen izole başlık taşıyıcısı (3xx yönlendirmesinde veya 3. parti CDN'de otomatik düşürülür).
+- `ScopedHeaders`: `Authorization` başlığını birebir `(scheme, host, port)` origin'iyle sınırlayan (3xx yönlendirmelerinde ve 3. parti CDN'lerde otomatik düşürülen), `Cookie` başlığını kaynak origin'e (veya açıkça izin verilmiş HTTPS aynı-site kapsamına) çıpalayan izole başlık taşıyıcısı. Alt istekler, altyazı indirmeleri veya URL yenileme akışları üst isteğin `Cookie`/`Authorization` başlıklarını **asla** güvenilmeyen hedef URL'nin kendi origin'ine yeniden çıpalayamaz.
 - `ValidatedBridgeSubtitle` / `ExternalSubtitleSource`: Tarayıcı köprüsünden gelen harici (sidecar) altyazı kayıtları; yalnızca `SafeHttpUrl` (hassas alan adları ve HLS segment kalıpları reddedilir), `ScopedHeaders` uyumlu `sanitize_bridge_headers`, normalize edilmiş dil/ISO 639-2/etiket ve sert tavanlar (en fazla 24 öğe, URL `<= 4096` bayt, etiket `<= 120` karakter) ile doğrulanır.

@@ -113,5 +113,5 @@ Bu belge, kritik her mimari karar için en az iki alternatifin kıyaslanmasını
   4. **Köprü ve Orkestrasyon (`vela-bridge`, `vela-engine`, `vela-app`):**
      - `vela-bridge` doğrulanmış altyazıları JSON olarak `bridge_inbox.subtitles_json` içine yazar.
      - `vela-app` (`bridge.rs`) ve `vela-engine` (`bridge_resolver.rs` + `catalog_resolver.rs`) `BridgeResolveInput.subtitles` üzerinden `ResolvedCatalog::with_external_subtitles()` çağırır.
-- **Modül Boyutu & Korkuluk Uyumu:** Mevcut 300+ satırlı dosyaları (`subtitle.rs` 336, `bridge_resolver.rs` 319) şişirmemek için yeni sorumluluk modülleri açılır; her `.rs`/`.ts`/`.svelte`/`.js` dosyası `<= 350` satır hedefi (`<= 400` kesin tavan) içinde kalır.
+- **Modül Boyutu & Korkuluk Uyumu:** Mevcut dosyaları gereksiz şişirmemek için yeni sorumluluk modülleri açılır; dosya boyutu `AGENTS.md` §2.4 ve `docs/05-GUARDRAILS.md` §1.1'deki yumuşak hedefi (`<= 450–500` satır) izler, mekanik satır limiti için yapay bölme veya `*_helpers` / `*_types` çöp çekmecesi açılmaz.
 - **Bedel:** `Vela.exe`, `vela-bridge.exe` ve `extension/` birlikte güncellenmelidir; mevcut `vela.db` V6 migration ile geriye dönük uyumlu yükselir ve eski eklenti/mesajlar `#[serde(default)]` ile çalışmaya devam eder.

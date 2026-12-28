@@ -2,6 +2,8 @@
 
 > **Altın Kural:** Her fazın sonunda **DUR** kapısı vardır. Aktif fazın Bitti Tanımı (DoD) gerçek komut ve ölçümlerle kanıtlanıp kullanıcı onay vermeden bir sonraki faza **kesinlikle geçilmez.**
 
+> **Güncel Not (v1.2+):** Aşağıdaki Faz 0–5.1 bölümleri tamamlanmış tarihsel kayıtlardır. v1.2 sonrası küçük hata düzeltmeleri için `AGENTS.md` §2.1'deki **Bugfix / Hotfix Hızlı Yolu** uygulanır. Eski faz DoD'larında geçen `<= 400` satır tavanı yerine geçerli dosya boyutu kuralı `AGENTS.md` §2.4'teki `<= 450–500` satır yumuşak rehberidir.
+
 ---
 
 ## Ön Hazırlık (Pre-Flight): Geliştirme Ortamını Kurma
@@ -180,5 +182,5 @@ Mevcut makinede yapılan gerçek ortam kontrolü:
 3. `cargo test --workspace` → tüm testler geçer.
 4. `node --test extension/tests/*.test.js` → tüm eklenti testleri geçer.
 5. `npm.cmd --prefix ui run check` ve `npm.cmd --prefix ui run build` → 0 hata.
-6. Release derleme + satır sınırı: `cargo build --release -p vela-bridge` ve `cargo build --release -p vela-app --features tauri/custom-protocol` hatasız tamamlanır; tüm `.rs`, `.ts`, `.svelte`, `.js` kaynak dosyaları `<= 400` satır sınırında kalır.
+6. Release derleme + modül disiplini: `cargo build --release -p vela-bridge` ve `cargo build --release -p vela-app --features tauri/custom-protocol` hatasız tamamlanır; dosya boyutları `AGENTS.md` §2.4 yumuşak rehberine uygundur (yapay bölme ve `*_helpers`/`*_types` çöp çekmecesi yok).
 - **DUR KAPISI 5.1:** Her dilim bitiminde test ve doğrulama çıktıları raporlanır; kullanıcı onayı olmadan bir sonraki dilime geçilmez.

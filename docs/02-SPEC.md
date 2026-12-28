@@ -44,15 +44,20 @@
 
 ---
 
-## 3. Kesin NON-GOALS (V1 Çekirdek Sürümde OLMAYACAKLAR)
+## 3. Kapsam Dışı Sınırlar (NON-GOALS)
 
-İkinci Sistem Etkisi'ni (*Second-System Effect*) önlemek için aşağıdakiler Faz 0–3 kapsamı **dışındadır**:
-- ❌ **Chrome eklentisi & Native Messaging** → Çekirdek ve masaüstü UI tam kanıtlandıktan sonra **Faz 4**'te eklenecek.
-- ❌ **Canlı yayın kaydı & harici altyazı gömme** → **Faz 5 (V1.1)**'te eklenecek *(ancak Muxer arayüzü day-1'den altyazı parametresini destekleyecek şekilde temiz tasarlanır)*.
-- ❌ **Toplu playlist kuyruğu, zamanlanmış indirmeler, bulut senkronizasyonu, video kırpma/dönüştürme editörü.**
+İkinci Sistem Etkisi'ni (*Second-System Effect*) önlemek için sınırlar iki grupta tutulur:
+
+### Kalıcı NON-GOALS (Tüm Sürümler)
 - ❌ **DRM kırma / atlatma (Widevine/FairPlay/PlayReady).**
 - ❌ **Rust içinde özel site extractor'ı (YouTube/Instagram parser) yazmak.**
-- ❌ **Uygulama içine Python runtime gömmek veya yerel HTTP sunucusu açmak.**
+- ❌ **Uygulama içine Python runtime gömmek veya yerel HTTP köprü sunucusu açmak.**
+- ❌ **Zamanlanmış indirmeler, bulut senkronizasyonu, video kırpma/dönüştürme editörü.**
+
+### V1 Sonrası Tamamlananlar / İleri Faz
+- ✅ **Chrome MV3 eklentisi & Native Messaging (`vela-bridge`)** → **Faz 4** ile tamamlandı.
+- ✅ **Harici (sidecar) altyazı yakalama ve tek geçişli gömme** → **Faz 5 / 5.1 (`v1.2.0`)** ile tamamlandı.
+- ⏳ **Canlı yayın kaydı ve isteğe bağlı toplu playlist seçici** → Gelecek faz/kapsam dışı adayları olarak korunur.
 
 ---
 
