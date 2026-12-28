@@ -164,6 +164,94 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
         .iter()
         .all(|c| c.status == BridgeInboxStatus::Consumed));
     assert!(consumed.iter().all(|c| c.consumed_at.is_some()));
+    assert!(
+        consumed[0].headers_json.contains("Referer"),
+        "one-time consumed return value must preserve headers"
+    );
+    let _ = store;
+    let (dir_scrub, db_scrub) = temp_db_path("scrub_headers");
+    std::fs::create_dir_all(&dir_scrub).expect("mkdir scrub");
+    {
+        let fstore = Store::open(&db_scrub).expect("open fstore");
+        fstore
+            .enqueue_bridge_item(&NewBridgeInboxItem {
+                id: "s-1".to_string(),
+                source_url: "https://cdn.example.com/v.m3u8".to_string(),
+                base_url: None,
+                page_url: None,
+                title: "Secret".to_string(),
+                headers_json: r#"[["Cookie","sid=SECRET"]]"#.to_string(),
+                subtitles_json: "[]".to_string(),
+                manifest_body: None,
+                is_drm: false,
+                drm_reason: None,
+                action: BridgeAction::Download,
+            })
+            .expect("enqueue s-1");
+        let got = fstore.consume_pending_bridge_items().expect("consume s-1");
+        assert!(got[0].headers_json.contains("SECRET"));
+        drop(fstore);
+
+        let raw_conn = Connection::open(&db_scrub).expect("open raw");
+        let persisted_hdrs: String = raw_conn
+            .query_row(
+                "SELECT headers_json FROM bridge_inbox WHERE id = 's-1'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("query headers_json");
+        assert_eq!(persisted_hdrs, "[]", "consumed row must scrub headers_json");
+    }
+    let _ = std::fs::remove_dir_all(&dir_scrub);
+    let store = Store::open_in_memory().expect("reopen");
+    store
+        .enqueue_bridge_item(&NewBridgeInboxItem {
+            id: "b-1".to_string(),
+            source_url: "https://cdn.example.com/p.jpg".to_string(),
+            base_url: None,
+            page_url: None,
+            title: "First Preview".to_string(),
+            headers_json: "[]".to_string(),
+            subtitles_json: "[]".to_string(),
+            manifest_body: None,
+            is_drm: false,
+            drm_reason: None,
+            action: BridgeAction::Preview,
+        })
+        .expect("reseed");
+    store.consume_pending_bridge_items().expect("reconsume");
+    store
+        .enqueue_bridge_item(&NewBridgeInboxItem {
+            id: "b-2".to_string(),
+            source_url: "https://cdn.example.com/2.mp4".to_string(),
+            base_url: None,
+            page_url: None,
+            title: "Two".to_string(),
+            headers_json: "[]".to_string(),
+            subtitles_json: "[]".to_string(),
+            manifest_body: None,
+            is_drm: false,
+            drm_reason: None,
+            action: BridgeAction::Preview,
+        })
+        .expect("reseed2");
+    store.consume_pending_bridge_items().expect("reconsume2");
+    store
+        .enqueue_bridge_item(&NewBridgeInboxItem {
+            id: "b-3".to_string(),
+            source_url: "https://cdn.example.com/3.mp4".to_string(),
+            base_url: None,
+            page_url: None,
+            title: "Three".to_string(),
+            headers_json: "[]".to_string(),
+            subtitles_json: "[]".to_string(),
+            manifest_body: None,
+            is_drm: false,
+            drm_reason: None,
+            action: BridgeAction::Preview,
+        })
+        .expect("reseed3");
+    store.consume_pending_bridge_items().expect("reconsume3");
 
     assert!(store
         .consume_pending_bridge_items()

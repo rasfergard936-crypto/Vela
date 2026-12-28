@@ -9,7 +9,9 @@ use vela_core::subtitle::{merge_webvtt_segments, ttml_to_srt, webvtt_to_srt, Sub
 use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 
 use crate::error::EngineError;
-use crate::http_client::{fetch_manifest_bytes_with_retry, get_with_scoped_redirects_resolved};
+use crate::http_client::{
+    fetch_manifest_bytes_with_retry_policy, get_with_scoped_redirects_with_policy,
+};
 use crate::rate_control::{check_stop, StopSignal};
 
 #[derive(Debug, Clone)]
@@ -26,6 +28,16 @@ pub async fn fetch_subtitles(
     work_dir: &Path,
     stop_rx: &watch::Receiver<StopSignal>,
 ) -> Result<Vec<FetchedSubtitle>, EngineError> {
+    fetch_subtitles_with_policy(client, subtitles, work_dir, stop_rx, true).await
+}
+
+pub async fn fetch_subtitles_with_policy(
+    client: &Client,
+    subtitles: &[SubtitleSourcePlan],
+    work_dir: &Path,
+    stop_rx: &watch::Receiver<StopSignal>,
+    allow_private_network: bool,
+) -> Result<Vec<FetchedSubtitle>, EngineError> {
     if subtitles.is_empty() {
         return Ok(Vec::new());
     }
@@ -40,7 +52,14 @@ pub async fn fetch_subtitles(
                 url, headers, ext, ..
             } => {
                 let scoped = (!headers.is_empty()).then(|| scoped_headers_from_pairs(url, headers));
-                let raw = fetch_text_with_retry(client, url, scoped.as_ref(), stop_rx).await?;
+                let raw = fetch_text_with_retry(
+                    client,
+                    url,
+                    scoped.as_ref(),
+                    stop_rx,
+                    allow_private_network,
+                )
+                .await?;
                 normalize_to_srt(&raw, ext)
             }
             SubtitleSourcePlan::HlsPlaylist {
@@ -50,12 +69,13 @@ pub async fn fetch_subtitles(
             } => {
                 let scoped =
                     (!headers.is_empty()).then(|| scoped_headers_from_pairs(playlist_url, headers));
-                let doc = fetch_manifest_bytes_with_retry(
+                let doc = fetch_manifest_bytes_with_retry_policy(
                     client,
                     playlist_url,
                     scoped.as_ref(),
                     30,
                     Some(stop_rx),
+                    allow_private_network,
                 )
                 .await?;
                 let ValidatedManifest::Media(media) =
@@ -68,8 +88,14 @@ pub async fn fetch_subtitles(
                 let mut seg_texts = Vec::with_capacity(media.segments.len());
                 for seg in &media.segments {
                     check_stop(stop_rx)?;
-                    let t =
-                        fetch_text_with_retry(client, &seg.url, scoped.as_ref(), stop_rx).await?;
+                    let t = fetch_text_with_retry(
+                        client,
+                        &seg.url,
+                        scoped.as_ref(),
+                        stop_rx,
+                        allow_private_network,
+                    )
+                    .await?;
                     seg_texts.push(t);
                 }
                 let refs: Vec<&str> = seg_texts.iter().map(String::as_str).collect();
@@ -92,8 +118,14 @@ pub async fn fetch_subtitles(
                 let mut seg_texts = Vec::with_capacity(playlist.segments.len());
                 for seg in &playlist.segments {
                     check_stop(stop_rx)?;
-                    let t =
-                        fetch_text_with_retry(client, &seg.url, scoped.as_ref(), stop_rx).await?;
+                    let t = fetch_text_with_retry(
+                        client,
+                        &seg.url,
+                        scoped.as_ref(),
+                        stop_rx,
+                        allow_private_network,
+                    )
+                    .await?;
                     seg_texts.push(t);
                 }
                 if ext.eq_ignore_ascii_case("ttml") {
@@ -194,11 +226,20 @@ async fn fetch_text_with_retry(
     url: &SafeHttpUrl,
     scoped: Option<&ScopedHeaders>,
     stop_rx: &watch::Receiver<StopSignal>,
+    allow_private_network: bool,
 ) -> Result<String, EngineError> {
     let mut last_err = None;
     for attempt in 0..3u32 {
         check_stop(stop_rx)?;
-        match get_with_scoped_redirects_resolved(client, url, scoped, None).await {
+        match get_with_scoped_redirects_with_policy(
+            client,
+            url,
+            scoped,
+            None,
+            allow_private_network,
+        )
+        .await
+        {
             Ok((resp, _)) => {
                 if resp.status().is_success() {
                     let bytes = resp.bytes().await?;
@@ -268,7 +309,14 @@ pub(crate) async fn prepare_subtitles_for_pipeline(
             return Ok((Vec::new(), Vec::new()));
         }
     };
-    let fetched = match fetch_subtitles(&client, &ctx.media.subtitles, work_dir, &ctx.stop_rx).await
+    let fetched = match fetch_subtitles_with_policy(
+        &client,
+        &ctx.media.subtitles,
+        work_dir,
+        &ctx.stop_rx,
+        ctx.http_config.allow_private_network,
+    )
+    .await
     {
         Ok(items) => items,
         Err(err @ (EngineError::Paused | EngineError::Cancelled)) => return Err(err),

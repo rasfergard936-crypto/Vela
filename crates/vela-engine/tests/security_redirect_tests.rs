@@ -298,3 +298,51 @@ async fn pipeline_rejects_forbidden_output_dir_before_network_io() {
         }
     ));
 }
+
+#[tokio::test]
+async fn production_http_config_blocks_loopback_direct_and_redirect_ssrf() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::net::TcpListener;
+    use vela_engine::http_client::{build_http_client, get_with_scoped_redirects_with_policy};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        while let Ok((_sock, _)) = listener.accept().await {
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let cfg = HttpClientConfig::production();
+    let client = build_http_client(&cfg).expect("prod client");
+
+    for raw in [
+        format!("http://127.0.0.1:{}/secret", addr.port()),
+        format!("http://localhost:{}/secret", addr.port()),
+    ] {
+        let u = SafeHttpUrl::parse(&raw).expect("parse");
+        let err = get_with_scoped_redirects_with_policy(&client, &u, None, None, false)
+            .await
+            .expect_err("must block loopback");
+        assert!(
+            matches!(
+                err,
+                vela_engine::error::EngineError::Core(
+                    vela_core::error::CoreError::ManifestSecurityViolation(_)
+                )
+            ),
+            "unexpected error for {raw}: {err:?}"
+        );
+    }
+
+    let hls = HlsEngine::new(cfg, RegulatorConfig::default()).expect("prod hls");
+    let m_url = SafeHttpUrl::parse(&format!("http://127.0.0.1:{}/m.m3u8", addr.port())).unwrap();
+    assert!(hls.inspect_hls_url(&m_url).await.is_err());
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        0,
+        "production SSRF guard must block before TCP connect"
+    );
+}

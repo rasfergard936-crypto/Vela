@@ -78,6 +78,7 @@ async fn byte_range_segment_rejects_200_ok_instead_of_writing_full_body() {
         stop_rx: &stop_rx,
         output_path: &out_path,
         max_retry_after_secs: 30,
+        allow_private_network: true,
     })
     .await;
 

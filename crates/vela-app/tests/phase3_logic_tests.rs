@@ -238,6 +238,22 @@ fn inline_rename_sanitizes_resolved_media_and_renames_persisted_jobs_and_files()
         new_path.file_name().and_then(|n| n.to_str()),
         Some("Target Name (2).mp4")
     );
+
+    // Strip duplicate trailing .mp4 and rename sidecar .srt files together
+    let srt_src = out_dir.join("Target Name (2).tr.srt");
+    std::fs::write(&srt_src, b"1\n00:00:00,000 --> 00:00:01,000\nHi\n").expect("write srt");
+    let renamed_dup_ext =
+        rename_persisted_job(&store, &active, "j-done", "Final Movie.mp4").expect("rename dup ext");
+    let dup_ext_path = PathBuf::from(renamed_dup_ext.output_path.expect("path"));
+    assert_eq!(
+        dup_ext_path.file_name().and_then(|n| n.to_str()),
+        Some("Final Movie.mp4")
+    );
+    assert!(!srt_src.exists(), "old sidecar srt must be renamed");
+    assert!(
+        out_dir.join("Final Movie.tr.srt").is_file(),
+        "new sidecar srt must exist"
+    );
 }
 
 #[test]

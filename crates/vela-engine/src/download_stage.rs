@@ -217,12 +217,13 @@ async fn dispatch_plan(
             };
             let engine = HlsEngine::with_runtime(cfg.clone(), regulator, Some(bw))?;
             let client = crate::http_client::build_http_client(&cfg)?;
-            let doc = crate::http_client::fetch_manifest_bytes_with_retry(
+            let doc = crate::http_client::fetch_manifest_bytes_with_retry_policy(
                 &client,
                 audio_url,
                 scoped.as_ref(),
                 runtime.reg_cfg.max_retry_after.as_secs().max(1),
                 Some(&ctx.stop_rx),
+                cfg.allow_private_network,
             )
             .await?;
             let (store, jid) = (Some(Arc::clone(&ctx.store)), Some(ctx.job_id.clone()));

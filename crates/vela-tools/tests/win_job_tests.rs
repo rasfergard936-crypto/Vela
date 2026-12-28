@@ -40,3 +40,19 @@ fn dropping_process_job_terminates_assigned_child_process() {
         "child process was not terminated when ProcessJob dropped"
     );
 }
+
+#[test]
+fn normalize_explorer_path_strips_verbatim_prefix_and_rejects_unc() {
+    use std::path::Path;
+    use vela_tools::paths::normalize_explorer_path;
+
+    assert_eq!(
+        normalize_explorer_path(Path::new(r"\\?\C:\Users\Halil\file.mp4")).expect("verbatim"),
+        Path::new(r"C:\Users\Halil\file.mp4")
+    );
+    assert_eq!(
+        normalize_explorer_path(Path::new(r"C:\Users\Halil\file.mp4")).expect("normal"),
+        Path::new(r"C:\Users\Halil\file.mp4")
+    );
+    assert!(normalize_explorer_path(Path::new(r"\\?\UNC\server\share\f.mp4")).is_err());
+}

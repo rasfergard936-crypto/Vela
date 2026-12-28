@@ -81,6 +81,7 @@ async fn rejects_http_200_html_content_type_and_does_not_write_file() {
         stop_rx: &stop_rx,
         output_path: &out,
         max_retry_after_secs: 5,
+        allow_private_network: true,
     })
     .await;
 
@@ -115,6 +116,7 @@ async fn rejects_http_200_html_body_disguised_as_video_mp2t() {
         stop_rx: &stop_rx,
         output_path: &out,
         max_retry_after_secs: 5,
+        allow_private_network: true,
     })
     .await;
 
@@ -145,6 +147,7 @@ async fn rejects_http_200_zero_byte_segment_response() {
         stop_rx: &stop_rx,
         output_path: &out,
         max_retry_after_secs: 5,
+        allow_private_network: true,
     })
     .await;
 
@@ -180,6 +183,7 @@ async fn strips_prepended_png_header_from_mpegts_segment() {
         stop_rx: &stop_rx,
         output_path: &out,
         max_retry_after_secs: 5,
+        allow_private_network: true,
     })
     .await;
 

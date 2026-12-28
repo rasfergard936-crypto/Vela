@@ -14,7 +14,7 @@ use crate::checkpoint::{init_or_load_range_checkpoints, StreamCheckpointMeta};
 use crate::direct_io::assemble_chunks;
 use crate::direct_range::{DirectProgressSink, DirectStreamOutcome, RangeRunCtx};
 use crate::error::EngineError;
-use crate::http_client::{get_with_scoped_redirects_resolved, parse_retry_after};
+use crate::http_client::{get_with_scoped_redirects_with_policy, parse_retry_after};
 use crate::rate_control::{check_stop, wait_for_stop, BandwidthLimiter, StopSignal};
 use crate::regulator::HostRegulator;
 use crate::segment_worker::write_atomic;
@@ -145,6 +145,7 @@ pub(crate) async fn run_range_chunks<P: DirectProgressSink>(
             let c_url = url.clone();
             let c_scoped = scoped_headers.cloned();
             let c_prog = Arc::clone(&ctx.progress);
+            let c_allow_priv = ctx.allow_private_network;
             in_flight.spawn(async move {
                 let outcome = fetch_range_chunk(
                     &c_client,
@@ -159,6 +160,7 @@ pub(crate) async fn run_range_chunks<P: DirectProgressSink>(
                     total_size,
                     &out_path,
                     c_prog.as_ref(),
+                    c_allow_priv,
                 )
                 .await;
                 (item, out_path, outcome)
@@ -266,6 +268,7 @@ async fn fetch_range_chunk<P: DirectProgressSink>(
     total_size: u64,
     out_path: &Path,
     progress: &P,
+    allow_private_network: bool,
 ) -> ChunkOutcome {
     let _slot = match regulator
         .acquire_slot_cancellable(url.host(), kind, stop_rx)
@@ -274,14 +277,19 @@ async fn fetch_range_chunk<P: DirectProgressSink>(
         Ok(g) => g,
         Err(e) => return ChunkOutcome::Fatal(e),
     };
-    let (resp, _) =
-        match get_with_scoped_redirects_resolved(client, url, scoped, Some((offset, expected_len)))
-            .await
-        {
-            Ok(r) => r,
-            Err(EngineError::Http(e)) => return ChunkOutcome::Transient(e.to_string(), true),
-            Err(e) => return ChunkOutcome::Fatal(e),
-        };
+    let (resp, _) = match get_with_scoped_redirects_with_policy(
+        client,
+        url,
+        scoped,
+        Some((offset, expected_len)),
+        allow_private_network,
+    )
+    .await
+    {
+        Ok(r) => r,
+        Err(EngineError::Http(e)) => return ChunkOutcome::Transient(e.to_string(), true),
+        Err(e) => return ChunkOutcome::Fatal(e),
+    };
 
     let status = resp.status();
     if status.as_u16() == 429 || status.as_u16() == 503 {

@@ -18,7 +18,7 @@ use crate::direct_io::{
 };
 use crate::direct_range_pool::run_range_chunks;
 use crate::error::EngineError;
-use crate::http_client::{get_with_scoped_redirects_resolved, parse_retry_after};
+use crate::http_client::{get_with_scoped_redirects_with_policy, parse_retry_after};
 use crate::rate_control::{check_stop, BandwidthLimiter, StopSignal};
 use crate::regulator::HostRegulator;
 
@@ -113,6 +113,7 @@ pub(crate) struct RangeRunCtx<P: DirectProgressSink> {
     pub checkpoint: Option<CheckpointHandle>,
     pub raw_headers: Vec<(String, String)>,
     pub progress: Arc<P>,
+    pub allow_private_network: bool,
 }
 
 pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
@@ -175,11 +176,12 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
             .regulator
             .acquire_slot_cancellable(url.host(), kind, &ctx.stop_rx)
             .await?;
-        let (resp, _) = get_with_scoped_redirects_resolved(
+        let (resp, _) = get_with_scoped_redirects_with_policy(
             &ctx.client,
             url,
             scoped_headers,
             Some((0, chunk_size)),
+            ctx.allow_private_network,
         )
         .await?;
 

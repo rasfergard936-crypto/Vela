@@ -401,3 +401,18 @@ fn enqueue_persists_validated_subtitles_and_filters_unsafe_or_segment_entries() 
         )]
     );
 }
+
+#[test]
+fn merge_registered_extension_ids_preserves_existing_and_deduplicates() {
+    use vela_bridge::registry::merge_registered_extension_ids;
+
+    let first = "a".repeat(32);
+    let second = ChromeExtensionId::parse(&"b".repeat(32)).expect("second id");
+    let merged = merge_registered_extension_ids(&[first.clone(), "invalid".to_string()], &second);
+    let as_strs: Vec<&str> = merged.iter().map(ChromeExtensionId::as_str).collect();
+    assert_eq!(as_strs, vec![first.as_str(), second.as_str()]);
+
+    let dedup =
+        merge_registered_extension_ids(&[first.clone(), second.as_str().to_string()], &second);
+    assert_eq!(dedup.len(), 2);
+}

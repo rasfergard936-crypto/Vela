@@ -122,6 +122,7 @@ fn append_standard_runtime_dirs(dirs: &mut Vec<PathBuf>) {
 
 pub fn build_resolve_args(url: &SafeHttpUrl, runtimes: &[DetectedJsRuntime]) -> Vec<String> {
     let mut args = vec![
+        "--ignore-config".to_string(),
         "--dump-single-json".to_string(),
         "--no-playlist".to_string(),
         "--skip-download".to_string(),

@@ -344,6 +344,7 @@ pub async fn download_direct_streams_with_options(
             checkpoint,
             raw_headers,
             progress: Arc::clone(&hub),
+            allow_private_network: client_cfg.allow_private_network,
         };
         set.spawn(async move {
             let outcome = execute_direct_stream(

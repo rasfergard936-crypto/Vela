@@ -275,6 +275,7 @@ async fn aes_key_403_returns_fatal_and_429_returns_rate_limited() {
         stop_rx: &stop_rx,
         output_path: &temp.0.join("s1.ts"),
         max_retry_after_secs: 30,
+        allow_private_network: true,
     })
     .await;
     assert!(
@@ -301,6 +302,7 @@ async fn aes_key_403_returns_fatal_and_429_returns_rate_limited() {
         stop_rx: &stop_rx,
         output_path: &temp.0.join("s2.ts"),
         max_retry_after_secs: 30,
+        allow_private_network: true,
     })
     .await;
     assert!(

@@ -12,7 +12,7 @@ use vela_store::Store;
 use crate::checkpoint::CheckpointHandle;
 use crate::error::EngineError;
 use crate::http_client::{
-    build_http_client, fetch_manifest_bytes_with_retry, FetchedManifest, HttpClientConfig,
+    build_http_client, fetch_manifest_bytes_with_retry_policy, FetchedManifest, HttpClientConfig,
 };
 use crate::rate_control::{BandwidthLimiter, RegulatorConfig, StopSignal};
 use crate::regulator::HostRegulator;
@@ -37,6 +37,7 @@ pub struct DashEngine {
     scoped_headers: Option<ScopedHeaders>,
     raw_headers: Vec<(String, String)>,
     max_retry_after_secs: u64,
+    allow_private_network: bool,
 }
 
 impl DashEngine {
@@ -88,6 +89,7 @@ impl DashEngine {
             scoped_headers: http_config.scoped_headers,
             raw_headers,
             max_retry_after_secs: max_retry_after_secs.max(1),
+            allow_private_network: http_config.allow_private_network,
         })
     }
 
@@ -260,6 +262,7 @@ impl DashEngine {
                 initial_min_pct: initial_min_pct.unwrap_or(0.0),
                 progress_tx: progress_tx.clone(),
                 stop_rx,
+                allow_private_network: self.allow_private_network,
             },
         )
         .await?;
@@ -300,12 +303,13 @@ impl DashEngine {
     }
 
     async fn fetch_mpd_bytes(&self, url: &SafeHttpUrl) -> Result<FetchedManifest, EngineError> {
-        fetch_manifest_bytes_with_retry(
+        fetch_manifest_bytes_with_retry_policy(
             &self.client,
             url,
             self.scoped_headers.as_ref(),
             self.max_retry_after_secs,
             None,
+            self.allow_private_network,
         )
         .await
     }

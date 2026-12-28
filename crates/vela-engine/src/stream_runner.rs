@@ -52,6 +52,7 @@ pub(crate) struct StreamRunnerCtx {
     pub progress_tx: watch::Sender<DownloadProgress>,
     pub stop_rx: watch::Receiver<StopSignal>,
     pub mode_label: &'static str,
+    pub allow_private_network: bool,
 }
 
 struct StreamLoopState {

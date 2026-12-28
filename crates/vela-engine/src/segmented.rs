@@ -116,6 +116,7 @@ pub(crate) struct SegmentedRunOptions {
     pub initial_min_pct: f64,
     pub progress_tx: watch::Sender<DownloadProgress>,
     pub stop_rx: watch::Receiver<StopSignal>,
+    pub allow_private_network: bool,
 }
 
 pub(crate) async fn run_segmented_streams(
@@ -173,6 +174,7 @@ pub(crate) async fn run_segmented_streams(
             progress_tx: opts.progress_tx.clone(),
             stop_rx: opts.stop_rx.clone(),
             mode_label: opts.mode_label,
+            allow_private_network: opts.allow_private_network,
         };
         set.spawn(async move { run_stream(ctx, spec).await });
     }

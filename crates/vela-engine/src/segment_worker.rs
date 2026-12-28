@@ -14,7 +14,7 @@ use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 
 use crate::crypto::decrypt_aes128_cbc;
 use crate::error::EngineError;
-use crate::http_client::{get_with_scoped_redirects, parse_retry_after};
+use crate::http_client::{get_with_scoped_redirects_with_policy, parse_retry_after};
 use crate::rate_control::{check_stop, BandwidthLimiter, StopSignal};
 
 type KeySlot = Arc<Mutex<Option<[u8; 16]>>>;
@@ -41,7 +41,7 @@ impl KeyCache {
         key_url: &SafeHttpUrl,
         scoped_headers: Option<&ScopedHeaders>,
     ) -> Result<[u8; 16], EngineError> {
-        self.get_or_fetch_cancellable(client, key_url, scoped_headers, 30, None)
+        self.get_or_fetch_cancellable(client, key_url, scoped_headers, 30, None, true)
             .await
             .map_err(|failure| match failure {
                 KeyFetchFailure::RateLimited { .. } => EngineError::RateLimitExhausted {
@@ -60,6 +60,7 @@ impl KeyCache {
         scoped_headers: Option<&ScopedHeaders>,
         max_retry_after_secs: u64,
         stop_rx: Option<&watch::Receiver<StopSignal>>,
+        allow_private_network: bool,
     ) -> Result<[u8; 16], KeyFetchFailure> {
         let cache_key = key_url.as_str().to_string();
         let slot = {
@@ -78,12 +79,18 @@ impl KeyCache {
             check_stop(rx).map_err(KeyFetchFailure::Fatal)?;
         }
 
-        let resp = get_with_scoped_redirects(client, key_url, scoped_headers, None)
-            .await
-            .map_err(|err| match err {
-                EngineError::Http(e) => KeyFetchFailure::Transient(EngineError::Http(e)),
-                other => KeyFetchFailure::Fatal(other),
-            })?;
+        let (resp, _) = get_with_scoped_redirects_with_policy(
+            client,
+            key_url,
+            scoped_headers,
+            None,
+            allow_private_network,
+        )
+        .await
+        .map_err(|err| match err {
+            EngineError::Http(e) => KeyFetchFailure::Transient(EngineError::Http(e)),
+            other => KeyFetchFailure::Fatal(other),
+        })?;
         let status = resp.status();
         let code = status.as_u16();
         if code == 429 || code == 503 {
@@ -155,6 +162,7 @@ pub struct SegmentRequest<'a> {
     pub stop_rx: &'a watch::Receiver<StopSignal>,
     pub output_path: &'a Path,
     pub max_retry_after_secs: u64,
+    pub allow_private_network: bool,
 }
 
 pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
@@ -163,17 +171,24 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
     }
 
     let range = req.byte_range.map(|br| (br.offset, br.length));
-    let mut resp =
-        match get_with_scoped_redirects(req.client, req.url, req.scoped_headers, range).await {
-            Ok(r) => r,
-            Err(EngineError::Http(e)) => {
-                return SegmentOutcome::TransientError {
-                    message: e.to_string(),
-                    is_transport: true,
-                };
-            }
-            Err(other) => return SegmentOutcome::FatalError(other),
-        };
+    let mut resp = match get_with_scoped_redirects_with_policy(
+        req.client,
+        req.url,
+        req.scoped_headers,
+        range,
+        req.allow_private_network,
+    )
+    .await
+    {
+        Ok((r, _)) => r,
+        Err(EngineError::Http(e)) => {
+            return SegmentOutcome::TransientError {
+                message: e.to_string(),
+                is_transport: true,
+            };
+        }
+        Err(other) => return SegmentOutcome::FatalError(other),
+    };
 
     let status = resp.status();
     let code = status.as_u16();
@@ -278,6 +293,7 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
                 req.scoped_headers,
                 req.max_retry_after_secs,
                 Some(req.stop_rx),
+                req.allow_private_network,
             )
             .await
         {

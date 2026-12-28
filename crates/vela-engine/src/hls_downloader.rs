@@ -11,7 +11,7 @@ use vela_store::Store;
 use crate::download_dispatch::build_hls_spec;
 use crate::error::EngineError;
 use crate::http_client::{
-    build_http_client, fetch_manifest_bytes_with_retry, FetchedManifest, HttpClientConfig,
+    build_http_client, fetch_manifest_bytes_with_retry_policy, FetchedManifest, HttpClientConfig,
 };
 use crate::rate_control::{stop_from_cancel_rx, BandwidthLimiter, RegulatorConfig, StopSignal};
 use crate::regulator::HostRegulator;
@@ -48,6 +48,7 @@ pub struct HlsEngine {
     key_cache: KeyCache,
     scoped_headers: Option<ScopedHeaders>,
     max_retry_after_secs: u64,
+    allow_private_network: bool,
 }
 
 impl HlsEngine {
@@ -95,6 +96,7 @@ impl HlsEngine {
             key_cache: KeyCache::default(),
             scoped_headers: http_config.scoped_headers,
             max_retry_after_secs: max_retry_after_secs.max(1),
+            allow_private_network: http_config.allow_private_network,
         })
     }
 
@@ -409,6 +411,7 @@ impl HlsEngine {
                 initial_min_pct,
                 progress_tx: progress_tx.clone(),
                 stop_rx,
+                allow_private_network: self.allow_private_network,
             },
         )
         .await
@@ -419,7 +422,14 @@ impl HlsEngine {
         url: &SafeHttpUrl,
         scoped: Option<&ScopedHeaders>,
     ) -> Result<FetchedManifest, EngineError> {
-        fetch_manifest_bytes_with_retry(&self.client, url, scoped, self.max_retry_after_secs, None)
-            .await
+        fetch_manifest_bytes_with_retry_policy(
+            &self.client,
+            url,
+            scoped,
+            self.max_retry_after_secs,
+            None,
+            self.allow_private_network,
+        )
+        .await
     }
 }

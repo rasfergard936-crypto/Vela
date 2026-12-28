@@ -68,6 +68,7 @@ pub fn build_fallback_download_args(
     runtimes: &[DetectedJsRuntime],
 ) -> Vec<String> {
     let mut args = vec![
+        "--ignore-config".to_string(),
         "--newline".to_string(),
         "--continue".to_string(),
         "--no-playlist".to_string(),
@@ -94,7 +95,7 @@ pub fn build_fallback_download_args(
         .audio_language
         .as_deref()
         .map(str::trim)
-        .filter(|l| !l.is_empty())
+        .filter(|l| is_valid_ytdlp_lang_tag(l))
         .map_or_else(String::new, |l| format!("[language^={l}]"));
 
     match req.format_profile {
@@ -156,13 +157,19 @@ pub fn build_fallback_download_args(
         }
     }
 
-    if !req.subtitle_langs.is_empty() {
+    let safe_sub_langs: Vec<&str> = req
+        .subtitle_langs
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| is_valid_ytdlp_lang_tag(s))
+        .collect();
+    if !safe_sub_langs.is_empty() {
         args.push("--write-subs".to_string());
         if req.include_auto_subs {
             args.push("--write-auto-subs".to_string());
         }
         args.push("--sub-langs".to_string());
-        args.push(req.subtitle_langs.join(","));
+        args.push(safe_sub_langs.join(","));
         args.push("--convert-subs".to_string());
         args.push("srt".to_string());
         if !req.format_profile.is_audio_only()
@@ -288,7 +295,14 @@ pub async fn download_with_ytdlp_fallback(
     }
 
     let status = child.wait().await?;
-    let stderr_text = stderr_task.await.unwrap_or_default();
+    if stop_reason.is_some() {
+        stderr_task.abort();
+    }
+    let stderr_text = if stop_reason.is_some() {
+        String::new()
+    } else {
+        stderr_task.await.unwrap_or_default()
+    };
     if !stderr_text.trim().is_empty() {
         log_ytdlp_stderr(&req.source_url, &stderr_text);
     }
@@ -339,7 +353,32 @@ async fn wait_ytdlp_stop(rx: &mut watch::Receiver<YtdlpStopSignal>) -> YtdlpStop
     std::future::pending().await
 }
 
+fn is_valid_ytdlp_lang_tag(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    (1..=16).contains(&bytes.len())
+        && bytes[0].is_ascii_alphanumeric()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'-' || *b == b'_')
+}
+
 async fn find_downloaded_output(work_dir: &Path) -> Result<PathBuf, ToolError> {
+    const IGNORED_EXTS: &[&str] = &[
+        "part",
+        "ytdl",
+        "srt",
+        "vtt",
+        "ass",
+        "lrc",
+        "json",
+        "txt",
+        "jpg",
+        "jpeg",
+        "png",
+        "webp",
+        "description",
+        "xml",
+    ];
     let mut rd = tokio::fs::read_dir(work_dir).await?;
     let mut candidates = Vec::new();
     while let Some(entry) = rd.next_entry().await? {
@@ -348,10 +387,11 @@ async fn find_downloaded_output(work_dir: &Path) -> Result<PathBuf, ToolError> {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        if name.starts_with("fallback_output.")
-            && !name.ends_with(".part")
-            && !name.ends_with(".ytdl")
-        {
+        let ext_ignored = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| IGNORED_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)));
+        if name.starts_with("fallback_output.") && !ext_ignored {
             let size = entry.metadata().await.map_or(0, |m| m.len());
             if size > 0 {
                 candidates.push((size, path));

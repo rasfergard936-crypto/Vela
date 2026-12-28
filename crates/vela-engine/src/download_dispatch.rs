@@ -62,6 +62,7 @@ pub(crate) async fn dispatch_resumed_plan(
                     initial_min_pct: ctx.initial_progress_pct,
                     progress_tx: progress_tx.clone(),
                     stop_rx: ctx.stop_rx.clone(),
+                    allow_private_network: ctx.http_config.allow_private_network,
                 },
             )
             .await?;
@@ -276,6 +277,7 @@ pub(crate) async fn run_inline_hls_media(
             initial_min_pct: ctx.initial_progress_pct,
             progress_tx: progress_tx.clone(),
             stop_rx: ctx.stop_rx.clone(),
+            allow_private_network: ctx.http_config.allow_private_network,
         },
     )
     .await?;

@@ -29,7 +29,7 @@ pub struct YtdlpUpdateResult {
 }
 
 pub fn build_update_args() -> Vec<String> {
-    vec!["-U".to_string()]
+    vec!["--ignore-config".to_string(), "-U".to_string()]
 }
 
 pub fn parse_ytdlp_update_output(
@@ -110,7 +110,8 @@ pub async fn update_ytdlp(
     cmd.args(build_update_args())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
 
     #[cfg(windows)]
     {
@@ -119,7 +120,10 @@ pub async fn update_ytdlp(
 
     let mut child = cmd.spawn()?;
     if let Some(pid) = child.id() {
-        job.assign_pid(pid)?;
+        if let Err(err) = job.assign_pid(pid) {
+            let _ = child.kill().await;
+            return Err(err);
+        }
     }
 
     let stdout_pipe = child

@@ -3,6 +3,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use uuid::Uuid;
 use vela_core::bridge::{BridgeAction, BRIDGE_WAKEUP_ARG};
 use vela_core::error::CoreError;
+use vela_core::url::SafeHttpUrl;
 use vela_engine::bridge_resolver::BridgeResolveInput;
 use vela_engine::catalog_resolver::resolve_bridge_catalog;
 use vela_engine::error::EngineError;
@@ -104,11 +105,32 @@ pub async fn process_pending_bridge_items(
             continue;
         }
 
+        if let Ok(parsed_src) = SafeHttpUrl::parse(&record.source_url) {
+            if let Err(err) = parsed_src.ensure_public_network() {
+                tracing::warn!(inbox_id = %record.id, source_url = %record.source_url, error = %err, "blocked private/local bridge source URL");
+                batch.errors.push(
+                    "Yerel veya özel ağ adresleri güvenlik nedeniyle engellendi.".to_string(),
+                );
+                continue;
+            }
+        }
+        if let Some(ref base_raw) = record.base_url {
+            if let Ok(parsed_base) = SafeHttpUrl::parse(base_raw) {
+                if let Err(err) = parsed_base.ensure_public_network() {
+                    tracing::warn!(inbox_id = %record.id, base_url = %base_raw, error = %err, "blocked private/local bridge base URL");
+                    batch.errors.push(
+                        "Yerel veya özel ağ adresleri güvenlik nedeniyle engellendi.".to_string(),
+                    );
+                    continue;
+                }
+            }
+        }
+
         let resolve_res = resolve_bridge_catalog(
             build_bridge_resolve_input(&record),
             &state.tools,
             &state.process_job,
-            HttpClientConfig::default(),
+            HttpClientConfig::production(),
             settings.default_format_profile,
             &prefs,
         )

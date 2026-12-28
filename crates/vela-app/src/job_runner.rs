@@ -87,7 +87,7 @@ pub async fn spawn_new_job(
         store: Arc::clone(&state.store),
         tools: state.tools.clone(),
         process_job: Arc::clone(&state.process_job),
-        http_config: HttpClientConfig::default(),
+        http_config: HttpClientConfig::production(),
         transfer_options,
         stop_rx,
         initial_progress_pct: 0.0,
@@ -102,7 +102,7 @@ pub async fn spawn_new_job(
         active_count: state.active_count_handle(),
         released: false,
     };
-    let forwarder = spawn_progress_forwarder(app);
+    let forwarder = spawn_progress_forwarder(app, cleanup);
 
     tokio::spawn(async move {
         let permit = tokio::select! {
@@ -118,7 +118,6 @@ pub async fn spawn_new_job(
             drop(forwarder.tx);
         }
         let _ = forwarder.task.await;
-        cleanup.release().await;
     });
 }
 
@@ -247,7 +246,7 @@ pub async fn spawn_resumed_job(
         active_count: state.active_count_handle(),
         released: false,
     };
-    let forwarder = spawn_progress_forwarder(app);
+    let forwarder = spawn_progress_forwarder(app, cleanup);
 
     tokio::spawn(async move {
         let permit = tokio::select! {
@@ -263,7 +262,7 @@ pub async fn spawn_resumed_job(
                 store,
                 tools,
                 process_job,
-                HttpClientConfig::default(),
+                HttpClientConfig::production(),
                 transfer_options,
                 stop_rx,
                 Some(regulator),
@@ -278,7 +277,6 @@ pub async fn spawn_resumed_job(
             drop(forwarder.tx);
         }
         let _ = forwarder.task.await;
-        cleanup.release().await;
     });
 }
 
@@ -342,18 +340,29 @@ struct ProgressForwarder {
     task: tokio::task::JoinHandle<()>,
 }
 
-fn spawn_progress_forwarder(app: AppHandle) -> ProgressForwarder {
+fn spawn_progress_forwarder(app: AppHandle, cleanup: ActiveJobCleanup) -> ProgressForwarder {
     let (tx, mut rx) = mpsc::channel::<JobProgressEvent>(256);
     let task = tokio::spawn(async move {
-        let mut notified_terminal = false;
+        let mut held_final: Option<JobProgressEvent> = None;
         while let Some(ev) = rx.recv().await {
-            let is_terminal_toast = matches!(ev.state.as_str(), "completed" | "failed");
-            if is_terminal_toast && !notified_terminal {
-                notified_terminal = true;
-                let st = app.state::<AppState>();
-                maybe_send_job_toast(&app, &st, &ev);
+            if matches!(
+                ev.state.as_str(),
+                "completed" | "failed" | "cancelled" | "paused"
+            ) {
+                held_final = Some(ev);
+            } else {
+                let _ = app.emit("vela://job-progress", ev);
             }
-            let _ = app.emit("vela://job-progress", ev);
+        }
+        // Release active_controls BEFORE emitting the final terminal/paused UI event
+        // so immediate Resume/Retry/Delete/Rename clicks never race against teardown.
+        cleanup.release().await;
+        if let Some(final_ev) = held_final {
+            if matches!(final_ev.state.as_str(), "completed" | "failed") {
+                let st = app.state::<AppState>();
+                maybe_send_job_toast(&app, &st, &final_ev);
+            }
+            let _ = app.emit("vela://job-progress", final_ev);
         }
     });
     ProgressForwarder { tx, task }

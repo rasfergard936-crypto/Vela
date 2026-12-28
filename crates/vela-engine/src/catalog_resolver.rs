@@ -16,7 +16,9 @@ use vela_tools::ytdlp::resolve_raw_info;
 
 use crate::bridge_resolver::BridgeResolveInput;
 use crate::error::EngineError;
-use crate::http_client::{build_http_client, fetch_manifest_bytes_with_retry, HttpClientConfig};
+use crate::http_client::{
+    build_http_client, fetch_manifest_bytes_with_retry_policy, HttpClientConfig,
+};
 use crate::resolver::{classify_resolve_route, filename_from_url, resolve_native_direct};
 
 #[derive(Debug, Clone)]
@@ -66,12 +68,13 @@ pub async fn resolve_media_catalog_with_headers(
     let catalog = match route {
         "native_hls" => {
             let client = build_http_client(&http_config)?;
-            let doc = fetch_manifest_bytes_with_retry(
+            let doc = fetch_manifest_bytes_with_retry_policy(
                 &client,
                 url,
                 http_config.scoped_headers.as_ref(),
                 30,
                 None,
+                http_config.allow_private_network,
             )
             .await?;
             match parse_hls_manifest(&doc.final_url, &doc.bytes)? {
@@ -128,12 +131,13 @@ pub async fn resolve_media_catalog_with_headers(
         }
         "native_dash" => {
             let client = build_http_client(&http_config)?;
-            let doc = fetch_manifest_bytes_with_retry(
+            let doc = fetch_manifest_bytes_with_retry_policy(
                 &client,
                 url,
                 http_config.scoped_headers.as_ref(),
                 30,
                 None,
+                http_config.allow_private_network,
             )
             .await?;
             let manifest = parse_dash_manifest(&doc.final_url, &doc.bytes)?;

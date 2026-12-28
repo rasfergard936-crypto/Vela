@@ -10,7 +10,7 @@ use vela_core::StreamKind;
 use crate::checkpoint::CheckpointHandle;
 use crate::direct_range::{DirectProgressSink, RangeRunCtx};
 use crate::error::EngineError;
-use crate::http_client::get_with_scoped_redirects_resolved;
+use crate::http_client::get_with_scoped_redirects_with_policy;
 use crate::rate_control::{check_stop, wait_for_stop, StopSignal};
 use crate::segment_worker::part_path_for;
 
@@ -28,8 +28,14 @@ pub(crate) async fn download_single_unranged<P: DirectProgressSink>(
         .regulator
         .acquire_slot_cancellable(url.host(), kind, &ctx.stop_rx)
         .await?;
-    let (resp, _) =
-        get_with_scoped_redirects_resolved(&ctx.client, url, scoped_headers, None).await?;
+    let (resp, _) = get_with_scoped_redirects_with_policy(
+        &ctx.client,
+        url,
+        scoped_headers,
+        None,
+        ctx.allow_private_network,
+    )
+    .await?;
     if !resp.status().is_success() {
         return Err(EngineError::HttpStatus {
             status: resp.status().as_u16(),

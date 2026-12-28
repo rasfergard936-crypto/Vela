@@ -141,7 +141,7 @@ impl Store {
         if !records.is_empty() {
             let mut update = tx.prepare(
                 "UPDATE bridge_inbox
-                 SET status = 'consumed', consumed_at = ?2
+                 SET status = 'consumed', consumed_at = ?2, headers_json = '[]'
                  WHERE id = ?1 AND status = 'pending'",
             )?;
             for rec in &mut records {
@@ -160,7 +160,7 @@ impl Store {
         let conn = self.lock_conn()?;
         let affected = conn.execute(
             "UPDATE bridge_inbox
-             SET status = 'consumed', consumed_at = ?2
+             SET status = 'consumed', consumed_at = ?2, headers_json = '[]'
              WHERE id = ?1",
             params![id, now],
         )?;

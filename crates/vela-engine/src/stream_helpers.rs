@@ -96,6 +96,7 @@ pub(crate) async fn fetch_init_segment_if_present(
             stop_rx: &ctx.stop_rx,
             output_path: &path,
             max_retry_after_secs: ctx.max_retry_after_secs,
+            allow_private_network: ctx.allow_private_network,
         })
         .await
         {
@@ -178,6 +179,7 @@ pub(crate) async fn fetch_with_slot(
         stop_rx: &ctx.stop_rx,
         output_path: out_path,
         max_retry_after_secs: ctx.max_retry_after_secs,
+        allow_private_network: ctx.allow_private_network,
     })
     .await
 }

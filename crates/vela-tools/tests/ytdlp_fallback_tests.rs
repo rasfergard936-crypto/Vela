@@ -63,6 +63,7 @@ fn build_fallback_args_passes_progress_template_js_runtimes_and_profiles() {
     };
 
     let args = build_fallback_download_args(&req, &runtimes);
+    assert!(args.iter().any(|a| a == "--ignore-config"));
     assert!(!args.iter().any(|a| a == "--no-warnings"));
     let tmpl_idx = args
         .iter()
@@ -74,6 +75,26 @@ fn build_fallback_args_passes_progress_template_js_runtimes_and_profiles() {
     assert!(args.iter().any(|a| a == "5242880"));
     assert!(args.iter().any(|a| a == "--extract-audio"));
     assert!(args.iter().any(|a| a == "mp3"));
+
+    // Untrusted/malicious language tags must be rejected/filtered out
+    let mut injected = req.clone();
+    injected.format_profile = FormatProfile::Mp4Universal;
+    injected.audio_language = Some("tr][ext=exe".to_string());
+    injected.subtitle_langs = vec![
+        "-all".to_string(),
+        "en,--exec".to_string(),
+        "tr".to_string(),
+        "en-US".to_string(),
+        "pt_BR".to_string(),
+    ];
+    let safe_args = build_fallback_download_args(&injected, &runtimes);
+    let f_idx = safe_args.iter().position(|a| a == "-f").expect("-f");
+    assert!(!safe_args[f_idx + 1].contains("ext=exe"));
+    let sub_idx = safe_args
+        .iter()
+        .position(|a| a == "--sub-langs")
+        .expect("--sub-langs");
+    assert_eq!(safe_args[sub_idx + 1], "tr,en-US,pt_BR");
 }
 
 #[test]

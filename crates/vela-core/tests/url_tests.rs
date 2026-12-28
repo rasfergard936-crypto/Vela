@@ -155,3 +155,88 @@ fn scoped_headers_from_pairs_keeps_api_keys_and_tokens_origin_scoped() {
         vec![("Referer".to_string(), "https://origin-a.test/".to_string())]
     );
 }
+
+#[test]
+fn ssrf_helpers_block_private_loopback_link_local_and_allow_public() {
+    use std::net::IpAddr;
+    use vela_core::url::{is_private_or_local_host, is_private_or_local_ip};
+
+    for blocked_ip in [
+        "127.0.0.1",
+        "127.255.255.254",
+        "10.0.0.1",
+        "172.16.0.1",
+        "172.31.255.255",
+        "192.168.1.1",
+        "169.254.169.254",
+        "100.64.0.1",
+        "0.0.0.0",
+        "::1",
+        "::ffff:127.0.0.1",
+        "fe80::1",
+        "fc00::1",
+        "fd12:3456::1",
+        "::",
+    ] {
+        let ip: IpAddr = blocked_ip.parse().expect("valid ip");
+        assert!(
+            is_private_or_local_ip(ip),
+            "expected IP {blocked_ip} to be blocked"
+        );
+    }
+
+    for public_ip in [
+        "1.1.1.1",
+        "8.8.8.8",
+        "172.32.0.1",
+        "100.128.0.1",
+        "2606:4700::1111",
+    ] {
+        let ip: IpAddr = public_ip.parse().expect("valid ip");
+        assert!(
+            !is_private_or_local_ip(ip),
+            "expected public IP {public_ip} to be allowed"
+        );
+    }
+
+    for blocked_host in [
+        "localhost",
+        "LOCALHOST",
+        "foo.localhost",
+        "127.0.0.1",
+        "::1",
+        "[::1]",
+        "192.168.1.10",
+        "169.254.169.254",
+        "metadata.google.internal",
+        "metadata.google.internal.",
+    ] {
+        assert!(
+            is_private_or_local_host(blocked_host),
+            "expected host {blocked_host} to be blocked"
+        );
+    }
+
+    for public_host in [
+        "example.com",
+        "cdn.cloudflare.net",
+        "1.1.1.1",
+        "2606:4700::1111",
+    ] {
+        assert!(
+            !is_private_or_local_host(public_host),
+            "expected public host {public_host} to be allowed"
+        );
+    }
+
+    let local_url = SafeHttpUrl::parse("http://127.0.0.1:8080/m.m3u8").expect("parse");
+    assert!(local_url.is_private_or_local());
+    assert!(matches!(
+        local_url.ensure_public_network(),
+        Err(CoreError::ManifestSecurityViolation(_))
+    ));
+
+    let pub_url = SafeHttpUrl::parse("https://cdn.example.com/m.m3u8").expect("parse");
+    assert!(!pub_url.is_private_or_local());
+    assert!(pub_url.ensure_public_network().is_ok());
+}

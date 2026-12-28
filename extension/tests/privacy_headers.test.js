@@ -408,3 +408,27 @@ test('filters.js ignores CMAF/DASH fragment mp4 stems while keeping real videos'
   assert.equal(res.episode, false);
   assert.equal(res.movie, false);
 });
+
+test('vela_page_signal rejects private/local URLs and cross-origin blob/baseUrl forgery', async () => {
+  const { ctx, listeners } = loadBackground();
+  const send = (payload, pageUrl = 'https://watch.example.com/ep/1') => {
+    listeners.onMessage(
+      { type: 'vela_page_signal', pageUrl, title: 'Ep 1', payload },
+      { tab: { id: 88, url: pageUrl, title: 'Ep 1' }, frameId: 0 },
+      () => {}
+    );
+  };
+  const hls = '#EXTM3U\n#EXTINF:4,\nseg.ts\n';
+
+  send({ kind: 'manifest', url: 'http://127.0.0.1:8080/m.m3u8', baseUrl: 'http://127.0.0.1:8080/m.m3u8', body: hls });
+  send({ kind: 'manifest', url: 'http://localhost/m.m3u8', baseUrl: 'http://localhost/m.m3u8', body: hls });
+  send({ kind: 'manifest', url: 'http://192.168.1.1/m.m3u8', baseUrl: 'http://192.168.1.1/m.m3u8', body: hls });
+  send({ kind: 'manifest', url: 'blob:https://evil.other.com/abc', baseUrl: 'https://watch.example.com/ep/1', body: hls });
+  send({ kind: 'manifest', url: 'https://cdn-a.example.com/m.m3u8', baseUrl: 'https://evil-b.example.com/other', body: hls });
+  send({ kind: 'subtitle', url: 'http://169.254.169.254/latest/meta-data/', format: 'vtt', source: 'network' });
+  await new Promise((r) => setTimeout(r, 40));
+
+  const counts = vm.runInContext('({ items: ensureTab(88).items.size, subs: ensureTab(88).subtitles.size })', ctx);
+  assert.equal(counts.items, 0);
+  assert.equal(counts.subs, 0);
+});

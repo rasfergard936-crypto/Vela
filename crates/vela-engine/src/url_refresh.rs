@@ -15,7 +15,7 @@ use vela_store::models::JobStreamRecord;
 
 use crate::checkpoint::StreamCheckpointMeta;
 use crate::error::EngineError;
-use crate::http_client::{build_http_client, fetch_manifest_bytes_with_retry};
+use crate::http_client::{build_http_client, fetch_manifest_bytes_with_retry_policy};
 use crate::pipeline_resume::{parse_persisted_selection, resolve_job_media_from_selection};
 use crate::pipeline_types::PipelineContext;
 use crate::recovery::{load_resume_plan, ResumedJobPlan};
@@ -251,8 +251,15 @@ async fn fetch_fresh_playlists(
                 headers.as_slice()
             };
             let scoped = (!eff.is_empty()).then(|| scoped_headers_from_pairs(url, eff));
-            let master_doc =
-                fetch_manifest_bytes_with_retry(&client, url, scoped.as_ref(), 30, stop).await?;
+            let master_doc = fetch_manifest_bytes_with_retry_policy(
+                &client,
+                url,
+                scoped.as_ref(),
+                30,
+                stop,
+                http_config.allow_private_network,
+            )
+            .await?;
             let ValidatedManifest::Master(master) =
                 parse_hls_manifest(&master_doc.final_url, &master_doc.bytes)?
             else {
@@ -284,6 +291,7 @@ async fn fetch_fresh_playlists(
                 eff,
                 StreamKind::Video,
                 stop,
+                http_config.allow_private_network,
             )
             .await?
             {
@@ -297,6 +305,7 @@ async fn fetch_fresh_playlists(
                     eff,
                     StreamKind::Audio,
                     stop,
+                    http_config.allow_private_network,
                 )
                 .await?
                 {
@@ -322,6 +331,7 @@ async fn fetch_fresh_playlists(
                 v_eff,
                 StreamKind::Video,
                 stop,
+                http_config.allow_private_network,
             )
             .await?
             {
@@ -340,6 +350,7 @@ async fn fetch_fresh_playlists(
                     a_eff,
                     StreamKind::Audio,
                     stop,
+                    http_config.allow_private_network,
                 )
                 .await?
                 {
@@ -364,6 +375,7 @@ async fn fetch_fresh_playlists(
                 a_eff,
                 StreamKind::Audio,
                 stop,
+                http_config.allow_private_network,
             )
             .await?
             {
@@ -383,8 +395,15 @@ async fn fetch_fresh_playlists(
                 headers.as_slice()
             };
             let scoped = (!eff.is_empty()).then(|| scoped_headers_from_pairs(url, eff));
-            let doc =
-                fetch_manifest_bytes_with_retry(&client, url, scoped.as_ref(), 30, stop).await?;
+            let doc = fetch_manifest_bytes_with_retry_policy(
+                &client,
+                url,
+                scoped.as_ref(),
+                30,
+                stop,
+                http_config.allow_private_network,
+            )
+            .await?;
             let manifest = parse_dash_manifest(&doc.final_url, &doc.bytes)?;
             let sel = manifest.select_tracks_for(
                 profile,
@@ -428,9 +447,18 @@ async fn fetch_hls_media(
     headers: &[(String, String)],
     kind: StreamKind,
     stop: Option<&tokio::sync::watch::Receiver<crate::rate_control::StopSignal>>,
+    allow_private_network: bool,
 ) -> Result<Option<FreshPlaylist>, EngineError> {
     let scoped = (!headers.is_empty()).then(|| scoped_headers_from_origin(origin.clone(), headers));
-    let doc = fetch_manifest_bytes_with_retry(client, url, scoped.as_ref(), 30, stop).await?;
+    let doc = fetch_manifest_bytes_with_retry_policy(
+        client,
+        url,
+        scoped.as_ref(),
+        30,
+        stop,
+        allow_private_network,
+    )
+    .await?;
     let ValidatedManifest::Media(playlist) = parse_hls_manifest(&doc.final_url, &doc.bytes)? else {
         return Ok(None);
     };

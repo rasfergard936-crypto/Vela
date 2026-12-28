@@ -110,6 +110,20 @@ pub fn read_registered_extension_ids(manifest_path: &Path) -> Result<Vec<String>
     Ok(ids)
 }
 
+pub fn merge_registered_extension_ids(
+    existing: &[String],
+    next: &ChromeExtensionId,
+) -> Vec<ChromeExtensionId> {
+    let mut merged: Vec<ChromeExtensionId> = existing
+        .iter()
+        .filter_map(|raw| ChromeExtensionId::parse(raw).ok())
+        .collect();
+    if !merged.iter().any(|id| id == next) {
+        merged.push(next.clone());
+    }
+    merged
+}
+
 pub fn register_native_host(
     vela_data_dir: &Path,
     bridge_exe: &Path,
@@ -122,7 +136,9 @@ pub fn register_native_host(
         )));
     }
     let manifest_path = default_manifest_path(vela_data_dir);
-    let manifest = build_host_manifest(bridge_exe, std::slice::from_ref(extension_id))?;
+    let existing_ids = read_registered_extension_ids(&manifest_path).unwrap_or_default();
+    let all_ids = merge_registered_extension_ids(&existing_ids, extension_id);
+    let manifest = build_host_manifest(bridge_exe, &all_ids)?;
     write_host_manifest_file(&manifest_path, &manifest)?;
 
     #[cfg(windows)]

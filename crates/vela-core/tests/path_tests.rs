@@ -112,3 +112,29 @@ fn rejects_trailing_dots_and_spaces_in_directory_segments() {
         Path::new(r"C:\Users\Halil\Downloads\Vela")
     );
 }
+
+#[test]
+fn strips_bidi_and_zero_width_chars_from_filenames() {
+    let spoofed = "video\u{202E}4pm.exe\u{200B}\u{FEFF}";
+    let clean = SanitizedFilename::from_raw(spoofed);
+    assert!(!clean.as_str().contains('\u{202E}'));
+    assert!(!clean.as_str().contains('\u{200B}'));
+    assert!(!clean.as_str().contains('\u{FEFF}'));
+    assert_eq!(clean.as_str(), "video4pm.exe");
+}
+
+#[test]
+fn deduplicates_repeated_seo_title_halves_and_trailing_phrases() {
+    let doubled = "MINDHUNTER 1.Sezon 1.Bölüm izle - Dizigom Full HD 1080p Dizi izle Dizigom Full HD 1080p Dizi izle";
+    let clean = SanitizedFilename::from_raw(doubled);
+    assert_eq!(
+        clean.as_str(),
+        "MINDHUNTER 1.Sezon 1.Bölüm izle - Dizigom Full HD 1080p Dizi izle"
+    );
+
+    let piped = SanitizedFilename::from_raw("Film | Film");
+    assert_eq!(piped.as_str(), "Film");
+
+    let normal = SanitizedFilename::from_raw("Dune Part One (2021)");
+    assert_eq!(normal.as_str(), "Dune Part One (2021)");
+}

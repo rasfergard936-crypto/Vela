@@ -32,7 +32,10 @@ impl Drop for TempDirGuard {
 
 #[test]
 fn build_update_args_returns_self_update_flag() {
-    assert_eq!(build_update_args(), vec!["-U".to_string()]);
+    assert_eq!(
+        build_update_args(),
+        vec!["--ignore-config".to_string(), "-U".to_string()]
+    );
 }
 
 #[test]

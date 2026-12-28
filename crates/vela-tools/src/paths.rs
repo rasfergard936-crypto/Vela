@@ -57,6 +57,35 @@ impl ToolPaths {
     }
 }
 
+pub fn normalize_explorer_path(target: &Path) -> Result<PathBuf, ToolError> {
+    let raw = target.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('"') || trimmed.chars().any(|c| c.is_control()) {
+        return Err(ToolError::ProcessFailed(
+            "unsafe characters in explorer target path".to_string(),
+        ));
+    }
+    if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            return Ok(PathBuf::from(rest));
+        }
+        return Err(ToolError::ProcessFailed(
+            "unsupported verbatim or UNC explorer path".to_string(),
+        ));
+    }
+    if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
+        return Err(ToolError::ProcessFailed(
+            "UNC paths are not allowed in explorer target".to_string(),
+        ));
+    }
+    Ok(target.to_path_buf())
+}
+
 pub fn open_in_explorer(target: &Path) -> Result<(), ToolError> {
     if !target.exists() {
         return Err(ToolError::Io(std::io::Error::new(
@@ -64,22 +93,18 @@ pub fn open_in_explorer(target: &Path) -> Result<(), ToolError> {
             format!("path does not exist: {}", target.display()),
         )));
     }
-    let raw = target.to_string_lossy();
-    if raw.contains('"') || raw.chars().any(|c| c.is_control()) {
-        return Err(ToolError::ProcessFailed(
-            "unsafe characters in explorer target path".to_string(),
-        ));
-    }
+    let normalized = normalize_explorer_path(target)?;
+    let raw = normalized.to_string_lossy();
 
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
 
         let mut cmd = Command::new("explorer.exe");
-        if target.is_file() {
+        if normalized.is_file() {
             cmd.raw_arg(format!("/select,\"{raw}\""));
         } else {
-            cmd.arg(target);
+            cmd.arg(&normalized);
         }
         cmd.creation_flags(CREATE_BREAKAWAY_FROM_JOB);
         cmd.spawn()?;

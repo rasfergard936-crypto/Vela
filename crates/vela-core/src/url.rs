@@ -1,4 +1,5 @@
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -114,6 +115,76 @@ impl SafeHttpUrl {
     pub fn origin(&self) -> Origin {
         self.origin.clone()
     }
+
+    pub fn is_private_or_local(&self) -> bool {
+        is_private_or_local_host(&self.origin.host)
+    }
+
+    pub fn ensure_public_network(&self) -> Result<(), CoreError> {
+        if self.is_private_or_local() {
+            return Err(CoreError::ManifestSecurityViolation(format!(
+                "private or loopback network host blocked: {}",
+                self.origin.host
+            )));
+        }
+        Ok(())
+    }
+}
+
+pub fn is_private_or_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_private_or_local_ipv4(v4),
+        IpAddr::V6(v6) => is_private_or_local_ipv6(v6),
+    }
+}
+
+fn is_private_or_local_ipv4(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        // CGNAT 100.64.0.0/10
+        || (o[0] == 100 && (64..=127).contains(&o[1]))
+        // Documentation / benchmarking
+        || (o[0] == 198 && (18..=19).contains(&o[1]))
+}
+
+fn is_private_or_local_ipv6(v6: Ipv6Addr) -> bool {
+    if let Some(mapped) = v6.to_ipv4_mapped() {
+        return is_private_or_local_ipv4(mapped);
+    }
+    let seg0 = v6.segments()[0];
+    v6.is_loopback()
+        || v6.is_unspecified()
+        || v6.is_multicast()
+        // Unique Local Addresses fc00::/7
+        || (seg0 & 0xfe00) == 0xfc00
+        // Link-local fe80::/10
+        || (seg0 & 0xffc0) == 0xfe80
+}
+
+pub fn is_private_or_local_host(host: &str) -> bool {
+    let trimmed = host
+        .trim()
+        .trim_end_matches('.')
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_ascii_lowercase();
+    if trimmed.is_empty()
+        || trimmed == "localhost"
+        || trimmed.ends_with(".localhost")
+        || trimmed == "metadata.google.internal"
+        || trimmed.ends_with(".internal")
+    {
+        return true;
+    }
+    if let Ok(ip) = trimmed.parse::<IpAddr>() {
+        return is_private_or_local_ip(ip);
+    }
+    false
 }
 
 impl fmt::Display for SafeHttpUrl {

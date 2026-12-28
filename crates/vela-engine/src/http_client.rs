@@ -1,12 +1,17 @@
 use std::io::Read;
+use std::net::SocketAddr;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use flate2::read::{GzDecoder, ZlibDecoder};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_ENCODING, RANGE};
 use reqwest::{Certificate, Client, Response};
 use tokio::sync::watch;
-use vela_core::url::{SafeHttpUrl, ScopedHeaders};
+use vela_core::url::{
+    is_private_or_local_host, is_private_or_local_ip, SafeHttpUrl, ScopedHeaders,
+};
 
 use crate::direct_io::cancellable_sleep;
 use crate::error::EngineError;
@@ -21,6 +26,7 @@ pub struct HttpClientConfig {
     pub connect_timeout: Duration,
     pub read_timeout: Duration,
     pub scoped_headers: Option<ScopedHeaders>,
+    pub allow_private_network: bool,
 }
 
 impl Default for HttpClientConfig {
@@ -30,7 +36,53 @@ impl Default for HttpClientConfig {
             connect_timeout: Duration::from_secs(10),
             read_timeout: Duration::from_secs(30),
             scoped_headers: None,
+            allow_private_network: true,
         }
+    }
+}
+
+impl HttpClientConfig {
+    pub fn production() -> Self {
+        Self {
+            allow_private_network: false,
+            ..Self::default()
+        }
+    }
+}
+
+struct SafeDnsResolver;
+
+impl Resolve for SafeDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        Box::pin(async move {
+            let host = name.as_str().to_string();
+            if is_private_or_local_host(&host) {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("blocked private/local host: {host}"),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let addrs: Vec<SocketAddr> =
+                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            if addrs.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::AddrNotAvailable,
+                    format!("host resolved to no addresses: {host}"),
+                ))
+                    as Box<dyn std::error::Error + Send + Sync>);
+            }
+            for addr in &addrs {
+                if is_private_or_local_ip(addr.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("blocked private/local resolved IP {} for {host}", addr.ip()),
+                    ))
+                        as Box<dyn std::error::Error + Send + Sync>);
+                }
+            }
+            Ok(Box::new(addrs.into_iter()) as Addrs)
+        })
     }
 }
 
@@ -43,6 +95,10 @@ pub fn build_http_client(config: &HttpClientConfig) -> Result<Client, EngineErro
         .connect_timeout(config.connect_timeout)
         .read_timeout(config.read_timeout)
         .redirect(reqwest::redirect::Policy::none());
+
+    if !config.allow_private_network {
+        builder = builder.dns_resolver(Arc::new(SafeDnsResolver));
+    }
 
     for der in &config.extra_root_certs_der {
         let cert = Certificate::from_der(der)?;
@@ -69,10 +125,23 @@ pub async fn get_with_scoped_redirects_resolved(
     scoped_headers: Option<&ScopedHeaders>,
     byte_range: Option<(u64, u64)>,
 ) -> Result<(Response, SafeHttpUrl), EngineError> {
+    get_with_scoped_redirects_with_policy(client, url, scoped_headers, byte_range, true).await
+}
+
+pub async fn get_with_scoped_redirects_with_policy(
+    client: &Client,
+    url: &SafeHttpUrl,
+    scoped_headers: Option<&ScopedHeaders>,
+    byte_range: Option<(u64, u64)>,
+    allow_private_network: bool,
+) -> Result<(Response, SafeHttpUrl), EngineError> {
     const MAX_REDIRECTS: usize = 5;
     let mut current = url.clone();
 
     for _ in 0..=MAX_REDIRECTS {
+        if !allow_private_network {
+            current.ensure_public_network()?;
+        }
         let mut req = client.get(current.as_str());
 
         if let Some((start, length)) = byte_range {
@@ -129,29 +198,37 @@ pub(crate) struct FetchedManifest {
     pub(crate) bytes: Vec<u8>,
 }
 
-pub(crate) async fn fetch_manifest_bytes_with_retry(
+pub(crate) async fn fetch_manifest_bytes_with_retry_policy(
     client: &Client,
     url: &SafeHttpUrl,
     scoped: Option<&ScopedHeaders>,
     max_retry_after_secs: u64,
     stop_rx: Option<&watch::Receiver<StopSignal>>,
+    allow_private_network: bool,
 ) -> Result<FetchedManifest, EngineError> {
     const MAX_ATTEMPTS: u32 = 5;
     for attempt in 0..MAX_ATTEMPTS {
         if let Some(rx) = stop_rx {
             check_stop(rx)?;
         }
-        let (resp, final_url) =
-            match get_with_scoped_redirects_resolved(client, url, scoped, None).await {
-                Ok(pair) => pair,
-                Err(EngineError::Http(err)) if attempt + 1 < MAX_ATTEMPTS => {
-                    sleep_retry_delay(Duration::from_millis(250 * u64::from(attempt + 1)), stop_rx)
-                        .await?;
-                    let _ = err;
-                    continue;
-                }
-                Err(err) => return Err(err),
-            };
+        let (resp, final_url) = match get_with_scoped_redirects_with_policy(
+            client,
+            url,
+            scoped,
+            None,
+            allow_private_network,
+        )
+        .await
+        {
+            Ok(pair) => pair,
+            Err(EngineError::Http(err)) if attempt + 1 < MAX_ATTEMPTS => {
+                sleep_retry_delay(Duration::from_millis(250 * u64::from(attempt + 1)), stop_rx)
+                    .await?;
+                let _ = err;
+                continue;
+            }
+            Err(err) => return Err(err),
+        };
         let status = resp.status();
         if status.as_u16() == 429 || status.as_u16() == 503 || status.is_server_error() {
             if attempt + 1 < MAX_ATTEMPTS {

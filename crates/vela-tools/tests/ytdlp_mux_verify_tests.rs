@@ -252,6 +252,7 @@ fn build_resolve_args_passes_js_runtimes_and_omits_no_warnings() {
     let url = SafeHttpUrl::parse("https://www.youtube.com/watch?v=dQw4w9WgXcQ").expect("url");
 
     let args = build_resolve_args(&url, &runtimes);
+    assert!(args.iter().any(|a| a == "--ignore-config"));
     assert!(!args.iter().any(|a| a == "--no-warnings"));
     assert!(args.iter().any(|a| a == "--dump-single-json"));
     assert!(args.iter().any(|a| a == "--no-playlist"));

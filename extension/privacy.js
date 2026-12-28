@@ -58,9 +58,45 @@
     }
   }
 
+  function velaIsPrivateHost(host) {
+    const h = String(host || '').trim().replace(/\.+$/, '').replace(/^\[|\]$/g, '').toLowerCase();
+    if (!h) return true;
+    if (h === 'localhost' || h.endsWith('.localhost') || h === 'metadata.google.internal' || h.endsWith('.internal')) return true;
+    if (h === '::1' || h === '::' || /^fe[89ab][0-9a-f]:/.test(h) || /^f[cd][0-9a-f]{2}:/.test(h)) return true;
+    const mapped = h.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    const v4 = (mapped ? mapped[1] : h).match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+    if (v4) {
+      const a = Number(v4[1]), b = Number(v4[2]);
+      if (a === 0 || a === 10 || a === 127) return true;
+      if (a === 169 && b === 254) return true;
+      if (a === 172 && b >= 16 && b <= 31) return true;
+      if (a === 192 && b === 168) return true;
+      if (a === 100 && b >= 64 && b <= 127) return true;
+      if (a === 198 && (b === 18 || b === 19)) return true;
+      if (a >= 224) return true;
+    }
+    return false;
+  }
+
+  function velaIsPrivateUrl(rawUrl) {
+    try {
+      const u = new URL(String(rawUrl || '').trim());
+      if (u.protocol === 'blob:') {
+        const inner = new URL(u.pathname);
+        return (inner.protocol !== 'http:' && inner.protocol !== 'https:') || velaIsPrivateHost(inner.hostname);
+      }
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return true;
+      return velaIsPrivateHost(u.hostname);
+    } catch {
+      return true;
+    }
+  }
+
   root.velaIsSensitiveHost = velaIsSensitiveHost;
   root.velaIsSensitiveUrl = velaIsSensitiveUrl;
+  root.velaIsPrivateHost = velaIsPrivateHost;
+  root.velaIsPrivateUrl = velaIsPrivateUrl;
   if (typeof module !== 'undefined' && module.exports) {
-    module.exports = { velaIsSensitiveHost, velaIsSensitiveUrl };
+    module.exports = { velaIsSensitiveHost, velaIsSensitiveUrl, velaIsPrivateHost, velaIsPrivateUrl };
   }
 })(typeof globalThis !== 'undefined' ? globalThis : self);

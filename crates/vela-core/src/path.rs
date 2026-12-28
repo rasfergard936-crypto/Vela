@@ -15,7 +15,8 @@ pub struct SanitizedFilename(String);
 
 impl SanitizedFilename {
     pub fn from_raw(raw: &str) -> Self {
-        let cleaned = strip_forbidden_chars(raw);
+        let deduped = dedupe_repeated_title_phrases(raw);
+        let cleaned = strip_forbidden_chars(&deduped);
         let collapsed = collapse_spaces(&cleaned);
         let trimmed = collapsed.trim_matches([' ', '.']);
 
@@ -155,7 +156,7 @@ fn validate_path_segments(norm: &str) -> Result<(), CoreError> {
 
 fn strip_forbidden_chars(raw: &str) -> String {
     raw.chars()
-        .filter(|c| !c.is_control())
+        .filter(|c| !c.is_control() && !is_bidi_or_format_char(*c))
         .map(|c| {
             if matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
                 ' '
@@ -164,6 +165,57 @@ fn strip_forbidden_chars(raw: &str) -> String {
             }
         })
         .collect()
+}
+
+fn is_bidi_or_format_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}'
+    )
+}
+
+fn dedupe_repeated_title_phrases(raw: &str) -> String {
+    let stripped: String = raw
+        .chars()
+        .filter(|c| !c.is_control() && !is_bidi_or_format_char(*c))
+        .collect();
+    // 1) Deduplicate consecutive identical separator-split parts (e.g. "Film | Film").
+    let mut parts: Vec<String> = Vec::new();
+    for part in stripped.split('|') {
+        let t = collapse_spaces(part.trim());
+        if t.is_empty() {
+            continue;
+        }
+        if parts
+            .last()
+            .is_some_and(|prev| prev.to_lowercase() == t.to_lowercase())
+        {
+            continue;
+        }
+        parts.push(t);
+    }
+    let joined = parts.join(" ");
+    // 2) Deduplicate repeated trailing word n-grams (2..=8 words, case-insensitive).
+    let mut words: Vec<&str> = joined.split_whitespace().collect();
+    let max_n = (words.len() / 2).min(8);
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let cur_max = (words.len() / 2).min(max_n);
+        for n in (2..=cur_max).rev() {
+            let tail_start = words.len() - n;
+            let prev_start = tail_start - n;
+            let matches = (0..n).all(|i| {
+                words[prev_start + i].to_lowercase() == words[tail_start + i].to_lowercase()
+            });
+            if matches {
+                words.truncate(tail_start);
+                changed = true;
+                break;
+            }
+        }
+    }
+    words.join(" ")
 }
 
 fn collapse_spaces(input: &str) -> String {

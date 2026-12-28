@@ -80,20 +80,77 @@ fn rename_file_on_disk(
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or_else(|| job.format_profile.target_container().extension());
+    let clean_stem = strip_matching_extension(clean, ext);
+    let old_stem = existing_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned());
 
-    let direct_target = parent.join(format!("{}.{}", clean.as_str(), ext));
-    if paths_match_ignore_case(existing_path, &direct_target) {
+    let direct_target = parent.join(format!("{}.{}", clean_stem.as_str(), ext));
+    let final_target = if paths_match_ignore_case(existing_path, &direct_target) {
         if existing_path != direct_target {
             std::fs::rename(existing_path, &direct_target)
                 .map_err(|e| format!("Dosya yeniden adlandırılamadı: {e}"))?;
         }
-        return Ok(direct_target);
+        direct_target
+    } else {
+        let unique_target = allocate_unique_output_path(parent, &clean_stem, ext);
+        std::fs::rename(existing_path, &unique_target)
+            .map_err(|e| format!("Dosya yeniden adlandırılamadı: {e}"))?;
+        unique_target
+    };
+
+    if let (Some(old_s), Some(new_s)) = (
+        old_stem,
+        final_target
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned()),
+    ) {
+        if old_s != new_s {
+            rename_matching_sidecar_srts(parent, &old_s, &new_s);
+        }
     }
 
-    let unique_target = allocate_unique_output_path(parent, clean, ext);
-    std::fs::rename(existing_path, &unique_target)
-        .map_err(|e| format!("Dosya yeniden adlandırılamadı: {e}"))?;
-    Ok(unique_target)
+    Ok(final_target)
+}
+
+fn strip_matching_extension(clean: &SanitizedFilename, ext: &str) -> SanitizedFilename {
+    let suffix = format!(".{ext}");
+    let raw = clean.as_str();
+    if raw.len() > suffix.len() && raw[raw.len() - suffix.len()..].eq_ignore_ascii_case(&suffix) {
+        let stem = raw[..raw.len() - suffix.len()].trim_matches([' ', '.']);
+        if !stem.is_empty() {
+            return SanitizedFilename::from_raw(stem);
+        }
+    }
+    clean.clone()
+}
+
+fn rename_matching_sidecar_srts(parent: &Path, old_stem: &str, new_stem: &str) {
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    let old_prefix = format!("{old_stem}.").to_lowercase();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lower = name.to_lowercase();
+        if !lower.starts_with(&old_prefix) || !lower.ends_with(".srt") {
+            continue;
+        }
+        let suffix_with_ext = &name[old_stem.len()..];
+        if suffix_with_ext.len() <= ".srt".len() + 1 {
+            continue;
+        }
+        let target = parent.join(format!("{new_stem}{suffix_with_ext}"));
+        if !target.exists() {
+            if let Err(err) = std::fs::rename(&path, &target) {
+                tracing::warn!(from = %path.display(), to = %target.display(), error = %err, "failed to rename sidecar subtitle");
+            }
+        }
+    }
 }
 
 fn paths_match_ignore_case(a: &Path, b: &Path) -> bool {

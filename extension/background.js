@@ -259,6 +259,43 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   });
 });
 
+function isValidPageSignalUrl(rawUrl, rawBaseUrl, framePageUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return false;
+  let parsed;
+  try { parsed = new URL(rawUrl.trim()); } catch { return false; }
+
+  let frameOrigin = null;
+  if (framePageUrl) {
+    try {
+      const fu = new URL(framePageUrl);
+      if (fu.protocol === 'http:' || fu.protocol === 'https:') frameOrigin = fu.origin;
+    } catch {}
+  }
+
+  if (parsed.protocol === 'blob:') {
+    let inner;
+    try { inner = new URL(parsed.pathname); } catch { return false; }
+    if ((inner.protocol !== 'http:' && inner.protocol !== 'https:') || velaIsPrivateHost(inner.hostname)) return false;
+    if (frameOrigin && inner.origin !== frameOrigin) return false;
+    if (rawBaseUrl) {
+      let bu;
+      try { bu = new URL(String(rawBaseUrl).trim()); } catch { return false; }
+      if ((bu.protocol !== 'http:' && bu.protocol !== 'https:') || velaIsPrivateHost(bu.hostname)) return false;
+      if (frameOrigin && bu.origin !== frameOrigin) return false;
+    }
+    return true;
+  }
+
+  if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || velaIsPrivateHost(parsed.hostname)) return false;
+  if (rawBaseUrl) {
+    let bu;
+    try { bu = new URL(String(rawBaseUrl).trim()); } catch { return false; }
+    if ((bu.protocol !== 'http:' && bu.protocol !== 'https:') || velaIsPrivateHost(bu.hostname)) return false;
+    if (bu.origin !== parsed.origin) return false;
+  }
+  return true;
+}
+
 function sendNative(msg) {
   return new Promise((resolve) => {
     chrome.runtime.sendNativeMessage(HOST, msg, (resp) => {
@@ -306,6 +343,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         await persistTab(tabId);
         if (newlyDetected) notifyTabUpdated(tabId);
       } else if (msg.payload?.kind === 'manifest') {
+        if (!isValidPageSignalUrl(msg.payload.url, msg.payload.baseUrl || null, msg.pageUrl || topUrl || '')) return;
         const body = typeof msg.payload.body === 'string' ? msg.payload.body : null;
         if (body && UTF8_ENCODER.encode(body).length > 192 * 1024) return;
         const promotedHdrs = takePendingXhr(null, tabId, msg.payload.url);
@@ -323,6 +361,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         });
         if (added) await persistTab(tabId);
       } else if (msg.payload?.kind === 'subtitle') {
+        if (!isValidPageSignalUrl(msg.payload.url, null, msg.pageUrl || topUrl || '')) return;
         const promotedHdrs = takePendingXhr(null, tabId, msg.payload.url);
         const added = recordSubtitle(tabId, {
           url: msg.payload.url,

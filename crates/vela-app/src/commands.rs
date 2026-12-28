@@ -30,11 +30,14 @@ pub async fn resolve_url(
     let profile = format_profile.unwrap_or(settings.default_format_profile);
     let prefs = media_preferences_from_settings(&settings);
     let safe_url = SafeHttpUrl::parse(&url).map_err(|e| format!("Geçersiz URL: {e}"))?;
+    safe_url
+        .ensure_public_network()
+        .map_err(|e| format!("Geçersiz veya engellenen URL: {e}"))?;
     let bundle = resolve_media_catalog(
         &safe_url,
         &state.tools,
         &state.process_job,
-        HttpClientConfig::default(),
+        HttpClientConfig::production(),
         profile,
         &prefs,
     )
