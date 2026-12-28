@@ -20,6 +20,17 @@ use crate::segmented::{run_segmented_streams, SegmentedRunOptions};
 
 pub use crate::segmented::{DownloadProgress, DownloadReport, StreamSpec};
 
+struct MasterDownloadOptions<'a> {
+    prefer_mkv_highest: bool,
+    output_dir: &'a Path,
+    progress_tx: &'a watch::Sender<DownloadProgress>,
+    stop_rx: watch::Receiver<StopSignal>,
+    store: Option<Arc<Store>>,
+    job_id: Option<String>,
+    raw_headers: Vec<(String, String)>,
+    scoped_override: Option<ScopedHeaders>,
+}
+
 #[derive(Debug, Clone)]
 pub struct HlsInspection {
     pub is_master: bool,
@@ -176,15 +187,18 @@ impl HlsEngine {
             .await?;
         match parse_hls_manifest(&v_doc.final_url, &v_doc.bytes)? {
             ValidatedManifest::Master(_) if audio_url.is_none() => {
-                self.resolve_and_download_master_controlled(
+                self.resolve_and_download_master_with_scoped(
                     video_url,
-                    false,
-                    output_dir,
-                    progress_tx,
-                    stop_rx,
-                    store,
-                    job_id,
-                    video_raw_headers,
+                    MasterDownloadOptions {
+                        prefer_mkv_highest: false,
+                        output_dir,
+                        progress_tx,
+                        stop_rx,
+                        store,
+                        job_id,
+                        raw_headers: video_raw_headers,
+                        scoped_override: v_scoped,
+                    },
                 )
                 .await
             }
@@ -264,8 +278,30 @@ impl HlsEngine {
         job_id: Option<String>,
         raw_headers: Vec<(String, String)>,
     ) -> Result<DownloadReport, EngineError> {
+        self.resolve_and_download_master_with_scoped(
+            master_url,
+            MasterDownloadOptions {
+                prefer_mkv_highest,
+                output_dir,
+                progress_tx,
+                stop_rx,
+                store,
+                job_id,
+                raw_headers,
+                scoped_override: self.scoped_headers.clone(),
+            },
+        )
+        .await
+    }
+
+    async fn resolve_and_download_master_with_scoped(
+        &self,
+        master_url: &SafeHttpUrl,
+        opts: MasterDownloadOptions<'_>,
+    ) -> Result<DownloadReport, EngineError> {
+        let master_scoped = opts.scoped_override;
         let master_doc = self
-            .fetch_manifest_bytes(master_url, self.scoped_headers.as_ref())
+            .fetch_manifest_bytes(master_url, master_scoped.as_ref())
             .await?;
         let ValidatedManifest::Master(master) =
             parse_hls_manifest(&master_doc.final_url, &master_doc.bytes)?
@@ -284,7 +320,7 @@ impl HlsEngine {
                     .as_deref()
                     .is_some_and(|c| c.to_ascii_lowercase().contains("avc1"));
                 (
-                    !prefer_mkv_highest && is_h264,
+                    !opts.prefer_mkv_highest && is_h264,
                     v.resolution.map_or(0, |(_, h)| h),
                     v.bandwidth,
                 )
@@ -292,7 +328,7 @@ impl HlsEngine {
             .ok_or_else(|| EngineError::StreamAborted("no variants in master".to_string()))?;
 
         let video_doc = self
-            .fetch_manifest_bytes(&best.url, self.scoped_headers.as_ref())
+            .fetch_manifest_bytes(&best.url, master_scoped.as_ref())
             .await?;
         let ValidatedManifest::Media(video_media) =
             parse_hls_manifest(&video_doc.final_url, &video_doc.bytes)?
@@ -306,18 +342,18 @@ impl HlsEngine {
         let mut specs = vec![build_hls_spec(
             StreamKind::Video,
             video_media,
-            output_dir.join("video"),
+            opts.output_dir.join("video"),
             &video_doc.final_url,
             &request_origin,
-            raw_headers.clone(),
-            self.scoped_headers.clone(),
-            &store,
-            &job_id,
+            opts.raw_headers.clone(),
+            master_scoped.clone(),
+            &opts.store,
+            &opts.job_id,
         )];
 
         if let Some(audio) = &best.paired_audio {
             let audio_doc = self
-                .fetch_manifest_bytes(&audio.url, self.scoped_headers.as_ref())
+                .fetch_manifest_bytes(&audio.url, master_scoped.as_ref())
                 .await?;
             let ValidatedManifest::Media(audio_media) =
                 parse_hls_manifest(&audio_doc.final_url, &audio_doc.bytes)?
@@ -329,17 +365,17 @@ impl HlsEngine {
             specs.push(build_hls_spec(
                 StreamKind::Audio,
                 audio_media,
-                output_dir.join("audio"),
+                opts.output_dir.join("audio"),
                 &audio_doc.final_url,
                 &request_origin,
-                raw_headers,
-                self.scoped_headers.clone(),
-                &store,
-                &job_id,
+                opts.raw_headers,
+                master_scoped,
+                &opts.store,
+                &opts.job_id,
             ));
         }
 
-        self.download_streams_controlled(specs, progress_tx, stop_rx, 0.0)
+        self.download_streams_controlled(specs, opts.progress_tx, opts.stop_rx, 0.0)
             .await
     }
 

@@ -1,7 +1,9 @@
+use std::io::Read;
 use std::str::FromStr;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RANGE};
+use flate2::read::{GzDecoder, ZlibDecoder};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue, CONTENT_ENCODING, RANGE};
 use reqwest::{Certificate, Client, Response};
 use tokio::sync::watch;
 use vela_core::url::{SafeHttpUrl, ScopedHeaders};
@@ -9,6 +11,9 @@ use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 use crate::direct_io::cancellable_sleep;
 use crate::error::EngineError;
 use crate::rate_control::{check_stop, StopSignal};
+
+pub const DEFAULT_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const MAX_DECOMPRESSED_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct HttpClientConfig {
@@ -32,6 +37,7 @@ impl Default for HttpClientConfig {
 pub fn build_http_client(config: &HttpClientConfig) -> Result<Client, EngineError> {
     let mut builder = Client::builder()
         .use_rustls_tls()
+        .user_agent(DEFAULT_USER_AGENT)
         .http2_adaptive_window(true)
         .pool_max_idle_per_host(8)
         .connect_timeout(config.connect_timeout)
@@ -77,13 +83,15 @@ pub async fn get_with_scoped_redirects_resolved(
         }
 
         if let Some(scoped) = scoped_headers {
+            let mut header_map = HeaderMap::new();
             for (name, value) in scoped.headers_for(&current) {
                 if let (Ok(h_name), Ok(h_val)) =
                     (HeaderName::from_str(&name), HeaderValue::from_str(&value))
                 {
-                    req = req.header(h_name, h_val);
+                    header_map.insert(h_name, h_val);
                 }
             }
+            req = req.headers(header_map);
         }
 
         let resp = req.send().await?;
@@ -106,8 +114,14 @@ pub async fn get_with_scoped_redirects_resolved(
 
 pub fn parse_retry_after(headers: &HeaderMap, max_secs: u64) -> Option<Duration> {
     let raw = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
-    let secs = raw.trim().parse::<u64>().ok()?;
-    Some(Duration::from_secs(secs.clamp(1, max_secs.max(1))))
+    let trimmed = raw.trim();
+    let max_clamped = max_secs.max(1);
+    if let Ok(secs) = trimmed.parse::<u64>() {
+        return Some(Duration::from_secs(secs.clamp(1, max_clamped)));
+    }
+    let target = httpdate::parse_http_date(trimmed).ok()?;
+    let delta = target.duration_since(SystemTime::now()).ok()?;
+    Some(Duration::from_secs(delta.as_secs().clamp(1, max_clamped)))
 }
 
 pub(crate) struct FetchedManifest {
@@ -128,17 +142,22 @@ pub(crate) async fn fetch_manifest_bytes_with_retry(
             check_stop(rx)?;
         }
         let (resp, final_url) =
-            get_with_scoped_redirects_resolved(client, url, scoped, None).await?;
+            match get_with_scoped_redirects_resolved(client, url, scoped, None).await {
+                Ok(pair) => pair,
+                Err(EngineError::Http(err)) if attempt + 1 < MAX_ATTEMPTS => {
+                    sleep_retry_delay(Duration::from_millis(250 * u64::from(attempt + 1)), stop_rx)
+                        .await?;
+                    let _ = err;
+                    continue;
+                }
+                Err(err) => return Err(err),
+            };
         let status = resp.status();
         if status.as_u16() == 429 || status.as_u16() == 503 || status.is_server_error() {
             if attempt + 1 < MAX_ATTEMPTS {
                 let delay = parse_retry_after(resp.headers(), max_retry_after_secs)
                     .unwrap_or_else(|| Duration::from_secs(u64::from(attempt + 1)));
-                if let Some(rx) = stop_rx {
-                    cancellable_sleep(delay, rx).await?;
-                } else {
-                    tokio::time::sleep(delay).await;
-                }
+                sleep_retry_delay(delay, stop_rx).await?;
                 continue;
             }
             if status.as_u16() == 429 || status.as_u16() == 503 {
@@ -153,10 +172,69 @@ pub(crate) async fn fetch_manifest_bytes_with_retry(
                 url: url.to_string(),
             });
         }
-        let bytes = resp.bytes().await?.to_vec();
+        let content_encoding = resp
+            .headers()
+            .get(CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_ascii_lowercase());
+        let raw_bytes = match resp.bytes().await {
+            Ok(b) => b,
+            Err(err) if attempt + 1 < MAX_ATTEMPTS => {
+                sleep_retry_delay(Duration::from_millis(250 * u64::from(attempt + 1)), stop_rx)
+                    .await?;
+                let _ = err;
+                continue;
+            }
+            Err(err) => return Err(EngineError::Http(err)),
+        };
+        let bytes = decode_manifest_bytes(raw_bytes.as_ref(), content_encoding.as_deref())?;
         return Ok(FetchedManifest { final_url, bytes });
     }
     Err(EngineError::RateLimitExhausted {
         url: url.to_string(),
     })
+}
+
+async fn sleep_retry_delay(
+    delay: Duration,
+    stop_rx: Option<&watch::Receiver<StopSignal>>,
+) -> Result<(), EngineError> {
+    if let Some(rx) = stop_rx {
+        cancellable_sleep(delay, rx).await
+    } else {
+        tokio::time::sleep(delay).await;
+        Ok(())
+    }
+}
+
+fn decode_manifest_bytes(
+    raw: &[u8],
+    content_encoding: Option<&str>,
+) -> Result<Vec<u8>, EngineError> {
+    match content_encoding {
+        Some("gzip" | "x-gzip") => read_bounded(GzDecoder::new(raw)),
+        Some("deflate") => read_bounded(ZlibDecoder::new(raw)),
+        _ => {
+            if raw.len() as u64 > MAX_DECOMPRESSED_MANIFEST_BYTES {
+                return Err(EngineError::StreamAborted(
+                    "manifest exceeds maximum allowed size".to_string(),
+                ));
+            }
+            Ok(raw.to_vec())
+        }
+    }
+}
+
+fn read_bounded<R: Read>(decoder: R) -> Result<Vec<u8>, EngineError> {
+    let mut out = Vec::new();
+    let mut limited = decoder.take(MAX_DECOMPRESSED_MANIFEST_BYTES + 1);
+    limited.read_to_end(&mut out).map_err(|e| {
+        EngineError::StreamAborted(format!("failed to decompress manifest payload: {e}"))
+    })?;
+    if out.len() as u64 > MAX_DECOMPRESSED_MANIFEST_BYTES {
+        return Err(EngineError::StreamAborted(
+            "decompressed manifest exceeds maximum allowed size".to_string(),
+        ));
+    }
+    Ok(out)
 }

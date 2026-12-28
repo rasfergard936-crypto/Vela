@@ -85,21 +85,33 @@ pub async fn execute_job_pipeline(
         ..DownloadProgress::default()
     };
 
+    const MAX_URL_REFRESHES: usize = 2;
     let mut stage_out =
         run_download_stage(&ctx, &work_dir, initial_dl_progress.clone(), &event_tx).await;
-    if let DownloadStageOutcome::Failed(ref err, _) = stage_out {
-        if ctx.resume_plan.is_some() && is_url_expired_error(err) {
-            tracing::info!(job_id = %ctx.job_id, error = %err, "attempting URL refresh on expired resumed job");
-            match refresh_resumed_plan_urls(&ctx, &work_dir).await {
-                Ok(Some(fresh_plan)) => {
-                    ctx.resume_plan = Some(fresh_plan);
-                    stage_out =
-                        run_download_stage(&ctx, &work_dir, initial_dl_progress, &event_tx).await;
-                }
-                Ok(None) => {}
-                Err(refresh_err) => {
-                    tracing::warn!(job_id = %ctx.job_id, error = %refresh_err, "URL refresh failed; checkpoint preserved");
-                }
+    for attempt in 0..MAX_URL_REFRESHES {
+        let DownloadStageOutcome::Failed(ref err, _) = stage_out else {
+            break;
+        };
+        if !is_url_expired_error(err) {
+            break;
+        }
+        tracing::info!(
+            job_id = %ctx.job_id,
+            attempt = attempt + 1,
+            error = %err,
+            "attempting URL refresh on expired download"
+        );
+        match refresh_resumed_plan_urls(&ctx, &work_dir).await {
+            Ok(Some(fresh_plan)) => {
+                ctx.resume_plan = Some(fresh_plan);
+                stage_out =
+                    run_download_stage(&ctx, &work_dir, initial_dl_progress.clone(), &event_tx)
+                        .await;
+            }
+            Ok(None) => break,
+            Err(refresh_err) => {
+                tracing::warn!(job_id = %ctx.job_id, error = %refresh_err, "URL refresh failed; checkpoint preserved");
+                break;
             }
         }
     }
@@ -137,8 +149,7 @@ pub async fn execute_job_pipeline(
                     "preserving work_dir and segment checkpoint after retryable failure"
                 );
             } else {
-                let _ = tokio::fs::remove_dir_all(&work_dir).await;
-                let _ = ctx.store.delete_checkpoint_for_job(&ctx.job_id);
+                cleanup_work_dir_and_checkpoint(&ctx, &work_dir).await;
             }
             return;
         }
@@ -173,7 +184,7 @@ pub async fn execute_job_pipeline(
                 &event_tx,
             )
             .await;
-            let _ = tokio::fs::remove_dir_all(&work_dir).await;
+            cleanup_work_dir_and_checkpoint(&ctx, &work_dir).await;
             return;
         }
     };
@@ -229,7 +240,7 @@ pub async fn execute_job_pipeline(
                     &event_tx,
                 )
                 .await;
-                let _ = tokio::fs::remove_dir_all(&work_dir).await;
+                cleanup_work_dir_and_checkpoint(&ctx, &work_dir).await;
                 return;
             }
             (true, (total_bytes, !expect_video, dest))
@@ -270,7 +281,7 @@ pub async fn execute_job_pipeline(
                         &event_tx,
                     )
                     .await;
-                    let _ = tokio::fs::remove_dir_all(&work_dir).await;
+                    cleanup_work_dir_and_checkpoint(&ctx, &work_dir).await;
                     return;
                 }
             }
@@ -291,7 +302,7 @@ pub async fn execute_job_pipeline(
                 &event_tx,
             )
             .await;
-            let _ = tokio::fs::remove_dir_all(&work_dir).await;
+            cleanup_work_dir_and_checkpoint(&ctx, &work_dir).await;
             return;
         }
     };
@@ -337,7 +348,7 @@ pub async fn execute_job_pipeline(
                 &event_tx,
             )
             .await;
-            let _ = tokio::fs::remove_dir_all(&work_dir).await;
+            cleanup_work_dir_and_checkpoint(&ctx, &work_dir).await;
             return;
         }
     };
@@ -395,6 +406,10 @@ async fn cancel_and_cleanup(
         )
         .await;
     }
+    cleanup_work_dir_and_checkpoint(ctx, work_dir).await;
+}
+
+async fn cleanup_work_dir_and_checkpoint(ctx: &PipelineContext, work_dir: &std::path::Path) {
     let _ = tokio::fs::remove_dir_all(work_dir).await;
     let _ = ctx.store.delete_checkpoint_for_job(&ctx.job_id);
 }

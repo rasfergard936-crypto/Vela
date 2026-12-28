@@ -4,7 +4,9 @@ use std::path::Path;
 use vela_core::manifest::{
     parse_dash_manifest, parse_hls_manifest, MediaPlaylist, ValidatedManifest,
 };
-use vela_core::media_select::{scoped_headers_from_pairs, SelectedStreamPlan};
+use vela_core::media_select::{
+    scoped_headers_from_origin, scoped_headers_from_pairs, SelectedStreamPlan,
+};
 use vela_core::tracks::AudioLanguagePreference;
 use vela_core::types::FormatProfile;
 use vela_core::url::{Origin, SafeHttpUrl};
@@ -40,6 +42,21 @@ pub(crate) async fn refresh_resumed_plan_urls(
     ctx: &PipelineContext,
     work_dir: &Path,
 ) -> Result<Option<ResumedJobPlan>, EngineError> {
+    let streams = ctx.store.list_streams_for_job(&ctx.job_id)?;
+    if streams.is_empty() {
+        return Ok(None);
+    }
+    let first_meta: StreamCheckpointMeta = serde_json::from_str(&streams[0].headers_json)
+        .map_err(|e| EngineError::StreamAborted(format!("corrupt checkpoint meta: {e}")))?;
+
+    let mut refresh_http_config = ctx.http_config.clone();
+    if refresh_http_config.scoped_headers.is_none() && !first_meta.headers.is_empty() {
+        refresh_http_config.scoped_headers = Some(scoped_headers_from_origin(
+            streams[0].request_origin.clone(),
+            &first_meta.headers,
+        ));
+    }
+
     let job = ctx.store.get_job(&ctx.job_id)?;
     let source_url = SafeHttpUrl::parse(&job.source_url)?;
     let audio_pref = parse_persisted_selection(&job)
@@ -50,25 +67,29 @@ pub(crate) async fn refresh_resumed_plan_urls(
         &source_url,
         &ctx.tools,
         &ctx.process_job,
-        ctx.http_config.clone(),
+        refresh_http_config.clone(),
     )
     .await?;
 
-    let streams = ctx.store.list_streams_for_job(&ctx.job_id)?;
-    if streams.is_empty() {
-        return Ok(None);
-    }
+    let is_direct_mode = match &ctx.resume_plan {
+        Some(ResumedJobPlan::DirectRange { .. }) => true,
+        Some(ResumedJobPlan::Segmented { .. }) => false,
+        None => first_meta.mode == "direct_range",
+    };
 
-    match &ctx.resume_plan {
-        Some(ResumedJobPlan::DirectRange { .. }) => {
-            refresh_direct_streams(ctx, &streams, &fresh.plan)?;
-        }
-        Some(ResumedJobPlan::Segmented { .. }) => {
-            let fresh_lists =
-                fetch_fresh_playlists(ctx, &fresh.plan, job.format_profile, audio_pref).await?;
-            refresh_segmented_streams(ctx, &streams, &fresh_lists)?;
-        }
-        None => return Ok(None),
+    if is_direct_mode {
+        refresh_direct_streams(ctx, &streams, &fresh.plan)?;
+    } else {
+        let fresh_lists = fetch_fresh_playlists(
+            ctx,
+            &fresh.plan,
+            job.format_profile,
+            audio_pref,
+            &refresh_http_config,
+            &first_meta.headers,
+        )
+        .await?;
+        refresh_segmented_streams(ctx, &streams, &fresh_lists)?;
     }
 
     let updated_job = ctx.store.get_job(&ctx.job_id)?;
@@ -215,14 +236,21 @@ async fn fetch_fresh_playlists(
     plan: &SelectedStreamPlan,
     profile: FormatProfile,
     audio_pref: AudioLanguagePreference,
+    http_config: &crate::http_client::HttpClientConfig,
+    fallback_headers: &[(String, String)],
 ) -> Result<Vec<FreshPlaylist>, EngineError> {
-    let client = build_http_client(&ctx.http_config)?;
+    let client = build_http_client(http_config)?;
     let stop = Some(&ctx.stop_rx);
     let mut out = Vec::new();
 
     match plan {
         SelectedStreamPlan::HlsMaster { url, headers } => {
-            let scoped = (!headers.is_empty()).then(|| scoped_headers_from_pairs(url, headers));
+            let eff = if headers.is_empty() {
+                fallback_headers
+            } else {
+                headers.as_slice()
+            };
+            let scoped = (!eff.is_empty()).then(|| scoped_headers_from_pairs(url, eff));
             let master_doc =
                 fetch_manifest_bytes_with_retry(&client, url, scoped.as_ref(), 30, stop).await?;
             let ValidatedManifest::Master(master) =
@@ -253,7 +281,7 @@ async fn fetch_fresh_playlists(
                 &client,
                 &best.url,
                 url.origin(),
-                headers,
+                eff,
                 StreamKind::Video,
                 stop,
             )
@@ -266,7 +294,7 @@ async fn fetch_fresh_playlists(
                     &client,
                     &audio.url,
                     url.origin(),
-                    headers,
+                    eff,
                     StreamKind::Audio,
                     stop,
                 )
@@ -282,11 +310,16 @@ async fn fetch_fresh_playlists(
             video_headers,
             audio_headers,
         } => {
+            let v_eff = if video_headers.is_empty() {
+                fallback_headers
+            } else {
+                video_headers.as_slice()
+            };
             if let Some(v_fresh) = fetch_hls_media(
                 &client,
                 video_url,
                 video_url.origin(),
-                video_headers,
+                v_eff,
                 StreamKind::Video,
                 stop,
             )
@@ -295,11 +328,16 @@ async fn fetch_fresh_playlists(
                 out.push(v_fresh);
             }
             if let Some(a_url) = audio_url {
+                let a_eff = if audio_headers.is_empty() {
+                    fallback_headers
+                } else {
+                    audio_headers.as_slice()
+                };
                 if let Some(a_fresh) = fetch_hls_media(
                     &client,
                     a_url,
                     a_url.origin(),
-                    audio_headers,
+                    a_eff,
                     StreamKind::Audio,
                     stop,
                 )
@@ -314,11 +352,16 @@ async fn fetch_fresh_playlists(
             audio_headers,
             ..
         } => {
+            let a_eff = if audio_headers.is_empty() {
+                fallback_headers
+            } else {
+                audio_headers.as_slice()
+            };
             if let Some(a_fresh) = fetch_hls_media(
                 &client,
                 audio_url,
                 audio_url.origin(),
-                audio_headers,
+                a_eff,
                 StreamKind::Audio,
                 stop,
             )
@@ -334,7 +377,12 @@ async fn fetch_fresh_playlists(
             audio_track_id,
             ..
         } => {
-            let scoped = (!headers.is_empty()).then(|| scoped_headers_from_pairs(url, headers));
+            let eff = if headers.is_empty() {
+                fallback_headers
+            } else {
+                headers.as_slice()
+            };
+            let scoped = (!eff.is_empty()).then(|| scoped_headers_from_pairs(url, eff));
             let doc =
                 fetch_manifest_bytes_with_retry(&client, url, scoped.as_ref(), 30, stop).await?;
             let manifest = parse_dash_manifest(&doc.final_url, &doc.bytes)?;
@@ -349,7 +397,7 @@ async fn fetch_fresh_playlists(
                     kind: StreamKind::Video,
                     base_url: doc.final_url.clone(),
                     origin: url.origin(),
-                    headers: headers.clone(),
+                    headers: eff.to_vec(),
                     playlist: v.playlist,
                 });
             }
@@ -358,7 +406,7 @@ async fn fetch_fresh_playlists(
                     kind: StreamKind::Audio,
                     base_url: doc.final_url,
                     origin: url.origin(),
-                    headers: headers.clone(),
+                    headers: eff.to_vec(),
                     playlist: a.playlist,
                 });
             }
@@ -381,7 +429,7 @@ async fn fetch_hls_media(
     kind: StreamKind,
     stop: Option<&tokio::sync::watch::Receiver<crate::rate_control::StopSignal>>,
 ) -> Result<Option<FreshPlaylist>, EngineError> {
-    let scoped = (!headers.is_empty()).then(|| scoped_headers_from_pairs(url, headers));
+    let scoped = (!headers.is_empty()).then(|| scoped_headers_from_origin(origin.clone(), headers));
     let doc = fetch_manifest_bytes_with_retry(client, url, scoped.as_ref(), 30, stop).await?;
     let ValidatedManifest::Media(playlist) = parse_hls_manifest(&doc.final_url, &doc.bytes)? else {
         return Ok(None);

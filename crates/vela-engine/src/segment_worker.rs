@@ -17,9 +17,21 @@ use crate::error::EngineError;
 use crate::http_client::{get_with_scoped_redirects, parse_retry_after};
 use crate::rate_control::{check_stop, BandwidthLimiter, StopSignal};
 
+type KeySlot = Arc<Mutex<Option<[u8; 16]>>>;
+
 #[derive(Debug, Clone, Default)]
 pub struct KeyCache {
-    keys: Arc<Mutex<HashMap<String, [u8; 16]>>>,
+    slots: Arc<Mutex<HashMap<String, KeySlot>>>,
+}
+
+pub(crate) enum KeyFetchFailure {
+    RateLimited {
+        status: u16,
+        retry_after: Option<Duration>,
+    },
+    Expired(EngineError),
+    Transient(EngineError),
+    Fatal(EngineError),
 }
 
 impl KeyCache {
@@ -29,28 +41,88 @@ impl KeyCache {
         key_url: &SafeHttpUrl,
         scoped_headers: Option<&ScopedHeaders>,
     ) -> Result<[u8; 16], EngineError> {
+        self.get_or_fetch_cancellable(client, key_url, scoped_headers, 30, None)
+            .await
+            .map_err(|failure| match failure {
+                KeyFetchFailure::RateLimited { .. } => EngineError::RateLimitExhausted {
+                    url: key_url.to_string(),
+                },
+                KeyFetchFailure::Expired(e)
+                | KeyFetchFailure::Transient(e)
+                | KeyFetchFailure::Fatal(e) => e,
+            })
+    }
+
+    pub(crate) async fn get_or_fetch_cancellable(
+        &self,
+        client: &Client,
+        key_url: &SafeHttpUrl,
+        scoped_headers: Option<&ScopedHeaders>,
+        max_retry_after_secs: u64,
+        stop_rx: Option<&watch::Receiver<StopSignal>>,
+    ) -> Result<[u8; 16], KeyFetchFailure> {
         let cache_key = key_url.as_str().to_string();
-        if let Some(existing) = self.keys.lock().await.get(&cache_key).copied() {
+        let slot = {
+            let mut map = self.slots.lock().await;
+            Arc::clone(
+                map.entry(cache_key.clone())
+                    .or_insert_with(|| Arc::new(Mutex::new(None))),
+            )
+        };
+
+        let mut cached = slot.lock().await;
+        if let Some(existing) = *cached {
             return Ok(existing);
         }
+        if let Some(rx) = stop_rx {
+            check_stop(rx).map_err(KeyFetchFailure::Fatal)?;
+        }
 
-        let resp = get_with_scoped_redirects(client, key_url, scoped_headers, None).await?;
+        let resp = get_with_scoped_redirects(client, key_url, scoped_headers, None)
+            .await
+            .map_err(|err| match err {
+                EngineError::Http(e) => KeyFetchFailure::Transient(EngineError::Http(e)),
+                other => KeyFetchFailure::Fatal(other),
+            })?;
         let status = resp.status();
-        if !status.is_success() {
-            return Err(EngineError::HttpStatus {
-                status: status.as_u16(),
-                url: cache_key,
+        let code = status.as_u16();
+        if code == 429 || code == 503 {
+            let retry_after = parse_retry_after(resp.headers(), max_retry_after_secs);
+            return Err(KeyFetchFailure::RateLimited {
+                status: code,
+                retry_after,
             });
         }
-        let body = resp.bytes().await?;
+        if matches!(code, 401 | 403 | 410) {
+            return Err(KeyFetchFailure::Expired(EngineError::HttpStatus {
+                status: code,
+                url: cache_key,
+            }));
+        }
+        if status.is_server_error() {
+            return Err(KeyFetchFailure::Transient(EngineError::HttpStatus {
+                status: code,
+                url: cache_key,
+            }));
+        }
+        if !status.is_success() {
+            return Err(KeyFetchFailure::Fatal(EngineError::HttpStatus {
+                status: code,
+                url: cache_key,
+            }));
+        }
+        let body = resp
+            .bytes()
+            .await
+            .map_err(|e| KeyFetchFailure::Transient(EngineError::Http(e)))?;
         let key_bytes: [u8; 16] = body.as_ref().try_into().map_err(|_| {
-            EngineError::Decryption(format!(
+            KeyFetchFailure::Fatal(EngineError::Decryption(format!(
                 "expected 16-byte AES-128 key, got {} bytes",
                 body.len()
-            ))
+            )))
         })?;
 
-        self.keys.lock().await.insert(cache_key, key_bytes);
+        *cached = Some(key_bytes);
         Ok(key_bytes)
     }
 }
@@ -200,11 +272,29 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
     let payload = if let Some(seg_key) = req.key {
         let raw_key = match req
             .key_cache
-            .get_or_fetch(req.client, &seg_key.uri, req.scoped_headers)
+            .get_or_fetch_cancellable(
+                req.client,
+                &seg_key.uri,
+                req.scoped_headers,
+                req.max_retry_after_secs,
+                Some(req.stop_rx),
+            )
             .await
         {
             Ok(k) => k,
-            Err(e) => {
+            Err(KeyFetchFailure::RateLimited {
+                status,
+                retry_after,
+            }) => {
+                return SegmentOutcome::RateLimited {
+                    status,
+                    retry_after,
+                };
+            }
+            Err(KeyFetchFailure::Expired(e) | KeyFetchFailure::Fatal(e)) => {
+                return SegmentOutcome::FatalError(e);
+            }
+            Err(KeyFetchFailure::Transient(e)) => {
                 return SegmentOutcome::TransientError {
                     message: format!("AES key fetch failed: {e}"),
                     is_transport: true,

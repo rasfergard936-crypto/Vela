@@ -6,7 +6,7 @@ use tokio::sync::watch;
 use vela_core::manifest::{parse_hls_manifest, ValidatedManifest};
 use vela_core::media_select::scoped_headers_from_pairs;
 use vela_core::subtitle::{merge_webvtt_segments, ttml_to_srt, webvtt_to_srt, SubtitleSourcePlan};
-use vela_core::url::SafeHttpUrl;
+use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 
 use crate::error::EngineError;
 use crate::http_client::{fetch_manifest_bytes_with_retry, get_with_scoped_redirects_resolved};
@@ -39,7 +39,8 @@ pub async fn fetch_subtitles(
             SubtitleSourcePlan::DirectUrl {
                 url, headers, ext, ..
             } => {
-                let raw = fetch_text_with_retry(client, url, headers, stop_rx).await?;
+                let scoped = (!headers.is_empty()).then(|| scoped_headers_from_pairs(url, headers));
+                let raw = fetch_text_with_retry(client, url, scoped.as_ref(), stop_rx).await?;
                 normalize_to_srt(&raw, ext)
             }
             SubtitleSourcePlan::HlsPlaylist {
@@ -67,7 +68,8 @@ pub async fn fetch_subtitles(
                 let mut seg_texts = Vec::with_capacity(media.segments.len());
                 for seg in &media.segments {
                     check_stop(stop_rx)?;
-                    let t = fetch_text_with_retry(client, &seg.url, headers, stop_rx).await?;
+                    let t =
+                        fetch_text_with_retry(client, &seg.url, scoped.as_ref(), stop_rx).await?;
                     seg_texts.push(t);
                 }
                 let refs: Vec<&str> = seg_texts.iter().map(String::as_str).collect();
@@ -79,10 +81,19 @@ pub async fn fetch_subtitles(
                 ext,
                 ..
             } => {
+                let scoped = if headers.is_empty() {
+                    None
+                } else {
+                    playlist
+                        .segments
+                        .first()
+                        .map(|s| scoped_headers_from_pairs(&s.url, headers))
+                };
                 let mut seg_texts = Vec::with_capacity(playlist.segments.len());
                 for seg in &playlist.segments {
                     check_stop(stop_rx)?;
-                    let t = fetch_text_with_retry(client, &seg.url, headers, stop_rx).await?;
+                    let t =
+                        fetch_text_with_retry(client, &seg.url, scoped.as_ref(), stop_rx).await?;
                     seg_texts.push(t);
                 }
                 if ext.eq_ignore_ascii_case("ttml") {
@@ -181,14 +192,13 @@ pub async fn copy_ytdlp_sidecar_subtitles(
 async fn fetch_text_with_retry(
     client: &Client,
     url: &SafeHttpUrl,
-    headers: &[(String, String)],
+    scoped: Option<&ScopedHeaders>,
     stop_rx: &watch::Receiver<StopSignal>,
 ) -> Result<String, EngineError> {
-    let scoped = (!headers.is_empty()).then(|| scoped_headers_from_pairs(url, headers));
     let mut last_err = None;
     for attempt in 0..3u32 {
         check_stop(stop_rx)?;
-        match get_with_scoped_redirects_resolved(client, url, scoped.as_ref(), None).await {
+        match get_with_scoped_redirects_resolved(client, url, scoped, None).await {
             Ok((resp, _)) => {
                 if resp.status().is_success() {
                     let bytes = resp.bytes().await?;
