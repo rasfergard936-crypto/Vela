@@ -42,17 +42,11 @@ impl Drop for TempDirGuard {
 
 #[tokio::test]
 async fn ffmpeg_single_pass_mux_and_fast_ffprobe_verify() {
-    let local_app_data = std::env::var("LOCALAPPDATA").unwrap();
-    let ffmpeg = PathBuf::from(&local_app_data)
-        .join("Vela")
-        .join("bin")
-        .join("ffmpeg.exe");
-    let ffprobe = PathBuf::from(&local_app_data)
-        .join("Vela")
-        .join("bin")
-        .join("ffprobe.exe");
-    assert!(ffmpeg.exists(), "missing ffmpeg.exe at {ffmpeg:?}");
-    assert!(ffprobe.exists(), "missing ffprobe.exe at {ffprobe:?}");
+    let paths = vela_tools::paths::ToolPaths::default_data_dir().expect("tool paths");
+    let ffmpeg = paths.ffmpeg.clone();
+    let ffprobe = paths.ffprobe.clone();
+    assert!(ffmpeg.exists(), "missing ffmpeg at {ffmpeg:?}");
+    assert!(ffprobe.exists(), "missing ffprobe at {ffprobe:?}");
 
     let temp = TempDirGuard::new("smoke").unwrap();
     let gen_dir = temp.path().join("gen");

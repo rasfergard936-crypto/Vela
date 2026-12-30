@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
+use vela_core::platform::{FFMPEG_EXE_NAME, FFPROBE_EXE_NAME};
+use xz2::read::XzDecoder;
 use zip::ZipArchive;
 
 use crate::error::ToolError;
@@ -91,11 +93,75 @@ pub fn extract_ffmpeg_bins_from_zip(zip_bytes: &[u8], bin_dir: &Path) -> Result<
     Ok(())
 }
 
+/// Extracts `ffmpeg` and `ffprobe` from the BtbN `.tar.xz` Linux release archive.
+pub fn extract_ffmpeg_bins_from_tar_xz(
+    archive_bytes: &[u8],
+    bin_dir: &Path,
+) -> Result<(), ToolError> {
+    std::fs::create_dir_all(bin_dir)?;
+    let decoder = XzDecoder::new(Cursor::new(archive_bytes));
+    let mut archive = tar::Archive::new(decoder);
+    let mut found_ffmpeg = false;
+    let mut found_ffprobe = false;
+
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let path = entry.path()?.into_owned();
+        let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let target = if file_name == FFMPEG_EXE_NAME {
+            found_ffmpeg = true;
+            bin_dir.join(FFMPEG_EXE_NAME)
+        } else if file_name == FFPROBE_EXE_NAME {
+            found_ffprobe = true;
+            bin_dir.join(FFPROBE_EXE_NAME)
+        } else {
+            continue;
+        };
+
+        let mut contents = Vec::new();
+        entry.read_to_end(&mut contents)?;
+        write_atomic_sync_exec(&target, &contents)?;
+    }
+
+    if !found_ffmpeg || !found_ffprobe {
+        return Err(ToolError::ToolMissing(format!(
+            "archive did not contain both {FFMPEG_EXE_NAME} and {FFPROBE_EXE_NAME}"
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) fn write_atomic_sync(target: &Path, data: &[u8]) -> std::io::Result<()> {
+    write_atomic_sync_with_mode(target, data, false)
+}
+
+/// Atomically writes an executable tool binary (mode `0755` on Unix).
+pub(crate) fn write_atomic_sync_exec(target: &Path, data: &[u8]) -> std::io::Result<()> {
+    write_atomic_sync_with_mode(target, data, true)
+}
+
+fn write_atomic_sync_with_mode(
+    target: &Path,
+    data: &[u8],
+    executable: bool,
+) -> std::io::Result<()> {
     let mut part_os = target.as_os_str().to_os_string();
     part_os.push(".part");
     let part = PathBuf::from(part_os);
     std::fs::write(&part, data)?;
+    #[cfg(unix)]
+    if executable {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(err) = std::fs::set_permissions(&part, std::fs::Permissions::from_mode(0o755)) {
+            let _ = std::fs::remove_file(&part);
+            return Err(err);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = executable;
     for attempt in 0..6u32 {
         match std::fs::rename(&part, target) {
             Ok(()) => return Ok(()),

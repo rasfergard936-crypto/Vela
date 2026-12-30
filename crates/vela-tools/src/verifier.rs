@@ -5,8 +5,10 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use tokio::process::Command;
 
+use vela_core::platform::FFPROBE_EXE_NAME;
+
 use crate::error::ToolError;
-use crate::win_job::{ProcessJob, CREATE_NO_WINDOW};
+use crate::win_job::ProcessJob;
 
 const VERIFY_TIMEOUT_SECS: u64 = 25;
 
@@ -65,7 +67,7 @@ pub async fn verify_media_fast(
 ) -> Result<VerifyReport, ToolError> {
     if !ffprobe_path.is_file() {
         return Err(ToolError::ToolMissing(format!(
-            "ffprobe.exe not found at {}",
+            "{FFPROBE_EXE_NAME} not found at {}",
             ffprobe_path.display()
         )));
     }
@@ -92,29 +94,40 @@ pub async fn verify_media_fast(
     .stdout(Stdio::piped())
     .stderr(Stdio::piped())
     .kill_on_drop(true);
-
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    job.configure_command(&mut cmd);
 
     let mut child = cmd.spawn()?;
-    if let Some(pid) = child.id() {
+    let child_pid = child.id();
+    if let Some(pid) = child_pid {
         if let Err(err) = job.assign_pid(pid) {
             let _ = child.kill().await;
             return Err(err);
         }
     }
 
-    let output = tokio::time::timeout(
+    let wait_result = tokio::time::timeout(
         Duration::from_secs(VERIFY_TIMEOUT_SECS),
         child.wait_with_output(),
     )
-    .await
-    .map_err(|_| ToolError::Timeout {
-        tool: "ffprobe.exe".to_string(),
-        secs: VERIFY_TIMEOUT_SECS,
-    })??;
+    .await;
+    let output = match wait_result {
+        Ok(res) => {
+            if let Some(pid) = child_pid {
+                job.release_pid(pid);
+            }
+            res?
+        }
+        Err(_) => {
+            if let Some(pid) = child_pid {
+                job.terminate_pid(pid);
+                job.release_pid(pid);
+            }
+            return Err(ToolError::Timeout {
+                tool: FFPROBE_EXE_NAME.to_string(),
+                secs: VERIFY_TIMEOUT_SECS,
+            });
+        }
+    };
 
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();

@@ -77,7 +77,7 @@ fn parses_ytdlp_json_fixture_and_rejects_drm() {
 
 #[tokio::test]
 async fn single_pass_mux_and_fast_ffprobe_verify_under_one_second() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("mux_verify").expect("temp dir");
     let gen = temp.path().join("gen");
@@ -274,7 +274,7 @@ fn build_resolve_args_passes_js_runtimes_and_omits_no_warnings() {
 
 #[tokio::test]
 async fn mux_single_pass_cancellable_aborts_and_cleans_temp_file() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("mux_cancel").expect("temp dir");
     let gen = temp.path().join("gen");

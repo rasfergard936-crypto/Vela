@@ -62,7 +62,7 @@ async fn start_routes_cdn(
 
 #[tokio::test]
 async fn resolve_media_url_handles_direct_mp4_and_hls_headlessly() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let job_obj = ProcessJob::new().expect("job obj");
     let mut routes = HashMap::new();
     routes.insert(
@@ -94,7 +94,7 @@ async fn resolve_media_url_handles_direct_mp4_and_hls_headlessly() {
 
 #[tokio::test]
 async fn silent_video_via_ytdlp_fallback_completes_without_being_deleted() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let temp = TempDirGuard::new("silent_fb").expect("temp");
     let gen = temp.path().join("gen");
     let out_dir = temp.path().join("out");

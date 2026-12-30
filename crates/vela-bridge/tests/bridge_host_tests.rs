@@ -416,3 +416,92 @@ fn merge_registered_extension_ids_preserves_existing_and_deduplicates() {
         merge_registered_extension_ids(&[first.clone(), second.as_str().to_string()], &second);
     assert_eq!(dedup.len(), 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn unix_native_host_registration_writes_browser_manifests_under_xdg_config_home() {
+    use vela_bridge::registry::{
+        query_registration_status_in_config_home, register_native_host_in_config_home,
+        unregister_native_host_in_config_home, NativeHostManifest,
+    };
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let root = std::env::temp_dir().join(format!("vela_nmh_unix_{nanos}"));
+    let data_dir = root.join("data");
+    let config_home = root.join("config");
+    let bin_dir = root.join("bin");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(config_home.join("google-chrome")).unwrap();
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let bridge_exe = bin_dir.join("vela-bridge");
+    std::fs::write(&bridge_exe, b"stub").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bridge_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let ext_id = ChromeExtensionId::parse("abcdefghijklmnopponmlkjihgfedcba").unwrap();
+    let status = register_native_host_in_config_home(&data_dir, &bridge_exe, &ext_id, &config_home)
+        .expect("register");
+    assert!(status.chrome_registered);
+    assert!(!status.edge_registered);
+    assert!(status.is_registered());
+
+    let chrome_manifest_path = config_home
+        .join("google-chrome")
+        .join("NativeMessagingHosts")
+        .join("com.vela.bridge.json");
+    let raw = std::fs::read_to_string(&chrome_manifest_path).expect("chrome manifest");
+    let parsed: NativeHostManifest = serde_json::from_str(&raw).expect("parse manifest");
+    assert_eq!(parsed.path, bridge_exe.to_string_lossy());
+    assert_eq!(parsed.allowed_origins.len(), 1);
+    // Browsers that are not installed are not touched.
+    assert!(!config_home
+        .join("chromium")
+        .join("NativeMessagingHosts")
+        .join("com.vela.bridge.json")
+        .exists());
+
+    let queried = query_registration_status_in_config_home(&data_dir, &config_home).unwrap();
+    assert!(queried.chrome_registered);
+    assert!(queried.manifest_exists);
+    assert_eq!(queried.extension_ids, vec![ext_id.as_str().to_string()]);
+
+    let removed = unregister_native_host_in_config_home(&data_dir, &config_home).unwrap();
+    assert!(!removed.chrome_registered);
+    assert!(!removed.manifest_exists);
+    assert!(!removed.is_registered());
+    assert!(!chrome_manifest_path.exists());
+
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_native_host_registration_rejects_non_executable_bridge() {
+    use std::os::unix::fs::PermissionsExt;
+    use vela_bridge::registry::register_native_host_in_config_home;
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let root = std::env::temp_dir().join(format!("vela_nmh_noexec_{nanos}"));
+    let data_dir = root.join("data");
+    let config_home = root.join("config");
+    let bin_dir = root.join("bin");
+    std::fs::create_dir_all(&data_dir).unwrap();
+    std::fs::create_dir_all(config_home.join("google-chrome")).unwrap();
+    std::fs::create_dir_all(&bin_dir).unwrap();
+    let bridge_exe = bin_dir.join("vela-bridge");
+    std::fs::write(&bridge_exe, b"stub").unwrap();
+    std::fs::set_permissions(&bridge_exe, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let ext_id = ChromeExtensionId::parse("abcdefghijklmnopponmlkjihgfedcba").unwrap();
+    assert!(
+        register_native_host_in_config_home(&data_dir, &bridge_exe, &ext_id, &config_home).is_err()
+    );
+
+    let _ = std::fs::remove_dir_all(root);
+}

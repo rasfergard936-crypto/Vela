@@ -55,7 +55,7 @@ async fn resume_on_403_preserves_checkpoint_when_refresh_fails_and_recovers_when
     let gen_dir = temp.path().join("gen");
     std::fs::create_dir_all(&out_dir).expect("out");
     std::fs::create_dir_all(&gen_dir).expect("gen");
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let seg_ts = gen_dir.join("seg.ts");
     assert!(Command::new(&paths.ffmpeg)
         .args([
@@ -280,7 +280,7 @@ async fn fresh_download_refreshes_on_mid_flight_403_preserving_headers_and_compl
     let gen_dir = temp.path().join("gen");
     std::fs::create_dir_all(&out_dir).expect("out");
     std::fs::create_dir_all(&gen_dir).expect("gen");
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let ts_bytes = generate_tiny_ts(&paths.ffmpeg, &gen_dir.join("seg.ts"));
 
     let manifest_hits = Arc::new(AtomicUsize::new(0));
@@ -439,7 +439,7 @@ async fn mux_failure_clears_stale_sqlite_checkpoint_alongside_work_dir() {
     let temp = TempDirGuard::new("mux_fail_ckpt").expect("temp");
     let out_dir = temp.path().join("out");
     std::fs::create_dir_all(&out_dir).expect("out");
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
 
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let addr = listener.local_addr().expect("addr");

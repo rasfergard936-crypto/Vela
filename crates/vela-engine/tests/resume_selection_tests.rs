@@ -105,7 +105,7 @@ async fn resolve_bridge_catalog_preserves_inline_dash_xml_across_selection_chang
     </AdaptationSet>
   </Period>
 </MPD>"#;
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let pjob = ProcessJob::new().expect("process job");
     let prefs = MediaPreferences::default();
 
@@ -170,7 +170,7 @@ async fn resolve_bridge_catalog_preserves_inline_dash_xml_across_selection_chang
 
 #[tokio::test]
 async fn checkpointed_resume_preserves_subtitles_audio_meta_and_mkv_container() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let temp = TempDirGuard::new("ckpt_subs").expect("temp");
     let gen = temp.path().join("gen");
     let out_dir = temp.path().join("out");
@@ -404,7 +404,7 @@ async fn checkpointed_resume_preserves_subtitles_audio_meta_and_mkv_container() 
 
 #[tokio::test]
 async fn uncheckpointed_retry_and_url_refresh_preserve_selected_quality_and_audio() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let temp = TempDirGuard::new("retry_refresh_sel").expect("temp");
     let gen = temp.path().join("gen");
     let out_dir = temp.path().join("out");

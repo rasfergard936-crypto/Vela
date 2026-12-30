@@ -15,7 +15,9 @@ use vela_store::Store;
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let Some(vela_data_dir) = resolve_vela_data_dir() else {
-        eprintln!("LOCALAPPDATA environment variable is missing");
+        eprintln!(
+            "Vela data directory could not be resolved (set LOCALAPPDATA on Windows, or XDG_DATA_HOME/HOME on Unix)"
+        );
         std::process::exit(1);
     };
 
@@ -109,5 +111,12 @@ fn try_handle_cli_command(args: &[String], vela_data_dir: &Path) -> Option<i32> 
 }
 
 fn resolve_vela_data_dir() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|p| PathBuf::from(p).join("Vela"))
+    let local_appdata = std::env::var_os("LOCALAPPDATA");
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME");
+    let home = std::env::var_os("HOME");
+    vela_core::platform::resolve_vela_data_dir(
+        local_appdata.as_deref(),
+        xdg_data_home.as_deref(),
+        home.as_deref(),
+    )
 }

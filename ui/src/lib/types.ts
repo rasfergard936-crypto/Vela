@@ -197,6 +197,7 @@ export interface BridgeStatusDto {
   chrome_registered: boolean;
   edge_registered: boolean;
   bridge_exe_found: boolean;
+  bridge_exe_name: string;
   bridge_exe_path: string | null;
   manifest_path: string;
   extension_ids: string[];

@@ -144,7 +144,7 @@ fn generate_continuous_segments(
 async fn muxes_many_nonzero_pts_mpegts_segments_without_duration_inflation() {
     let ToolPaths {
         ffmpeg, ffprobe, ..
-    } = ToolPaths::default_local_appdata().expect("tool paths");
+    } = ToolPaths::default_data_dir().expect("tool paths");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("muxed_pts").expect("temp");
     let gen = temp.path().join("gen");
@@ -199,7 +199,7 @@ async fn muxes_many_nonzero_pts_mpegts_segments_without_duration_inflation() {
 async fn muxes_separate_continuous_video_and_audio_ts_with_aligned_durations() {
     let ToolPaths {
         ffmpeg, ffprobe, ..
-    } = ToolPaths::default_local_appdata().expect("tool paths");
+    } = ToolPaths::default_data_dir().expect("tool paths");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("separate_pts").expect("temp");
     let v_dir = temp.path().join("video");
@@ -261,7 +261,7 @@ async fn muxes_separate_continuous_video_and_audio_ts_with_aligned_durations() {
 async fn copies_raw_adts_aac_segments_into_mp4_with_adtstoasc() {
     let ToolPaths {
         ffmpeg, ffprobe, ..
-    } = ToolPaths::default_local_appdata().expect("tool paths");
+    } = ToolPaths::default_data_dir().expect("tool paths");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("raw_adts").expect("temp");
     let gen = temp.path().join("gen");
@@ -331,7 +331,7 @@ async fn copies_raw_adts_aac_segments_into_mp4_with_adtstoasc() {
 async fn muxes_discontinuous_ts_segments_through_local_hls_playlist() {
     let ToolPaths {
         ffmpeg, ffprobe, ..
-    } = ToolPaths::default_local_appdata().expect("tool paths");
+    } = ToolPaths::default_data_dir().expect("tool paths");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("discontinuity").expect("temp");
     let segments = generate_continuous_segments(&ffmpeg, &temp.path().join("gen"), "d", true);
@@ -377,7 +377,7 @@ async fn muxes_discontinuous_ts_segments_through_local_hls_playlist() {
 async fn muxes_separate_mp3_in_ts_audio_into_mp4_without_adtstoasc_crash() {
     let ToolPaths {
         ffmpeg, ffprobe, ..
-    } = ToolPaths::default_local_appdata().expect("tool paths");
+    } = ToolPaths::default_data_dir().expect("tool paths");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("mp3_in_ts").expect("temp");
     let v_segments = generate_continuous_segments(&ffmpeg, &temp.path().join("video"), "v", true);
@@ -469,7 +469,7 @@ async fn muxes_separate_mp3_in_ts_audio_into_mp4_without_adtstoasc_crash() {
 async fn muxes_png_prefixed_fake_header_ts_segments_into_valid_mp4() {
     let ToolPaths {
         ffmpeg, ffprobe, ..
-    } = ToolPaths::default_local_appdata().expect("tool paths");
+    } = ToolPaths::default_data_dir().expect("tool paths");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("png_prefixed_ts").expect("temp");
     let gen = temp.path().join("gen");

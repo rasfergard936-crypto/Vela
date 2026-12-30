@@ -7,8 +7,10 @@ use vela_core::media_select::{select_media_plan_for_profile, RawMediaInfo, Resol
 use vela_core::types::FormatProfile;
 use vela_core::url::SafeHttpUrl;
 
+use vela_core::platform::YTDLP_EXE_NAME;
+
 use crate::error::ToolError;
-use crate::win_job::{ProcessJob, CREATE_NO_WINDOW};
+use crate::win_job::ProcessJob;
 
 const RESOLVE_TIMEOUT_SECS: u64 = 45;
 
@@ -102,21 +104,35 @@ pub fn detect_js_runtimes() -> Vec<DetectedJsRuntime> {
 }
 
 fn append_standard_runtime_dirs(dirs: &mut Vec<PathBuf>) {
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let base = PathBuf::from(local);
-        dirs.push(base.join("Vela").join("bin"));
-        dirs.push(base.join("Programs").join("nodejs"));
-        dirs.push(base.join("Programs").join("quickjs"));
-    }
-    if let Some(profile) = std::env::var_os("USERPROFILE") {
-        let base = PathBuf::from(profile);
-        dirs.push(base.join(".deno").join("bin"));
-        dirs.push(base.join(".bun").join("bin"));
-    }
-    for var in ["ProgramFiles", "ProgramFiles(x86)"] {
-        if let Some(pf) = std::env::var_os(var) {
-            dirs.push(PathBuf::from(pf).join("nodejs"));
+    #[cfg(windows)]
+    {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let base = PathBuf::from(local);
+            dirs.push(base.join("Vela").join("bin"));
+            dirs.push(base.join("Programs").join("nodejs"));
+            dirs.push(base.join("Programs").join("quickjs"));
         }
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            let base = PathBuf::from(profile);
+            dirs.push(base.join(".deno").join("bin"));
+            dirs.push(base.join(".bun").join("bin"));
+        }
+        for var in ["ProgramFiles", "ProgramFiles(x86)"] {
+            if let Some(pf) = std::env::var_os(var) {
+                dirs.push(PathBuf::from(pf).join("nodejs"));
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dirs;
+        if let Some(home) = std::env::var_os("HOME") {
+            let base = PathBuf::from(home);
+            dirs.push(base.join(".deno").join("bin"));
+            dirs.push(base.join(".bun").join("bin"));
+            dirs.push(base.join(".local").join("bin"));
+        }
+        dirs.push(PathBuf::from("/usr/local/bin"));
     }
 }
 
@@ -167,7 +183,7 @@ pub async fn resolve_raw_info(
 ) -> Result<RawMediaInfo, ToolError> {
     if !yt_dlp_path.is_file() {
         return Err(ToolError::ToolMissing(format!(
-            "yt-dlp.exe not found at {}",
+            "{YTDLP_EXE_NAME} not found at {}",
             yt_dlp_path.display()
         )));
     }
@@ -190,29 +206,40 @@ pub async fn resolve_raw_info(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    job.configure_command(&mut cmd);
 
     let mut child = cmd.spawn()?;
-    if let Some(pid) = child.id() {
+    let pid = child.id();
+    if let Some(pid) = pid {
         if let Err(err) = job.assign_pid(pid) {
             let _ = child.kill().await;
             return Err(err);
         }
     }
 
-    let output = tokio::time::timeout(
+    let wait_result = tokio::time::timeout(
         Duration::from_secs(RESOLVE_TIMEOUT_SECS),
         child.wait_with_output(),
     )
-    .await
-    .map_err(|_| ToolError::Timeout {
-        tool: "yt-dlp.exe".to_string(),
-        secs: RESOLVE_TIMEOUT_SECS,
-    })??;
+    .await;
+    let output = match wait_result {
+        Ok(res) => {
+            if let Some(pid) = pid {
+                job.release_pid(pid);
+            }
+            res?
+        }
+        Err(_) => {
+            if let Some(pid) = pid {
+                job.terminate_pid(pid);
+                job.release_pid(pid);
+            }
+            return Err(ToolError::Timeout {
+                tool: YTDLP_EXE_NAME.to_string(),
+                secs: RESOLVE_TIMEOUT_SECS,
+            });
+        }
+    };
 
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
     if !stderr.is_empty() {

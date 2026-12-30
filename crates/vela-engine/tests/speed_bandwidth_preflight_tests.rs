@@ -139,7 +139,7 @@ async fn global_bandwidth_limiter_throttles_transfer_below_ceiling() {
 
 #[tokio::test]
 async fn pipeline_executes_ytdlp_fallback_and_verifies_output() {
-    let paths = ToolPaths::default_local_appdata().expect("paths");
+    let paths = ToolPaths::default_data_dir().expect("paths");
     let job_obj = Arc::new(ProcessJob::new().expect("job"));
     let temp = TempDirGuard::new("fb_pipe").expect("temp");
     let gen = temp.path().join("gen");

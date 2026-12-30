@@ -224,7 +224,7 @@ async fn drops_authorization_and_cookie_across_302_cross_origin_in_direct_hls_an
 async fn pipeline_rejects_forbidden_output_dir_before_network_io() {
     let temp = TempDirGuard::new("bad_dir").expect("temp");
     let store = Arc::new(Store::open(&temp.path().join("vela.db")).expect("db"));
-    let paths = ToolPaths::default_local_appdata().expect("paths");
+    let paths = ToolPaths::default_data_dir().expect("paths");
     let job_obj = Arc::new(ProcessJob::new().expect("job"));
 
     let forbidden = PathBuf::from(r"C:\Windows\System32");

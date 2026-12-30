@@ -412,7 +412,7 @@ async fn bridge_catalog_attaches_external_subtitles_and_muxes_end_to_end() {
     use vela_core::tracks::{MediaPreferences, SubtitleDeliveryMode};
     use vela_engine::catalog_resolver::resolve_bridge_catalog;
 
-    let tools = ToolPaths::default_local_appdata().expect("tool paths");
+    let tools = ToolPaths::default_data_dir().expect("tool paths");
     let tmp = TempDirGuard::new("bridge_ext_sub_mux").expect("temp");
     let gen_dir = tmp.path().join("gen");
     let out_dir = tmp.path().join("out");

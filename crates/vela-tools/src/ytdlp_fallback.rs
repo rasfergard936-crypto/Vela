@@ -9,8 +9,10 @@ use vela_core::tracks::SubtitleDeliveryMode;
 use vela_core::types::FormatProfile;
 use vela_core::url::SafeHttpUrl;
 
+use vela_core::platform::YTDLP_EXE_NAME;
+
 use crate::error::ToolError;
-use crate::win_job::{ProcessJob, CREATE_NO_WINDOW};
+use crate::win_job::ProcessJob;
 use crate::ytdlp::{detect_js_runtimes, log_ytdlp_stderr, DetectedJsRuntime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -209,6 +211,39 @@ pub fn parse_ytdlp_progress_line(line: &str) -> Option<YtdlpProgressEvent> {
     })
 }
 
+struct ChildProcessGuard<'a> {
+    job: &'a ProcessJob,
+    pid: u32,
+    armed: bool,
+}
+
+impl<'a> ChildProcessGuard<'a> {
+    fn new(job: &'a ProcessJob, pid: u32) -> Self {
+        Self {
+            job,
+            pid,
+            armed: true,
+        }
+    }
+
+    fn disarm(&mut self) {
+        if self.armed {
+            self.armed = false;
+            self.job.release_pid(self.pid);
+        }
+    }
+}
+
+impl Drop for ChildProcessGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.armed = false;
+            self.job.terminate_pid(self.pid);
+            self.job.release_pid(self.pid);
+        }
+    }
+}
+
 pub async fn download_with_ytdlp_fallback(
     yt_dlp_path: &Path,
     job: &ProcessJob,
@@ -218,7 +253,7 @@ pub async fn download_with_ytdlp_fallback(
 ) -> Result<YtdlpDownloadResult, ToolError> {
     if !yt_dlp_path.is_file() {
         return Err(ToolError::ToolMissing(format!(
-            "yt-dlp.exe not found at {}",
+            "{YTDLP_EXE_NAME} not found at {}",
             yt_dlp_path.display()
         )));
     }
@@ -238,19 +273,17 @@ pub async fn download_with_ytdlp_fallback(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    job.configure_command(&mut cmd);
 
     let mut child = cmd.spawn()?;
-    if let Some(pid) = child.id() {
+    let child_pid = child.id();
+    if let Some(pid) = child_pid {
         if let Err(err) = job.assign_pid(pid) {
             let _ = child.kill().await;
             return Err(err);
         }
     }
+    let mut pid_guard = child_pid.map(|pid| ChildProcessGuard::new(job, pid));
 
     let stdout = child
         .stdout
@@ -277,6 +310,9 @@ pub async fn download_with_ytdlp_fallback(
         tokio::select! {
             sig = wait_ytdlp_stop(&mut stop_rx) => {
                 stop_reason = Some(sig);
+                if let Some(pid) = child_pid {
+                    job.terminate_pid(pid);
+                }
                 let _ = child.kill().await;
                 break;
             }
@@ -295,6 +331,9 @@ pub async fn download_with_ytdlp_fallback(
     }
 
     let status = child.wait().await?;
+    if let Some(guard) = pid_guard.as_mut() {
+        guard.disarm();
+    }
     if stop_reason.is_some() {
         stderr_task.abort();
     }
@@ -406,4 +445,91 @@ async fn find_downloaded_output(work_dir: &Path) -> Result<PathBuf, ToolError> {
         .ok_or_else(|| {
             ToolError::ProcessFailed("yt-dlp fallback produced no output file".to_string())
         })
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    use tokio::sync::{mpsc, watch};
+
+    use super::*;
+
+    struct TempDirGuard(PathBuf);
+
+    impl TempDirGuard {
+        fn new(label: &str) -> std::io::Result<Self> {
+            let nanos = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let dir = std::env::temp_dir().join(format!("vela_fb_unit_{label}_{nanos}"));
+            std::fs::create_dir_all(&dir)?;
+            Ok(Self(dir))
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[tokio::test]
+    async fn releases_pid_when_stdout_read_fails() {
+        let temp = TempDirGuard::new("release_on_error").expect("temp");
+        let script = temp.path().join("fake-yt-dlp.sh");
+        let pid_file = temp.path().join("shell.pid");
+        let body = format!(
+            "#!/bin/sh\necho $$ > '{}'\nprintf '\\377\\376\\n'\nsleep 30\n",
+            pid_file.display()
+        );
+        std::fs::write(&script, body).expect("write fake script");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake script");
+
+        let job = ProcessJob::new().expect("job");
+        let url = SafeHttpUrl::parse("https://example.com/watch?v=1").expect("url");
+        let req = YtdlpDownloadRequest {
+            source_url: url,
+            work_dir: temp.path().join("work"),
+            ffmpeg_path: PathBuf::from("/bin/true"),
+            format_profile: FormatProfile::Mp4Universal,
+            max_bandwidth_bps: None,
+            quality_max_height: None,
+            audio_language: None,
+            audio_prefer_original: true,
+            subtitle_langs: Vec::new(),
+            include_auto_subs: false,
+            subtitle_delivery: SubtitleDeliveryMode::Embed,
+        };
+        let (progress_tx, _progress_rx) = mpsc::channel(4);
+        let (_stop_tx, stop_rx) = watch::channel(YtdlpStopSignal::Running);
+
+        let err = download_with_ytdlp_fallback(&script, &job, &req, progress_tx, stop_rx)
+            .await
+            .expect_err("invalid utf-8 stdout must fail");
+        assert!(matches!(err, ToolError::Io(_)));
+
+        let mut shell_pid = None;
+        for _ in 0..100 {
+            if let Ok(raw) = std::fs::read_to_string(&pid_file) {
+                if let Ok(pid) = raw.trim().parse::<u32>() {
+                    shell_pid = Some(pid);
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let shell_pid = shell_pid.expect("fake yt-dlp wrote its pid");
+        assert!(
+            !job.is_tracking_pid(shell_pid),
+            "failed child pid must be released so ProcessJob drop cannot signal a reused pid"
+        );
+    }
 }

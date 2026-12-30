@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use vela_app::bridge::{build_bridge_resolve_input, build_drm_warning, has_bridge_wakeup_arg};
 use vela_app::commands_bridge::{find_bridge_exe, find_extension_dir};
 use vela_core::bridge::{BridgeAction, BRIDGE_WAKEUP_ARG};
+use vela_core::platform::{BRIDGE_EXE_NAME, VELA_APP_EXE_NAME};
 use vela_store::bridge_inbox::{BridgeInboxRecord, BridgeInboxStatus};
 
 struct TempDirGuard(PathBuf);
@@ -31,9 +32,9 @@ impl Drop for TempDirGuard {
 #[test]
 fn detects_bridge_wakeup_argument_only_when_explicitly_present() {
     assert!(!has_bridge_wakeup_arg(&[]));
-    assert!(!has_bridge_wakeup_arg(&["Vela.exe".to_string()]));
+    assert!(!has_bridge_wakeup_arg(&[VELA_APP_EXE_NAME.to_string()]));
     assert!(has_bridge_wakeup_arg(&[
-        "Vela.exe".to_string(),
+        VELA_APP_EXE_NAME.to_string(),
         BRIDGE_WAKEUP_ARG.to_string(),
     ]));
 }
@@ -48,15 +49,25 @@ fn locates_bridge_exe_and_extension_dir_from_sibling_or_workspace_layout() {
 
     assert!(find_bridge_exe(&exe_dir, &data_dir).is_none());
 
-    let data_bridge = data_dir.join("vela-bridge.exe");
+    let data_bridge = data_dir.join(BRIDGE_EXE_NAME);
     std::fs::write(&data_bridge, b"stub").expect("write data bridge");
+    if cfg!(unix) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&data_bridge, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod data bridge");
+    }
     assert_eq!(
         find_bridge_exe(&exe_dir, &data_dir).as_deref(),
         Some(data_bridge.as_path())
     );
 
-    let sibling_bridge = exe_dir.join("vela-bridge.exe");
+    let sibling_bridge = exe_dir.join(BRIDGE_EXE_NAME);
     std::fs::write(&sibling_bridge, b"stub").expect("write sibling");
+    if cfg!(unix) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&sibling_bridge, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod sibling");
+    }
     assert_eq!(
         find_bridge_exe(&exe_dir, &data_dir).as_deref(),
         Some(sibling_bridge.as_path())
@@ -73,6 +84,23 @@ fn locates_bridge_exe_and_extension_dir_from_sibling_or_workspace_layout() {
     assert_eq!(
         find_extension_dir(&target_release).as_deref(),
         Some(ext_dir.as_path())
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn ignores_non_executable_bridge_binary_on_unix() {
+    let tmp = TempDirGuard::new("non_exec").expect("temp");
+    let exe_dir = tmp.path().join("bin_out");
+    let data_dir = tmp.path().join("data");
+    std::fs::create_dir_all(&exe_dir).expect("mkdir exe_dir");
+    std::fs::create_dir_all(&data_dir).expect("mkdir data_dir");
+
+    let sibling_bridge = exe_dir.join(BRIDGE_EXE_NAME);
+    std::fs::write(&sibling_bridge, b"stub").expect("write sibling");
+    assert!(
+        find_bridge_exe(&exe_dir, &data_dir).is_none(),
+        "a non-executable bridge file cannot be launched by browsers on Unix"
     );
 }
 

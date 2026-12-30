@@ -44,7 +44,7 @@ fn reports_positive_disk_space_even_for_nonexistent_nested_subdir() {
 
 #[tokio::test]
 async fn muxes_mkv_and_audio_m4a_and_mp3_profiles_in_single_pass() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("mux_profiles").expect("temp dir");
     let gen = temp.path().join("gen");

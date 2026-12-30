@@ -19,6 +19,7 @@ pub(crate) mod media_scoring_pick;
 pub mod media_select;
 pub mod media_types;
 pub mod path;
+pub mod platform;
 pub mod progress;
 pub mod segment_probe;
 pub mod state;

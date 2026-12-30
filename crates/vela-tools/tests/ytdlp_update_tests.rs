@@ -73,11 +73,44 @@ fn parse_ytdlp_update_output_handles_up_to_date_updated_and_failure() {
 #[tokio::test]
 async fn update_ytdlp_rejects_missing_binary() {
     let job = ProcessJob::new().expect("job");
-    let missing = std::env::temp_dir().join("vela_nonexistent_yt_dlp_update.exe");
+    let missing = std::env::temp_dir().join(format!(
+        "vela_nonexistent_yt_dlp_update{}",
+        vela_core::platform::EXE_SUFFIX
+    ));
     let err = update_ytdlp(&missing, &job, None)
         .await
         .expect_err("missing tool");
     assert!(matches!(err, ToolError::ToolMissing(_)));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn update_ytdlp_runs_under_process_job_and_streams_progress() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempDirGuard::new("mock_sh").expect("temp dir");
+    let script = temp.path().join("mock-ytdlp");
+    std::fs::write(
+        &script,
+        "#!/bin/sh\necho 'Current version: stable@2026.03.13'\necho 'Latest version: stable@2026.03.13'\necho 'yt-dlp is up to date (stable@2026.03.13)'\n",
+    )
+    .expect("write script");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755))
+        .expect("chmod script");
+
+    let job = ProcessJob::new().expect("job");
+    let (tx, mut rx) = watch::channel(YtdlpUpdateProgress::default());
+
+    let res = update_ytdlp(&script, &job, Some(&tx))
+        .await
+        .expect("run mock update");
+    assert!(res.already_up_to_date);
+    assert!(!res.updated);
+    assert_eq!(res.current_version.as_deref(), Some("stable@2026.03.13"));
+
+    let final_prog = rx.borrow_and_update().clone();
+    assert!(final_prog.done);
+    assert!(!final_prog.message.is_empty());
 }
 
 #[cfg(windows)]

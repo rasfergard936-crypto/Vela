@@ -2,8 +2,11 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use vela_core::bridge::BRIDGE_WAKEUP_ARG;
+use vela_core::platform::{resolve_vela_data_dir, VELA_APP_EXE_NAME};
 
 use crate::error::BridgeError;
+#[cfg(unix)]
+use crate::registry::is_executable_file;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchOutcome {
@@ -21,7 +24,7 @@ impl WindowsAppLauncher {
     pub fn locate_vela_exe() -> Option<PathBuf> {
         if let Ok(current) = std::env::current_exe() {
             if let Some(dir) = current.parent() {
-                let sibling = dir.join("Vela.exe");
+                let sibling = dir.join(VELA_APP_EXE_NAME);
                 if sibling.is_file() {
                     return Some(sibling);
                 }
@@ -33,20 +36,44 @@ impl WindowsAppLauncher {
                 return Some(p);
             }
         }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            let installed = PathBuf::from(local).join("Vela").join("Vela.exe");
+        let local_appdata = std::env::var_os("LOCALAPPDATA");
+        let xdg_data_home = std::env::var_os("XDG_DATA_HOME");
+        let home = std::env::var_os("HOME");
+        if let Some(data_dir) = resolve_vela_data_dir(
+            local_appdata.as_deref(),
+            xdg_data_home.as_deref(),
+            home.as_deref(),
+        ) {
+            let installed = data_dir.join(VELA_APP_EXE_NAME);
             if installed.is_file() {
                 return Some(installed);
             }
         }
-        None
+        #[cfg(unix)]
+        {
+            find_in_path(VELA_APP_EXE_NAME)
+        }
+        #[cfg(not(unix))]
+        {
+            None
+        }
     }
+}
+
+#[cfg(unix)]
+fn find_in_path(binary_name: &str) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    std::env::split_paths(&path_var)
+        .map(|dir| dir.join(binary_name))
+        .find(|candidate| is_executable_file(candidate))
 }
 
 impl AppLauncher for WindowsAppLauncher {
     fn wakeup_or_launch(&self) -> Result<LaunchOutcome, BridgeError> {
         let exe = Self::locate_vela_exe().ok_or_else(|| {
-            BridgeError::Launch("Vela.exe bulunamadı; lütfen masaüstü uygulamasını başlatın".into())
+            BridgeError::Launch(format!(
+                "{VELA_APP_EXE_NAME} bulunamadı; lütfen masaüstü uygulamasını başlatın"
+            ))
         })?;
 
         #[cfg(windows)]

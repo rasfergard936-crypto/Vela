@@ -85,6 +85,21 @@ pub fn validate_download_dir_rules(
         ));
     }
 
+    #[cfg(windows)]
+    {
+        validate_windows_download_dir(trimmed, forbidden_prefixes)
+    }
+    #[cfg(not(windows))]
+    {
+        validate_unix_download_dir(trimmed, forbidden_prefixes)
+    }
+}
+
+#[cfg(windows)]
+fn validate_windows_download_dir(
+    trimmed: &str,
+    forbidden_prefixes: &[&Path],
+) -> Result<(), CoreError> {
     if trimmed.starts_with(r"\\") || trimmed.starts_with("//") {
         return Err(CoreError::InvalidPath(
             "UNC or extended device paths are not allowed".to_string(),
@@ -123,6 +138,87 @@ pub fn validate_download_dir_rules(
     Ok(())
 }
 
+#[cfg(not(windows))]
+const UNIX_SYSTEM_ROOTS: &[&str] = &[
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib32", "/lib64", "/libx32", "/proc", "/root",
+    "/run", "/sbin", "/sys", "/usr", "/var",
+];
+
+#[cfg(not(windows))]
+fn validate_unix_download_dir(
+    trimmed: &str,
+    forbidden_prefixes: &[&Path],
+) -> Result<(), CoreError> {
+    if !trimmed.starts_with('/') {
+        return Err(CoreError::InvalidPath(
+            "download directory must be an absolute path".to_string(),
+        ));
+    }
+    let norm = normalize_unix_path(trimmed);
+    if norm == "/" {
+        return Err(CoreError::InvalidPath(
+            "filesystem root cannot be used as download folder".to_string(),
+        ));
+    }
+    for segment in norm.split('/').filter(|s| !s.is_empty()) {
+        if segment == "." || segment == ".." {
+            return Err(CoreError::InvalidPath(
+                "relative dot segments are not allowed in download directory".to_string(),
+            ));
+        }
+    }
+    for root in UNIX_SYSTEM_ROOTS {
+        if norm == *root || norm.starts_with(&format!("{root}/")) {
+            return Err(CoreError::InvalidPath(format!(
+                "system directory cannot be used as download folder: {}",
+                trimmed
+            )));
+        }
+    }
+    for prefix in forbidden_prefixes {
+        let prefix_raw = prefix.to_string_lossy();
+        let prefix_trimmed = prefix_raw.trim();
+        if !prefix_trimmed.starts_with('/') {
+            continue;
+        }
+        let norm_prefix = normalize_unix_path(prefix_trimmed);
+        if norm_prefix == "/" || norm_prefix.is_empty() {
+            continue;
+        }
+        if norm == norm_prefix || norm.starts_with(&format!("{norm_prefix}/")) {
+            return Err(CoreError::InvalidPath(format!(
+                "forbidden system or application directory: {}",
+                prefix.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn normalize_unix_path(raw: &str) -> String {
+    let mut collapsed = String::with_capacity(raw.len());
+    let mut prev_slash = false;
+    for ch in raw.chars() {
+        if ch == '/' {
+            if !prev_slash {
+                collapsed.push('/');
+                prev_slash = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_slash = false;
+        }
+    }
+    let trimmed = collapsed.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[cfg(windows)]
 fn validate_path_segments(norm: &str) -> Result<(), CoreError> {
     // Skip drive prefix "x:/"
     let rest = norm.get(3..).unwrap_or("");
@@ -242,6 +338,7 @@ fn is_windows_reserved_name(name: &str) -> bool {
         .any(|reserved| stem.eq_ignore_ascii_case(reserved))
 }
 
+#[cfg(windows)]
 fn normalize_windows_path(raw: &str) -> String {
     let mut collapsed = String::with_capacity(raw.len());
     let mut prev_slash = false;
@@ -269,11 +366,13 @@ fn normalize_windows_path(raw: &str) -> String {
     }
 }
 
+#[cfg(windows)]
 fn is_windows_drive_path(norm: &str) -> bool {
     let bytes = norm.as_bytes();
     bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/'
 }
 
+#[cfg(windows)]
 fn is_drive_root(norm: &str) -> bool {
     let bytes = norm.as_bytes();
     bytes.len() == 3 && is_windows_drive_path(norm)

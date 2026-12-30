@@ -232,8 +232,8 @@ fn falls_back_to_ytdlp_for_unsupported_protocols_unless_drm_detected() {
     assert!(matches!(err, CoreError::DrmProtected(_)));
 }
 
-#[test]
-fn safe_download_dir_and_proxy_auth_header_scoping() {
+#[cfg(windows)]
+fn assert_safe_download_dir_rules() {
     let forbidden = [
         Path::new(r"C:\Users\Halil\AppData\Local\Vela"),
         Path::new(r"C:\Windows"),
@@ -256,6 +256,40 @@ fn safe_download_dir_and_proxy_auth_header_scoping() {
     let ok = SafeDownloadDir::parse(Path::new(r"C:\Users\Halil\Downloads\Vela"), &forbidden)
         .expect("valid dir");
     assert_eq!(ok.as_path(), Path::new(r"C:\Users\Halil\Downloads\Vela"));
+}
+
+#[cfg(unix)]
+fn assert_safe_download_dir_rules() {
+    let forbidden = [
+        Path::new("/home/halil/.local"),
+        Path::new("/home/halil/.config"),
+        Path::new("/etc"),
+    ];
+    for bad in [
+        "/",
+        "relative/dir",
+        "/usr/bin",
+        "/etc/vela",
+        "/home/halil/Downloads/../Windows",
+        "/home/halil/Downloads/./Vela",
+        "/home/halil/.local/share/Vela/tmp",
+        "\0",
+    ] {
+        assert!(
+            SafeDownloadDir::parse(Path::new(bad), &forbidden).is_err(),
+            "expected {bad} to be rejected"
+        );
+    }
+    let parsed = SafeDownloadDir::parse(Path::new("/home/halil/Downloads/Vela"), &forbidden);
+    assert!(parsed.is_ok());
+    if let Ok(ok) = parsed {
+        assert_eq!(ok.as_path(), Path::new("/home/halil/Downloads/Vela"));
+    }
+}
+
+#[test]
+fn safe_download_dir_and_proxy_auth_header_scoping() {
+    assert_safe_download_dir_rules();
 
     let origin = SafeHttpUrl::parse("https://api.example.com/media").unwrap();
     let other = SafeHttpUrl::parse("https://cdn.other.com/seg.m4s").unwrap();

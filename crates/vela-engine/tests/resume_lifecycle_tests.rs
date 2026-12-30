@@ -80,13 +80,14 @@ fn fallback_media() -> ResolvedMedia {
 fn stub_tools(dir: &Path) -> ToolPaths {
     let bin = dir.join("bin");
     std::fs::create_dir_all(&bin).expect("bin");
-    let yt_dlp = bin.join("yt-dlp.exe");
+    use vela_core::platform::{FFMPEG_EXE_NAME, FFPROBE_EXE_NAME, YTDLP_EXE_NAME};
+    let yt_dlp = bin.join(YTDLP_EXE_NAME);
     std::fs::write(&yt_dlp, b"stub").expect("stub yt-dlp");
     ToolPaths {
         bin_dir: bin.clone(),
         yt_dlp,
-        ffmpeg: bin.join("ffmpeg.exe"),
-        ffprobe: bin.join("ffprobe.exe"),
+        ffmpeg: bin.join(FFMPEG_EXE_NAME),
+        ffprobe: bin.join(FFPROBE_EXE_NAME),
     }
 }
 
@@ -226,7 +227,10 @@ async fn resume_resolution_failure_persists_failed_state_and_emits_events() {
     let job = store.get_job(&job_id).expect("job");
     match job.state {
         JobState::Failed { user_message, .. } => {
-            assert!(user_message.contains("yt-dlp.exe"), "got {user_message}");
+            assert!(
+                user_message.contains(vela_core::platform::YTDLP_EXE_NAME),
+                "got {user_message}"
+            );
         }
         other => panic!("expected Failed, got {other:?}"),
     }
@@ -240,7 +244,7 @@ async fn resume_resolution_failure_persists_failed_state_and_emits_events() {
     assert!(last
         .error_message
         .as_deref()
-        .is_some_and(|m| m.contains("yt-dlp.exe")));
+        .is_some_and(|m| m.contains(vela_core::platform::YTDLP_EXE_NAME)));
 }
 
 #[tokio::test]

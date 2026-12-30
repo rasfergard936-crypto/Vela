@@ -39,6 +39,7 @@ fn clamps_long_unicode_filenames_and_handles_empty_fallback() {
     assert!(clean.as_str().chars().count() <= 120);
 }
 
+#[cfg(windows)]
 #[test]
 fn rejects_forbidden_download_directories() {
     let app_vela = Path::new(r"C:\Users\Halil\AppData\Local\Vela");
@@ -80,6 +81,52 @@ fn rejects_forbidden_download_directories() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn rejects_unsafe_unix_download_directories() {
+    use vela_core::path::SafeDownloadDir;
+
+    let forbidden = [
+        Path::new("/home/halil/.local"),
+        Path::new("/home/halil/.config"),
+        Path::new("/home/halil/.cache"),
+    ];
+    for bad in [
+        "",
+        "relative/dir",
+        "/",
+        "/etc",
+        "/etc/vela",
+        "/usr/bin",
+        "/home/halil/Downloads/../Windows",
+        "/home/halil/./Downloads",
+        "/home/halil/Downloads/bad\0path",
+        "/home/halil/.local/share/Vela/tmp",
+        "/home/halil/.config/autostart",
+    ] {
+        let err = validate_download_dir_rules(Path::new(bad), &forbidden);
+        assert!(
+            matches!(err, Err(CoreError::InvalidPath(_))),
+            "expected invalid unix path for {bad:?}"
+        );
+    }
+
+    assert!(
+        validate_download_dir_rules(Path::new("/home/halil/Downloads/Vela"), &forbidden).is_ok()
+    );
+    let trimmed =
+        SafeDownloadDir::parse(Path::new("  /home/halil/İndirilenler/Vela/  "), &forbidden)
+            .expect("valid unix dir");
+    assert_eq!(
+        trimmed.as_path(),
+        Path::new("/home/halil/İndirilenler/Vela/")
+    );
+    assert!(
+        SafeDownloadDir::parse(Path::new("/home/halil/.local/share/Vela/"), &forbidden).is_err()
+    );
+}
+
+#[cfg(windows)]
 #[test]
 fn rejects_trailing_dots_and_spaces_in_directory_segments() {
     use vela_core::path::SafeDownloadDir;

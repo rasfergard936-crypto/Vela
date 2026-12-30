@@ -77,7 +77,7 @@ fn gen_ts(ffmpeg: &Path, path: &Path, size: &str, freq: u32) {
 
 #[tokio::test]
 async fn hls_master_selects_quality_original_audio_and_embeds_plus_sidecar_subtitle() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let temp = TempDirGuard::new("hls_full").expect("temp");
     let gen = temp.path().join("gen");
     let out_dir = temp.path().join("out");

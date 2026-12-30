@@ -7,8 +7,10 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::watch;
 
+use vela_core::platform::YTDLP_EXE_NAME;
+
 use crate::error::ToolError;
-use crate::win_job::{ProcessJob, CREATE_NO_WINDOW};
+use crate::win_job::ProcessJob;
 
 const UPDATE_TIMEOUT_SECS: u64 = 120;
 
@@ -94,7 +96,7 @@ pub async fn update_ytdlp(
 ) -> Result<YtdlpUpdateResult, ToolError> {
     if !yt_dlp_path.is_file() {
         return Err(ToolError::ToolMissing(format!(
-            "yt-dlp.exe bulunamadı: {}",
+            "{YTDLP_EXE_NAME} bulunamadı: {}",
             yt_dlp_path.display()
         )));
     }
@@ -112,14 +114,11 @@ pub async fn update_ytdlp(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    job.configure_command(&mut cmd);
 
     let mut child = cmd.spawn()?;
-    if let Some(pid) = child.id() {
+    let child_pid = child.id();
+    if let Some(pid) = child_pid {
         if let Err(err) = job.assign_pid(pid) {
             let _ = child.kill().await;
             return Err(err);
@@ -144,15 +143,24 @@ pub async fn update_ytdlp(
         match tokio::time::timeout(Duration::from_secs(UPDATE_TIMEOUT_SECS), child.wait()).await {
             Ok(res) => res?,
             Err(_) => {
+                if let Some(pid) = child_pid {
+                    job.terminate_pid(pid);
+                }
                 let _ = child.kill().await;
+                if let Some(pid) = child_pid {
+                    job.release_pid(pid);
+                }
                 let _ = stdout_task.await;
                 let _ = stderr_task.await;
                 return Err(ToolError::Timeout {
-                    tool: "yt-dlp.exe -U".to_string(),
+                    tool: format!("{YTDLP_EXE_NAME} -U"),
                     secs: UPDATE_TIMEOUT_SECS,
                 });
             }
         };
+    if let Some(pid) = child_pid {
+        job.release_pid(pid);
+    }
 
     let stdout = stdout_task.await.unwrap_or_default();
     let stderr = stderr_task.await.unwrap_or_default();

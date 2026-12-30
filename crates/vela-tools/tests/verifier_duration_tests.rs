@@ -66,7 +66,7 @@ fn generate_av(ffmpeg: &Path, out: &Path, video_secs: u32, audio_secs: u32) {
 async fn verify_rejects_twenty_second_av_duration_mismatch() {
     let ToolPaths {
         ffmpeg, ffprobe, ..
-    } = ToolPaths::default_local_appdata().expect("tools");
+    } = ToolPaths::default_data_dir().expect("tools");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("av_mismatch").expect("temp");
     let file = temp.path().join("mismatch.mp4");
@@ -94,7 +94,7 @@ async fn verify_rejects_twenty_second_av_duration_mismatch() {
 async fn verify_rejects_expected_duration_deviation_of_fifty_seconds() {
     let ToolPaths {
         ffmpeg, ffprobe, ..
-    } = ToolPaths::default_local_appdata().expect("tools");
+    } = ToolPaths::default_data_dir().expect("tools");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("duration_drift").expect("temp");
     let file = temp.path().join("short.mp4");
@@ -137,7 +137,7 @@ async fn verify_rejects_expected_duration_deviation_of_fifty_seconds() {
 async fn verify_ignores_attached_pic_cover_art_stream() {
     let ToolPaths {
         ffmpeg, ffprobe, ..
-    } = ToolPaths::default_local_appdata().expect("tools");
+    } = ToolPaths::default_data_dir().expect("tools");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("attached_pic").expect("temp");
     let file = temp.path().join("audio_with_cover.mp4");

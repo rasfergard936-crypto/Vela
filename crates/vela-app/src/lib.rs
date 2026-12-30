@@ -133,9 +133,17 @@ pub fn run() {
 }
 
 fn resolve_vela_data_dir() -> Result<PathBuf, String> {
-    let local_app_data = std::env::var_os("LOCALAPPDATA")
-        .ok_or_else(|| "LOCALAPPDATA environment variable is missing".to_string())?;
-    Ok(PathBuf::from(local_app_data).join("Vela"))
+    let local_appdata = std::env::var_os("LOCALAPPDATA");
+    let xdg_data_home = std::env::var_os("XDG_DATA_HOME");
+    let home = std::env::var_os("HOME");
+    vela_core::platform::resolve_vela_data_dir(
+        local_appdata.as_deref(),
+        xdg_data_home.as_deref(),
+        home.as_deref(),
+    )
+    .ok_or_else(|| {
+        "Vela veri klasörü belirlenemedi (Windows: LOCALAPPDATA, Linux: XDG_DATA_HOME veya HOME tanımlı değil)".to_string()
+    })
 }
 
 fn build_app_state(vela_data_dir: &Path, log_dir: &Path) -> Result<AppState, String> {
@@ -189,8 +197,37 @@ fn build_app_state(vela_data_dir: &Path, log_dir: &Path) -> Result<AppState, Str
 }
 
 fn default_downloads_dir() -> PathBuf {
-    if let Some(profile) = std::env::var_os("USERPROFILE") {
-        return PathBuf::from(profile).join("Downloads").join("Vela");
+    #[cfg(windows)]
+    {
+        if let Some(profile) = std::env::var_os("USERPROFILE") {
+            return PathBuf::from(profile).join("Downloads").join("Vela");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(downloads) = xdg_download_dir() {
+            return downloads.join("Vela");
+        }
     }
     std::env::temp_dir().join("VelaDownloads")
+}
+
+/// Reads `XDG_DOWNLOAD_DIR` from `user-dirs.dirs` and falls back to `$HOME/Downloads`.
+#[cfg(not(windows))]
+fn xdg_download_dir() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME");
+    let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME");
+    if let Some(config_home) =
+        vela_core::platform::resolve_xdg_config_home(xdg_config_home.as_deref(), home.as_deref())
+    {
+        if let Ok(contents) = std::fs::read_to_string(config_home.join("user-dirs.dirs")) {
+            if let Some(dir) =
+                vela_core::platform::parse_xdg_download_dir(&contents, home.as_deref())
+            {
+                return Some(dir);
+            }
+        }
+    }
+    home.filter(|value| !value.is_empty())
+        .map(|value| PathBuf::from(value).join("Downloads"))
 }

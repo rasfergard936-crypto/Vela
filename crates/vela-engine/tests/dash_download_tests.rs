@@ -151,7 +151,7 @@ fn generate_fmp4_dash_routes(
 
 #[tokio::test]
 async fn resolves_and_downloads_dash_mpd_with_rate_limits_and_audio_mp3_profile() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let temp = TempDirGuard::new("dash_mp3").expect("temp");
     let gen_dir = temp.path().join("gen");
     let out_dir = temp.path().join("out");

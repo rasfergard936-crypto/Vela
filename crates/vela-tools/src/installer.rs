@@ -7,12 +7,15 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use vela_core::url::SafeHttpUrl;
 
+use vela_core::platform::YTDLP_EXE_NAME;
+
 use crate::error::ToolError;
 use crate::paths::{ToolPaths, ToolStatus};
 
-use archive::write_atomic_sync;
+use archive::write_atomic_sync_exec;
 pub use archive::{
-    extract_ffmpeg_bins_from_zip, parse_sha256_for_filename, verify_sha256_constant_time,
+    extract_ffmpeg_bins_from_tar_xz, extract_ffmpeg_bins_from_zip, parse_sha256_for_filename,
+    verify_sha256_constant_time,
 };
 
 const ALLOWED_TOOL_HOSTS: &[&str] = &[
@@ -26,29 +29,57 @@ const ALLOWED_TOOL_HOSTS: &[&str] = &[
 #[derive(Debug, Clone, Copy)]
 pub struct FfmpegDownloadSource {
     pub name: &'static str,
-    pub zip_url: &'static str,
+    pub archive_url: &'static str,
     pub sha_url: &'static str,
     pub checksum_filename: &'static str,
 }
 
-const YTDLP_EXE_URL: &str = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe";
+/// Asset published on the yt-dlp GitHub release for the current platform.
+pub const YTDLP_RELEASE_ASSET: &str = if cfg!(windows) {
+    "yt-dlp.exe"
+} else if cfg!(target_os = "macos") {
+    "yt-dlp_macos"
+} else {
+    "yt-dlp_linux"
+};
+
+const YTDLP_EXE_URL: &str = if cfg!(windows) {
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
+} else if cfg!(target_os = "macos") {
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos"
+} else {
+    "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux"
+};
 const YTDLP_SUMS_URL: &str =
     "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
 
+#[cfg(windows)]
 pub const FFMPEG_SOURCES: &[FfmpegDownloadSource] = &[
     FfmpegDownloadSource {
         name: "GitHub (BtbN)",
-        zip_url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
+        archive_url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip",
         sha_url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/checksums.sha256",
         checksum_filename: "ffmpeg-master-latest-win64-gpl.zip",
     },
     FfmpegDownloadSource {
         name: "gyan.dev",
-        zip_url: "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
+        archive_url: "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
         sha_url: "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256",
         checksum_filename: "ffmpeg-release-essentials.zip",
     },
 ];
+
+/// Linux x86_64 uses the static BtbN GPL release tarball (verified by BtbN's SHA-256 manifest).
+#[cfg(all(unix, target_arch = "x86_64", not(target_os = "macos")))]
+pub const FFMPEG_SOURCES: &[FfmpegDownloadSource] = &[FfmpegDownloadSource {
+    name: "GitHub (BtbN)",
+    archive_url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz",
+    sha_url: "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/checksums.sha256",
+    checksum_filename: "ffmpeg-master-latest-linux64-gpl.tar.xz",
+}];
+
+#[cfg(not(any(windows, all(unix, target_arch = "x86_64", not(target_os = "macos")))))]
+pub const FFMPEG_SOURCES: &[FfmpegDownloadSource] = &[];
 
 #[derive(Debug, Clone, Copy)]
 struct ProgressSpan {
@@ -101,28 +132,33 @@ pub async fn ensure_tools_installed(
         .build()?;
 
     if !current.yt_dlp_ready {
-        emit_progress(progress_tx, "yt-dlp.exe indiriliyor...", 15.0, false);
+        emit_progress(
+            progress_tx,
+            &format!("{YTDLP_EXE_NAME} indiriliyor..."),
+            15.0,
+            false,
+        );
         let sum_url = SafeHttpUrl::parse(YTDLP_SUMS_URL)?;
         let bin_url = SafeHttpUrl::parse(YTDLP_EXE_URL)?;
         let sums_bytes = fetch_allowlisted_bytes(&client, &sum_url, None, None).await?;
         let sums_text = String::from_utf8_lossy(&sums_bytes);
-        let expected = parse_sha256_for_filename(&sums_text, "yt-dlp.exe")?;
+        let expected = parse_sha256_for_filename(&sums_text, YTDLP_RELEASE_ASSET)?;
         let ytdlp_span = ProgressSpan {
-            label: "yt-dlp.exe indiriliyor",
+            label: "yt-dlp indiriliyor",
             start_pct: 15.0,
             end_pct: 40.0,
         };
         let exe_bytes =
             fetch_allowlisted_bytes(&client, &bin_url, progress_tx, Some(ytdlp_span)).await?;
         verify_sha256_constant_time(&exe_bytes, &expected)?;
-        write_atomic_sync(&paths.yt_dlp, &exe_bytes)?;
+        write_atomic_sync_exec(&paths.yt_dlp, &exe_bytes)?;
     }
 
     if !current.ffmpeg_ready || !current.ffprobe_ready {
-        let zip_bytes = download_verified_ffmpeg_zip(&client, progress_tx).await?;
+        let archive_bytes = download_verified_ffmpeg_archive(&client, progress_tx).await?;
         emit_progress(progress_tx, "FFmpeg çıkarılıyor...", 85.0, false);
         let bin_dir = paths.bin_dir.clone();
-        tokio::task::spawn_blocking(move || extract_ffmpeg_bins_from_zip(&zip_bytes, &bin_dir))
+        tokio::task::spawn_blocking(move || extract_ffmpeg_archive(&archive_bytes, &bin_dir))
             .await
             .map_err(|e| ToolError::ProcessFailed(e.to_string()))??;
     }
@@ -137,7 +173,17 @@ pub async fn ensure_tools_installed(
     Ok(final_status)
 }
 
-async fn download_verified_ffmpeg_zip(
+#[cfg(windows)]
+fn extract_ffmpeg_archive(bytes: &[u8], bin_dir: &std::path::Path) -> Result<(), ToolError> {
+    extract_ffmpeg_bins_from_zip(bytes, bin_dir)
+}
+
+#[cfg(not(windows))]
+fn extract_ffmpeg_archive(bytes: &[u8], bin_dir: &std::path::Path) -> Result<(), ToolError> {
+    extract_ffmpeg_bins_from_tar_xz(bytes, bin_dir)
+}
+
+async fn download_verified_ffmpeg_archive(
     client: &Client,
     progress_tx: Option<&watch::Sender<ToolInstallProgress>>,
 ) -> Result<Vec<u8>, ToolError> {
@@ -166,7 +212,7 @@ async fn try_download_ffmpeg_source(
     progress_tx: Option<&watch::Sender<ToolInstallProgress>>,
 ) -> Result<Vec<u8>, ToolError> {
     let sha_url = SafeHttpUrl::parse(source.sha_url)?;
-    let zip_url = SafeHttpUrl::parse(source.zip_url)?;
+    let archive_url = SafeHttpUrl::parse(source.archive_url)?;
     emit_progress(progress_tx, "FFmpeg paketi indiriliyor...", 45.0, false);
     let sha_bytes = fetch_allowlisted_bytes(client, &sha_url, None, None).await?;
     let sha_text = String::from_utf8_lossy(&sha_bytes);
@@ -176,9 +222,10 @@ async fn try_download_ffmpeg_source(
         start_pct: 45.0,
         end_pct: 85.0,
     };
-    let zip_bytes = fetch_allowlisted_bytes(client, &zip_url, progress_tx, Some(span)).await?;
-    verify_sha256_constant_time(&zip_bytes, &expected)?;
-    Ok(zip_bytes)
+    let archive_bytes =
+        fetch_allowlisted_bytes(client, &archive_url, progress_tx, Some(span)).await?;
+    verify_sha256_constant_time(&archive_bytes, &expected)?;
+    Ok(archive_bytes)
 }
 
 async fn fetch_allowlisted_bytes(

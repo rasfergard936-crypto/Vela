@@ -83,7 +83,7 @@ fn probe_streams_json(ffprobe: &Path, path: &Path) -> serde_json::Value {
 
 #[tokio::test]
 async fn muxes_mp4_mov_text_and_mkv_srt_with_language_metadata() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("embed").expect("temp");
     let src_mp4 = temp.path().join("src.mp4");

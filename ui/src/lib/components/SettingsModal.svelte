@@ -229,7 +229,7 @@
 
         <label class="toggle-row">
           <span>
-            <strong>Windows Bildirimleri</strong>
+            <strong>Masaüstü Bildirimleri</strong>
             <small>Pencere arka plandayken tamamlanan veya hatalı indirmelerde toast bildirimi göster</small>
           </span>
           <input

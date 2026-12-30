@@ -1,6 +1,6 @@
 # Vela
 
-**Vela**, DRM'siz video ve ses akışlarını hız düşmeden, ses takılmadan ve yarım kalmadan indiren **Rust + Tauri v2 + Svelte 5** tabanlı native Windows masaüstü medya indiricisidir.
+**Vela**, DRM'siz video ve ses akışlarını hız düşmeden, ses takılmadan ve yarım kalmadan indiren **Rust + Tauri v2 + Svelte 5** tabanlı native Windows ve Linux (x86_64) masaüstü medya indiricisidir.
 
 > **Sürüm:** `v1.3.0` · **Mimari:** Portsuz Masaüstü + Chrome MV3 Native Messaging Köprüsü
 
@@ -12,7 +12,7 @@
 - **Çift Eksenli Eşzamanlılık + Token-Bucket RPS Regülatörü:** Video ve ses akışları birbirini kilitlemeden bağımsız hız sınırlarıyla paralel indirilir.
 - **SQLite WAL Checkpoint & Çökme Kurtarma:** Gerçek Duraklat / Devam Et ve kapanma sonrası devam etmede tamamlanmış parçaların `%0`'ı tekrar indirilir.
 - **Format ve Hız Profilleri:** `MP4 (Evrensel: H.264/AAC)`, `MKV (Orijinal)`, `Ses (M4A / MP3)` ve `Akıllı / Hızlı / Nazik` hız profilleri + isteğe bağlı global bant genişliği limiti.
-- **Otomatik Araç Kurulumu & Güncelleme:** `yt-dlp.exe`, `ffmpeg.exe` ve `ffprobe.exe` araçlarını resmi kaynaklardan SHA-256 doğrulamasıyla `%LOCALAPPDATA%\Vela\bin\` altına kurar; tek tıkla `yt-dlp.exe -U` günceller ve alt süreçleri Windows Job Object ile güvenle temizler.
+- **Otomatik Araç Kurulumu & Güncelleme:** `yt-dlp`, `ffmpeg` ve `ffprobe` araçlarını resmi kaynaklardan SHA-256 doğrulamasıyla Windows'ta `%LOCALAPPDATA%\Vela\bin\`, Linux'ta `~/.local/share/Vela/bin` altına kurar; tek tıkla `yt-dlp -U` günceller ve alt süreç gruplarını Windows Job Object / Unix süreç grubu ile güvenle temizler.
 - **Obsidian Studio / Paper Studio Arayüz:** Koyu ve açık tema, `tabular-nums` canlı hız/yüzde takibi, 16:9 küçük resimler, satır içi dosya adı düzenleme, teknik detay çekmecesi, sistem tepsisi, bildirimler ve tek-örnek (Single Instance) desteği.
 - **Portsuz Tarayıcı Köprüsü (`vela-bridge`):** Açık yerel HTTP portu veya eşleştirme anahtarı olmadan Chrome / Edge / Chromium MV3 eklentisinden Native Messaging ile doğrudan akış aktarımı, manifest dışı harici sidecar altyazı (`.vtt`/`.srt`/`<track>`) yakalama, erken DRM tespiti ve hassas alan adı gizlilik koruması.
 
@@ -27,6 +27,24 @@
    - Tarayıcıda `chrome://extensions` adresini açıp **Geliştirici Modu**'nu etkinleştirin.
    - **Paketlenmemiş öğe yükle** ile paketteki [`extension/`](./extension) klasörünü seçin ve oluşan 32 karakterlik Kimliği (ID) kopyalayın.
    - Vela → **Ayarlar → Tarayıcı Köprüsü** alanına kimliği yapıştırıp **Köprüyü Kaydet** deyin.
+
+---
+
+## Hızlı Kurulum (Linux x86_64)
+
+1. **Releases** sayfasından [**Vela-v1.3.0-linux-x64.tar.gz**](../../releases/latest/download/Vela-v1.3.0-linux-x64.tar.gz) paketini (ve isterseniz doğrulama için [`.sha256`](../../releases/latest/download/Vela-v1.3.0-linux-x64.tar.gz.sha256) dosyasını) indirin ve bir klasöre çıkarın (`Vela` ve `vela-bridge` aynı klasörde kalmalıdır):
+
+   ```bash
+   mkdir -p ~/.local/opt/vela
+   tar -xzf Vela-v1.3.0-linux-x64.tar.gz --strip-components=1 -C ~/.local/opt/vela
+   sha256sum -c Vela-v1.3.0-linux-x64.tar.gz.sha256 --ignore-missing
+   ```
+
+2. **`~/.local/opt/vela/Vela`** dosyasını çalıştırın; ilk açılışta sağ üstteki **"Araçları Kur"** butonuna tıklayarak `yt-dlp`, `ffmpeg` ve `ffprobe` araçlarını `~/.local/share/Vela/bin/` altına kurun. Veritabanı, kayıtlar ve köprü manifesti `~/.local/share/Vela/`, ayarlar `~/.config/` altında XDG kurallarına uygun tutulur; varsayılan indirme klasörü XDG indirme dizini (`~/İndirilenler` / `~/Downloads`) altındaki `Vela` klasörüdür.
+3. **Tarayıcı Eklentisi (İsteğe Bağlı):**
+   - `chrome://extensions` (Chrome/Chromium) veya `edge://extensions` adresini açıp **Geliştirici Modu**'nu etkinleştirin.
+   - **Paketlenmemiş öğe yükle** ile paketteki `extension/` klasörünü seçin ve oluşan 32 karakterlik Kimliği (ID) kopyalayın.
+   - Vela → **Ayarlar → Tarayıcı Köprüsü** alanına kimliği yapıştırıp **Köprüyü Kaydet** deyin (manifestler `~/.config/{google-chrome,chromium,BraveSoftware/Brave-Browser,microsoft-edge}/NativeMessagingHosts/` altına yazılır).
 
 ---
 
@@ -55,7 +73,9 @@
 
 ---
 
-## Kaynak Koddan Derleme (Windows PowerShell)
+## Kaynak Koddan Derleme
+
+### Windows (PowerShell)
 
 ```powershell
 # Arayüz doğrulama ve derleme
@@ -68,6 +88,26 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 # Release ikilileri (Vela.exe için custom-protocol zorunludur)
+cargo build --release -p vela-bridge
+cargo build --release -p vela-app --features tauri/custom-protocol
+```
+
+### Linux (Bash)
+
+Sistemde Tauri/WebKitGTK geliştirme paketleri (`libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `libxdo-dev`, `librsvg2-dev`, `patchelf`) ve Node.js bulunmalıdır.
+
+```bash
+# Arayüz doğrulama ve derleme
+npm --prefix ui run check
+npm --prefix ui run build
+
+# Rust testleri ve lint
+cargo fmt --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+node --test extension/tests/*.test.js
+
+# Release ikilileri (çıktı: target/release/Vela ve target/release/vela-bridge)
 cargo build --release -p vela-bridge
 cargo build --release -p vela-app --features tauri/custom-protocol
 ```

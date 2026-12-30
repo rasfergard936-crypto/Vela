@@ -86,7 +86,7 @@ fn rename_file_on_disk(
         .map(|s| s.to_string_lossy().into_owned());
 
     let direct_target = parent.join(format!("{}.{}", clean_stem.as_str(), ext));
-    let final_target = if paths_match_ignore_case(existing_path, &direct_target) {
+    let final_target = if paths_refer_to_same_name(existing_path, &direct_target) {
         if existing_path != direct_target {
             std::fs::rename(existing_path, &direct_target)
                 .map_err(|e| format!("Dosya yeniden adlandırılamadı: {e}"))?;
@@ -116,8 +116,13 @@ fn rename_file_on_disk(
 fn strip_matching_extension(clean: &SanitizedFilename, ext: &str) -> SanitizedFilename {
     let suffix = format!(".{ext}");
     let raw = clean.as_str();
-    if raw.len() > suffix.len() && raw[raw.len() - suffix.len()..].eq_ignore_ascii_case(&suffix) {
-        let stem = raw[..raw.len() - suffix.len()].trim_matches([' ', '.']);
+    let Some(split) = raw.len().checked_sub(suffix.len()) else {
+        return clean.clone();
+    };
+    let has_matching_suffix =
+        raw.len() > suffix.len() && raw.as_bytes()[split..].eq_ignore_ascii_case(suffix.as_bytes());
+    if has_matching_suffix {
+        let stem = raw[..split].trim_matches([' ', '.']);
         if !stem.is_empty() {
             return SanitizedFilename::from_raw(stem);
         }
@@ -125,11 +130,16 @@ fn strip_matching_extension(clean: &SanitizedFilename, ext: &str) -> SanitizedFi
     clean.clone()
 }
 
+fn case_insensitive_fs() -> bool {
+    cfg!(any(windows, target_os = "macos"))
+}
+
 fn rename_matching_sidecar_srts(parent: &Path, old_stem: &str, new_stem: &str) {
     let Ok(entries) = std::fs::read_dir(parent) else {
         return;
     };
-    let old_prefix = format!("{old_stem}.").to_lowercase();
+    let old_prefix = format!("{old_stem}.");
+    let old_prefix_lower = old_prefix.to_lowercase();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_file() {
@@ -137,10 +147,17 @@ fn rename_matching_sidecar_srts(parent: &Path, old_stem: &str, new_stem: &str) {
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         let lower = name.to_lowercase();
-        if !lower.starts_with(&old_prefix) || !lower.ends_with(".srt") {
+        let matches_stem = if case_insensitive_fs() {
+            lower.starts_with(&old_prefix_lower) && lower.ends_with(".srt")
+        } else {
+            name.starts_with(&old_prefix) && name.ends_with(".srt")
+        };
+        if !matches_stem {
             continue;
         }
-        let suffix_with_ext = &name[old_stem.len()..];
+        let Some(suffix_with_ext) = name.get(old_stem.len()..) else {
+            continue;
+        };
         if suffix_with_ext.len() <= ".srt".len() + 1 {
             continue;
         }
@@ -153,7 +170,11 @@ fn rename_matching_sidecar_srts(parent: &Path, old_stem: &str, new_stem: &str) {
     }
 }
 
-fn paths_match_ignore_case(a: &Path, b: &Path) -> bool {
-    a.to_string_lossy()
-        .eq_ignore_ascii_case(&b.to_string_lossy())
+fn paths_refer_to_same_name(a: &Path, b: &Path) -> bool {
+    if case_insensitive_fs() {
+        a.to_string_lossy()
+            .eq_ignore_ascii_case(&b.to_string_lossy())
+    } else {
+        a == b
+    }
 }

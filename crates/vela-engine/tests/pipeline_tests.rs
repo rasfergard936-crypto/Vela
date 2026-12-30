@@ -65,15 +65,21 @@ fn allocates_unique_output_paths_and_rejects_forbidden_dirs() {
     std::fs::write(&p1, b"x").expect("write p1");
     let p2 = allocate_unique_output_path(temp.path(), &SanitizedFilename::from_raw("Clip"), "mp4");
     assert_eq!(p2, temp.path().join("Clip (2).mp4"));
-    let local_vela =
+    #[cfg(windows)]
+    let app_owned_dir =
         PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("localappdata")).join("Vela");
-    assert!(validate_safe_output_dir(&local_vela).is_err());
+    #[cfg(not(windows))]
+    let app_owned_dir = PathBuf::from(std::env::var_os("HOME").expect("home"))
+        .join(".local")
+        .join("share")
+        .join("Vela");
+    assert!(validate_safe_output_dir(&app_owned_dir).is_err());
     assert!(validate_safe_output_dir(temp.path()).is_ok());
 }
 
 #[tokio::test]
 async fn headless_hls_pipeline_emits_real_bytes_muxes_verifies_and_persists() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let temp = TempDirGuard::new("e2e_hls").expect("temp");
     let gen = temp.path().join("gen");
     let out_dir = temp.path().join("out");
@@ -247,7 +253,7 @@ async fn headless_hls_pipeline_emits_real_bytes_muxes_verifies_and_persists() {
 
 #[tokio::test]
 async fn headless_direct_pipeline_emits_downloaded_and_total_bytes_est() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let temp = TempDirGuard::new("e2e_direct").expect("temp");
     let gen = temp.path().join("gen");
     let out_dir = temp.path().join("out");

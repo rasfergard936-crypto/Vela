@@ -71,7 +71,7 @@ async fn pause_and_resume_across_redirect(
     let out_dir = temp.path().join("out");
     std::fs::create_dir_all(&out_dir).expect("out");
     let store = Arc::new(Store::open(&temp.path().join("vela.db")).expect("store"));
-    let tools = ToolPaths::default_local_appdata().expect("tools");
+    let tools = ToolPaths::default_data_dir().expect("tools");
     let process_job = Arc::new(ProcessJob::new().expect("job object"));
     store
         .insert_job(&NewJobRecord {
@@ -207,7 +207,7 @@ async fn pause_and_resume_across_redirect(
 
 #[tokio::test]
 async fn hls_redirect_resume_keeps_sensitive_headers_scoped_to_origin_a() {
-    let tools = ToolPaths::default_local_appdata().expect("tools");
+    let tools = ToolPaths::default_data_dir().expect("tools");
     let fixture = TempDirGuard::new("hls_fixture").expect("fixture");
     let routes_b = generate_hls_routes(&tools.ffmpeg, fixture.path(), 12, 90).expect("hls routes");
     let cdn_b = start_range_cdn(RangeCdnConfig {
@@ -270,7 +270,7 @@ async fn hls_redirect_resume_keeps_sensitive_headers_scoped_to_origin_a() {
 
 #[tokio::test]
 async fn dash_redirect_resume_keeps_sensitive_headers_scoped_to_origin_a() {
-    let tools = ToolPaths::default_local_appdata().expect("tools");
+    let tools = ToolPaths::default_data_dir().expect("tools");
     let fixture = TempDirGuard::new("dash_fixture").expect("fixture");
     let routes_b =
         generate_fmp4_dash_routes(&tools.ffmpeg, fixture.path(), 90).expect("dash routes");

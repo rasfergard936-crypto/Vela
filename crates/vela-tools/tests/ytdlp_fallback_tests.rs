@@ -119,7 +119,7 @@ fn parses_ytdlp_progress_json_lines_and_ignores_non_json() {
 
 #[tokio::test]
 async fn downloads_from_local_http_server_using_real_ytdlp_under_job_object() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("real_fb").expect("temp");
     let gen = temp.path().join("gen");
@@ -238,7 +238,7 @@ async fn downloads_from_local_http_server_using_real_ytdlp_under_job_object() {
 
 #[tokio::test]
 async fn ytdlp_fallback_completes_without_spin_when_stop_sender_dropped() {
-    let paths = ToolPaths::default_local_appdata().expect("tool paths");
+    let paths = ToolPaths::default_data_dir().expect("tool paths");
     let job = ProcessJob::new().expect("job");
     let temp = TempDirGuard::new("drop_stop").expect("temp");
     let gen = temp.path().join("gen");

@@ -8,11 +8,12 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use tokio::sync::watch;
+use vela_core::platform::FFMPEG_EXE_NAME;
 use vela_core::types::OutputContainer;
 
 use crate::error::ToolError;
 use crate::paths::is_retryable_rename_err;
-use crate::win_job::{ProcessJob, CREATE_NO_WINDOW};
+use crate::win_job::ProcessJob;
 use input::{prepare_input, PreparedInput};
 
 const MUX_TIMEOUT_SECS: u64 = 600;
@@ -72,7 +73,7 @@ pub async fn mux_single_pass_cancellable(
     }
     if !ffmpeg_path.is_file() {
         return Err(ToolError::ToolMissing(format!(
-            "ffmpeg.exe not found at {}",
+            "{FFMPEG_EXE_NAME} not found at {}",
             ffmpeg_path.display()
         )));
     }
@@ -111,14 +112,11 @@ pub async fn mux_single_pass_cancellable(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(CREATE_NO_WINDOW);
-    }
+    job.configure_command(&mut cmd);
 
     let mut child = cmd.spawn()?;
-    if let Some(pid) = child.id() {
+    let child_pid = child.id();
+    if let Some(pid) = child_pid {
         if let Err(err) = job.assign_pid(pid) {
             let _ = child.kill().await;
             return Err(err);
@@ -145,6 +143,10 @@ pub async fn mux_single_pass_cancellable(
             });
             let status = tokio::select! {
                 _ = wait_bool_cancel(rx) => {
+                    if let Some(pid) = child_pid {
+                        job.terminate_pid(pid);
+                        job.release_pid(pid);
+                    }
                     let _ = child.kill().await;
                     stdout_task.abort();
                     stderr_task.abort();
@@ -154,13 +156,26 @@ pub async fn mux_single_pass_cancellable(
                 res = tokio::time::timeout(
                     Duration::from_secs(MUX_TIMEOUT_SECS),
                     child.wait(),
-                ) => {
-                    res.map_err(|_| ToolError::Timeout {
-                        tool: "ffmpeg.exe".to_string(),
-                        secs: MUX_TIMEOUT_SECS,
-                    })??
-                }
+                ) => match res {
+                    Ok(wait_res) => wait_res?,
+                    Err(_) => {
+                        if let Some(pid) = child_pid {
+                            job.terminate_pid(pid);
+                            job.release_pid(pid);
+                        }
+                        stdout_task.abort();
+                        stderr_task.abort();
+                        let _ = tokio::fs::remove_file(&temp_out).await;
+                        return Err(ToolError::Timeout {
+                            tool: FFMPEG_EXE_NAME.to_string(),
+                            secs: MUX_TIMEOUT_SECS,
+                        });
+                    }
+                },
             };
+            if let Some(pid) = child_pid {
+                job.release_pid(pid);
+            }
             let stdout = stdout_task.await.unwrap_or_default();
             let stderr = stderr_task.await.unwrap_or_default();
             std::process::Output {
@@ -169,15 +184,32 @@ pub async fn mux_single_pass_cancellable(
                 stderr,
             }
         }
-        None => tokio::time::timeout(
-            Duration::from_secs(MUX_TIMEOUT_SECS),
-            child.wait_with_output(),
-        )
-        .await
-        .map_err(|_| ToolError::Timeout {
-            tool: "ffmpeg.exe".to_string(),
-            secs: MUX_TIMEOUT_SECS,
-        })??,
+        None => {
+            let wait_result = tokio::time::timeout(
+                Duration::from_secs(MUX_TIMEOUT_SECS),
+                child.wait_with_output(),
+            )
+            .await;
+            match wait_result {
+                Ok(res) => {
+                    if let Some(pid) = child_pid {
+                        job.release_pid(pid);
+                    }
+                    res?
+                }
+                Err(_) => {
+                    if let Some(pid) = child_pid {
+                        job.terminate_pid(pid);
+                        job.release_pid(pid);
+                    }
+                    let _ = tokio::fs::remove_file(&temp_out).await;
+                    return Err(ToolError::Timeout {
+                        tool: FFMPEG_EXE_NAME.to_string(),
+                        secs: MUX_TIMEOUT_SECS,
+                    });
+                }
+            }
+        }
     };
 
     if !output.status.success() {

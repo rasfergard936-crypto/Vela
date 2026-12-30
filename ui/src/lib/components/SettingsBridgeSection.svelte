@@ -128,7 +128,7 @@
 
   {#if status && !status.bridge_exe_found}
     <p class="bridge-note warn">
-      vela-bridge.exe bulunamadı; köprüyü kaydetmeden önce vela-bridge ikilisini derleyin.
+      {status.bridge_exe_name} bulunamadı; köprüyü kaydetmeden önce vela-bridge ikilisini derleyin.
     </p>
   {/if}
   {#if feedback}

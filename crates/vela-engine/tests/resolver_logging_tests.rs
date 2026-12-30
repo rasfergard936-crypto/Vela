@@ -75,7 +75,7 @@ fn resolver_logs_completion_and_failure_with_elapsed_ms() {
 
     tracing::subscriber::with_default(subscriber, || {
         rt.block_on(async {
-            let tools = ToolPaths::default_local_appdata().expect("tools");
+            let tools = ToolPaths::default_data_dir().expect("tools");
             let job = ProcessJob::new().expect("job");
 
             let direct_url = SafeHttpUrl::parse("https://cdn.example.com/movie.mp4").unwrap();

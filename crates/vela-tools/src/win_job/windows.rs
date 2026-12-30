@@ -4,8 +4,10 @@ mod imp {
     use std::mem::{size_of, zeroed};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::{AsRawHandle, BorrowedHandle};
+    use std::os::windows::process::CommandExt;
     use std::path::Path;
 
+    use tokio::process::Command;
     use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, HANDLE, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
     use windows_sys::Win32::System::JobObjects::{
@@ -76,6 +78,11 @@ mod imp {
             Ok(Self { handle })
         }
 
+        /// Applies platform spawn flags so the child never flashes a console window.
+        pub fn configure_command(&self, cmd: &mut Command) {
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+
         pub fn assign_handle(&self, process_handle: BorrowedHandle<'_>) -> Result<(), ToolError> {
             self.assign_raw_handle_inner(process_handle.as_raw_handle() as HANDLE)
         }
@@ -110,12 +117,23 @@ mod imp {
             }
             res
         }
+
+        /// Windows keeps descendants inside the Job Object; nothing extra is required on release.
+        pub fn release_pid(&self, _pid: u32) {}
+
+        /// Windows terminates the direct child through `Child::kill`; its descendants stay in the Job Object.
+        pub fn terminate_pid(&self, _pid: u32) {}
+
+        #[cfg(test)]
+        pub(crate) fn is_tracking_pid(&self, _pid: u32) -> bool {
+            false
+        }
     }
 
     impl Drop for ProcessJob {
         fn drop(&mut self) {
             if !self.handle.is_null() && self.handle != INVALID_HANDLE_VALUE {
-                // SAFETY: `self.handle` is uniquely owned by `ProcessJob` and closed exactly once on drop.
+                // SAFETY: `self.handle` is uniquely owned by `ProcessJob` and closed once on drop.
                 unsafe {
                     CloseHandle(self.handle);
                 }

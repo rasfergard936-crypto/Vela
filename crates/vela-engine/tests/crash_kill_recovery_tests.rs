@@ -50,7 +50,7 @@ impl Drop for TempDirGuard {
 
 #[tokio::test]
 async fn crash_recovery_after_real_process_kill_and_restart_skips_completed_segments() {
-    let paths = ToolPaths::default_local_appdata().expect("paths");
+    let paths = ToolPaths::default_data_dir().expect("paths");
     let temp = TempDirGuard::new("kill").expect("temp");
     let gen = temp.path().join("gen");
     let out_dir = temp.path().join("out");
@@ -172,7 +172,7 @@ async fn crash_recovery_child_worker() {
         .map(|i| u8::from_str_radix(&ca_hex[i..i + 2], 16).expect("hex"))
         .collect();
 
-    let paths = ToolPaths::default_local_appdata().expect("paths");
+    let paths = ToolPaths::default_data_dir().expect("paths");
     let store = Arc::new(Store::open(Path::new(&db_raw)).expect("db"));
     let job_obj = Arc::new(ProcessJob::new().expect("job"));
     let master_url = SafeHttpUrl::parse(&url_raw).expect("url");

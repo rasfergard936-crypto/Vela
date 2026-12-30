@@ -92,28 +92,48 @@ fn settings_defaults_legacy_migration_roundtrip_and_safe_dir_validation() {
     assert_eq!(reloaded, saved);
 
     // Reject forbidden paths
-    for bad in [
+    #[cfg(windows)]
+    let bad_paths: &[&str] = &[
         r"C:\",
         r"\\server\share\vid",
         r"C:\Windows\System32",
         "bad\0path",
-    ] {
+    ];
+    #[cfg(not(windows))]
+    let bad_paths: &[&str] = &["/", "/etc", "/usr/bin", "relative/dir", "bad\0path"];
+    for bad in bad_paths {
         let mut bad_dto = saved.clone();
-        bad_dto.download_dir = bad.to_string();
+        bad_dto.download_dir = (*bad).to_string();
         assert!(
             save_app_settings(&store, &bad_dto, &default_dir).is_err(),
             "expected {bad} to be rejected"
         );
     }
 
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+    if let Some(data_dir) = test_vela_data_dir() {
         let mut vela_dir = saved.clone();
-        vela_dir.download_dir = PathBuf::from(local)
+        vela_dir.download_dir = data_dir
             .join("Vela")
             .join("bin")
             .to_string_lossy()
             .into_owned();
         assert!(save_app_settings(&store, &vela_dir, &default_dir).is_err());
+    }
+}
+
+fn test_vela_data_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+            return Some(PathBuf::from(xdg));
+        }
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(|home| PathBuf::from(home).join(".local").join("share"))
     }
 }
 

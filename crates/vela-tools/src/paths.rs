@@ -2,6 +2,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
+use vela_core::platform::{
+    resolve_vela_data_dir, FFMPEG_EXE_NAME, FFPROBE_EXE_NAME, YTDLP_EXE_NAME,
+};
 
 use crate::error::ToolError;
 
@@ -31,18 +34,32 @@ impl ToolStatus {
 }
 
 impl ToolPaths {
-    pub fn default_local_appdata() -> Result<Self, ToolError> {
-        let local_app_data = std::env::var_os("LOCALAPPDATA")
-            .ok_or_else(|| ToolError::ToolMissing("LOCALAPPDATA env var is not set".to_string()))?;
-        let bin_dir = PathBuf::from(local_app_data).join("Vela").join("bin");
-        Ok(Self::from_bin_dir(bin_dir))
+    /// Resolves `<per-user data dir>/bin` from the environment.
+    ///
+    /// * Windows: `%LOCALAPPDATA%\Vela\bin`
+    /// * Linux/macOS: `$XDG_DATA_HOME/Vela/bin` or `$HOME/.local/share/Vela/bin`
+    pub fn default_data_dir() -> Result<Self, ToolError> {
+        let local_appdata = std::env::var_os("LOCALAPPDATA");
+        let xdg_data_home = std::env::var_os("XDG_DATA_HOME");
+        let home = std::env::var_os("HOME");
+        let data_dir = resolve_vela_data_dir(
+            local_appdata.as_deref(),
+            xdg_data_home.as_deref(),
+            home.as_deref(),
+        )
+        .ok_or_else(|| {
+            ToolError::ToolMissing(
+                "Vela data directory could not be resolved from the environment".to_string(),
+            )
+        })?;
+        Ok(Self::from_bin_dir(data_dir.join("bin")))
     }
 
     pub fn from_bin_dir(bin_dir: PathBuf) -> Self {
         Self {
-            yt_dlp: bin_dir.join("yt-dlp.exe"),
-            ffmpeg: bin_dir.join("ffmpeg.exe"),
-            ffprobe: bin_dir.join("ffprobe.exe"),
+            yt_dlp: bin_dir.join(YTDLP_EXE_NAME),
+            ffmpeg: bin_dir.join(FFMPEG_EXE_NAME),
+            ffprobe: bin_dir.join(FFPROBE_EXE_NAME),
             bin_dir,
         }
     }
@@ -50,17 +67,48 @@ impl ToolPaths {
     pub fn status(&self) -> ToolStatus {
         ToolStatus {
             bin_dir: self.bin_dir.to_string_lossy().into_owned(),
-            yt_dlp_ready: self.yt_dlp.is_file(),
-            ffmpeg_ready: self.ffmpeg.is_file(),
-            ffprobe_ready: self.ffprobe.is_file(),
+            yt_dlp_ready: is_executable_file(&self.yt_dlp),
+            ffmpeg_ready: is_executable_file(&self.ffmpeg),
+            ffprobe_ready: is_executable_file(&self.ffprobe),
         }
+    }
+}
+
+/// Returns true when `path` is a regular file that can be executed directly.
+///
+/// On Unix the executable permission bit is required (tools are spawned without a
+/// shell); on Windows a regular file is sufficient.
+pub fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path)
+            .map(|meta| meta.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
     }
 }
 
 pub fn normalize_explorer_path(target: &Path) -> Result<PathBuf, ToolError> {
     let raw = target.to_string_lossy();
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.contains('"') || trimmed.chars().any(|c| c.is_control()) {
+    let has_unsafe_windows_chars = {
+        #[cfg(windows)]
+        {
+            trimmed.contains('"') || trimmed.chars().any(|c| c.is_control())
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
+    };
+    if trimmed.is_empty() || has_unsafe_windows_chars {
         return Err(ToolError::ProcessFailed(
             "unsafe characters in explorer target path".to_string(),
         ));
@@ -86,6 +134,10 @@ pub fn normalize_explorer_path(target: &Path) -> Result<PathBuf, ToolError> {
     Ok(target.to_path_buf())
 }
 
+/// Reveals `target` in the platform file manager.
+///
+/// * Windows: opens Explorer with the file selected.
+/// * Linux/macOS: opens the containing directory with `xdg-open` / `open`.
 pub fn open_in_explorer(target: &Path) -> Result<(), ToolError> {
     if !target.exists() {
         return Err(ToolError::Io(std::io::Error::new(
@@ -94,12 +146,12 @@ pub fn open_in_explorer(target: &Path) -> Result<(), ToolError> {
         )));
     }
     let normalized = normalize_explorer_path(target)?;
-    let raw = normalized.to_string_lossy();
 
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
 
+        let raw = normalized.to_string_lossy();
         let mut cmd = Command::new("explorer.exe");
         if normalized.is_file() {
             cmd.raw_arg(format!("/select,\"{raw}\""));
@@ -111,11 +163,55 @@ pub fn open_in_explorer(target: &Path) -> Result<(), ToolError> {
         Ok(())
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        let _ = raw;
+        let opener = if normalized.is_dir() {
+            normalized
+        } else {
+            normalized
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or(normalized)
+        };
+        Command::new("open")
+            .arg(&opener)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()?;
+        Ok(())
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let opener = if normalized.is_dir() {
+            normalized
+        } else {
+            normalized
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or(normalized)
+        };
+        Command::new("xdg-open")
+            .arg(&opener)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| {
+                ToolError::ProcessFailed(format!(
+                    "xdg-open could not be started to reveal {}: {e}",
+                    opener.display()
+                ))
+            })?;
+        Ok(())
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = normalized;
         Err(ToolError::ProcessFailed(
-            "explorer is only supported on Windows".to_string(),
+            "opening a file manager is not supported on this platform".to_string(),
         ))
     }
 }

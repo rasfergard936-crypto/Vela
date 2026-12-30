@@ -3,10 +3,11 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use vela_bridge::registry::{
-    default_manifest_path, query_registration_status, register_native_host, unregister_native_host,
-    BridgeRegistrationStatus,
+    default_manifest_path, is_executable_file, query_registration_status, register_native_host,
+    unregister_native_host, BridgeRegistrationStatus,
 };
 use vela_core::bridge::ChromeExtensionId;
+use vela_core::platform::BRIDGE_EXE_NAME;
 use vela_tools::paths::open_in_explorer;
 
 use crate::bridge::{process_pending_bridge_items, BridgeConsumeBatchDto};
@@ -18,6 +19,7 @@ pub struct BridgeStatusDto {
     pub chrome_registered: bool,
     pub edge_registered: bool,
     pub bridge_exe_found: bool,
+    pub bridge_exe_name: String,
     pub bridge_exe_path: Option<String>,
     pub manifest_path: String,
     pub extension_ids: Vec<String>,
@@ -25,16 +27,16 @@ pub struct BridgeStatusDto {
 }
 
 pub fn find_bridge_exe(exe_dir: &Path, vela_data_dir: &Path) -> Option<PathBuf> {
-    let sibling = exe_dir.join("vela-bridge.exe");
-    if sibling.is_file() {
+    let sibling = exe_dir.join(BRIDGE_EXE_NAME);
+    if is_executable_file(&sibling) {
         return Some(sibling);
     }
-    let in_data = vela_data_dir.join("vela-bridge.exe");
-    if in_data.is_file() {
+    let in_data = vela_data_dir.join(BRIDGE_EXE_NAME);
+    if is_executable_file(&in_data) {
         return Some(in_data);
     }
-    let in_bin = vela_data_dir.join("bin").join("vela-bridge.exe");
-    if in_bin.is_file() {
+    let in_bin = vela_data_dir.join("bin").join(BRIDGE_EXE_NAME);
+    if is_executable_file(&in_bin) {
         return Some(in_bin);
     }
     None
@@ -79,6 +81,7 @@ fn assemble_status_dto(
         chrome_registered: reg.chrome_registered,
         edge_registered: reg.edge_registered,
         bridge_exe_found: bridge_exe.is_some(),
+        bridge_exe_name: BRIDGE_EXE_NAME.to_string(),
         bridge_exe_path: bridge_exe.map(|p| p.to_string_lossy().into_owned()),
         manifest_path: reg.manifest_path,
         extension_ids: reg.extension_ids,
@@ -112,7 +115,7 @@ pub async fn register_bridge_host(
     let valid_id = ChromeExtensionId::parse(&extension_id).map_err(|e| e.to_string())?;
     let exe_dir = current_exe_dir();
     let bridge_exe = find_bridge_exe(&exe_dir, &state.vela_data_dir).ok_or_else(|| {
-        "vela-bridge.exe bulunamadı; lütfen önce köprü ikilisini derleyin.".to_string()
+        format!("{BRIDGE_EXE_NAME} bulunamadı; lütfen önce köprü ikilisini derleyin.")
     })?;
 
     let reg = register_native_host(&state.vela_data_dir, &bridge_exe, &valid_id)
@@ -157,4 +160,27 @@ pub async fn consume_bridge_inbox(
     state: State<'_, AppState>,
 ) -> Result<BridgeConsumeBatchDto, String> {
     Ok(process_pending_bridge_items(&app, &state).await)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{assemble_status_dto, BridgeRegistrationStatus};
+    use vela_core::platform::BRIDGE_EXE_NAME;
+
+    #[test]
+    fn status_dto_reports_platform_bridge_exe_name() {
+        let dto = assemble_status_dto(
+            BridgeRegistrationStatus {
+                chrome_registered: false,
+                edge_registered: false,
+                manifest_exists: false,
+                manifest_path: "/tmp/com.vela.bridge.json".to_string(),
+                registered_exe_path: None,
+                extension_ids: Vec::new(),
+            },
+            None,
+            None,
+        );
+        assert_eq!(dto.bridge_exe_name, BRIDGE_EXE_NAME);
+    }
 }

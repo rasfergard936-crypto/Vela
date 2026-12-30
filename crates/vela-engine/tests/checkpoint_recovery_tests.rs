@@ -52,7 +52,7 @@ impl Drop for TempDirGuard {
 
 #[tokio::test]
 async fn hls_pause_and_resume_redownloads_zero_completed_segments() {
-    let paths = ToolPaths::default_local_appdata().expect("paths");
+    let paths = ToolPaths::default_data_dir().expect("paths");
     let temp = TempDirGuard::new("hls_pause").expect("temp");
     let gen = temp.path().join("gen");
     let out_dir = temp.path().join("out");
@@ -203,7 +203,7 @@ async fn hls_pause_and_resume_redownloads_zero_completed_segments() {
 
 #[tokio::test]
 async fn hls_rate_limit_exhausted_preserves_checkpoint_and_retry_redownloads_zero() {
-    let paths = ToolPaths::default_local_appdata().expect("paths");
+    let paths = ToolPaths::default_data_dir().expect("paths");
     let temp = TempDirGuard::new("hls_rl_retry").expect("temp");
     let gen = temp.path().join("gen");
     let out_dir = temp.path().join("out");
