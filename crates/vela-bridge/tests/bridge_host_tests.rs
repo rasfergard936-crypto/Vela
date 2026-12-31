@@ -557,3 +557,81 @@ fn unsupported_presentations_do_not_create_an_inbox_item_or_wake_the_app() {
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(store.list_pending_bridge_items().unwrap().is_empty());
 }
+
+#[test]
+fn invalid_json_unknown_op_and_malformed_request_return_typed_errors_and_continue_loop() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handler = BridgeHandler::new(store, MockLauncher { calls }, "1.3.0");
+
+    let mut input_wire = Vec::new();
+    write_frame(&mut input_wire, b"{not valid json").unwrap();
+    write_frame(&mut input_wire, br#"{"op":"unknown_operation","x":1}"#).unwrap();
+    write_frame(&mut input_wire, br#"{"op":"enqueue_media"}"#).unwrap();
+    write_frame(&mut input_wire, br#"{"op":"ping"}"#).unwrap();
+
+    let mut output_wire = Vec::new();
+    run_message_loop(Cursor::new(input_wire), &mut output_wire, &handler).unwrap();
+
+    let mut out_reader = Cursor::new(output_wire);
+    let mut responses = Vec::new();
+    while let Some(frame) = read_frame(&mut out_reader, MAX_NATIVE_MESSAGE_BYTES).unwrap() {
+        responses.push(serde_json::from_slice::<BridgeResponse>(&frame).unwrap());
+    }
+    assert_eq!(responses.len(), 4);
+    assert!(matches!(
+        &responses[0],
+        BridgeResponse::Error { code, .. } if code == "invalid_json"
+    ));
+    assert!(matches!(
+        &responses[1],
+        BridgeResponse::Error { code, .. } if code == "unknown_op"
+    ));
+    assert!(matches!(
+        &responses[2],
+        BridgeResponse::Error { code, .. } if code == "invalid_request"
+    ));
+    assert!(matches!(
+        &responses[3],
+        BridgeResponse::Pong { host_name, .. } if host_name == NATIVE_HOST_NAME
+    ));
+}
+
+#[test]
+fn framing_truncation_empty_and_oversized_messages_close_loop_safely() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handler = BridgeHandler::new(store, MockLauncher { calls }, "1.3.0");
+
+    // Truncated length header
+    let mut out = Vec::new();
+    assert!(matches!(
+        run_message_loop(Cursor::new([1u8, 0u8]), &mut out, &handler),
+        Err(BridgeError::UnexpectedEof)
+    ));
+    assert!(out.is_empty());
+
+    // Truncated body
+    let mut partial = Vec::from(20u32.to_le_bytes());
+    partial.extend_from_slice(br#"{"op":"pi"#);
+    let mut out = Vec::new();
+    assert!(matches!(
+        run_message_loop(Cursor::new(partial), &mut out, &handler),
+        Err(BridgeError::UnexpectedEof)
+    ));
+
+    // Zero length
+    let mut out = Vec::new();
+    assert!(matches!(
+        run_message_loop(Cursor::new(0u32.to_le_bytes()), &mut out, &handler),
+        Err(BridgeError::EmptyMessage)
+    ));
+
+    // Oversized frame
+    let too_big = ((MAX_NATIVE_MESSAGE_BYTES + 1) as u32).to_le_bytes();
+    let mut out = Vec::new();
+    assert!(matches!(
+        run_message_loop(Cursor::new(too_big), &mut out, &handler),
+        Err(BridgeError::MessageTooLarge { .. })
+    ));
+}

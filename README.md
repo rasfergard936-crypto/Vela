@@ -114,6 +114,22 @@ cargo build --release -p vela-app --features tauri/custom-protocol
 
 ---
 
+## Kaldırma ve Sorun Giderme
+
+### Kaldırma
+
+1. Tarayıcı köprüsünü kaldırmak için Vela → **Ayarlar → Tarayıcı Köprüsü → Kaydı Kaldır** (veya `vela-bridge --unregister`) komutunu çalıştırın ve `chrome://extensions` üzerinden **Vela Video Köprüsü** eklentisini kaldırın.
+2. Uygulama klasörünü (Linux: `~/.local/opt/vela`, Windows: çıkardığınız klasör) silin.
+3. İsterseniz veritabanı, log ve indirilen araç dosyalarını temizleyin (Linux: `~/.local/share/Vela`, Windows: `%LOCALAPPDATA%\Vela`). İndirilen videolarınız `Downloads/Vela` klasöründe korunur.
+
+### Sorun Giderme
+
+- **Eklenti "Kayıtsız" görünüyor:** `Vela` ve `vela-bridge` ikililerinin aynı klasörde (Linux'ta çalıştırma izinli) olduğunu doğrulayın, `chrome://extensions` üzerindeki 32 karakterlik kimliği Vela → **Ayarlar → Tarayıcı Köprüsü** alanına yeniden kaydedin veya `vela-bridge --status` çıktısını kontrol edin.
+- **Araçlar kurulamıyor / eski sürüm:** Vela içinden **Araçları Kur** veya **yt-dlp Güncelle** düğmesini kullanın. Ayrıntılar için **Ayarlar → Kayıt Klasörünü Aç** (`vela.log`) dosyasını inceleyin; günlükler URL sorgu dizilerini, çerezleri ve yetki başlıklarını otomatik olarak maskeler.
+- **Sürüm yükseltme / geri alma:** Büyük sürüm yükseltmesinden önce hem Vela hem `vela-bridge` kapalıyken `vela.db` dosyasının yedeğini alın. Eski sürüme dönüş yalnızca uyumlu veritabanı yedeği ile birlikte yapılmalıdır.
+
+---
+
 ## Lisans
 
 [MIT](./Cargo.toml)

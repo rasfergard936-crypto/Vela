@@ -5,13 +5,14 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vela_core::bridge::{
     analyze_candidates, canonical_enqueue_payload, validate_enqueue_input, BridgeEnqueueInput,
-    BridgeRequest, BridgeResponse, BRIDGE_PROTOCOL_VERSION, NATIVE_HOST_NAME,
+    BridgeRequest, BridgeResponse, BRIDGE_PROTOCOL_VERSION, MAX_NATIVE_MESSAGE_BYTES,
+    NATIVE_HOST_NAME,
 };
 use vela_core::error::CoreError;
 use vela_store::{BridgeInboxStatus, IdempotentEnqueueOutcome, NewBridgeInboxItem, Store};
 
 use crate::error::BridgeError;
-use crate::framing::{read_request, write_response};
+use crate::framing::{decode_request_frame, read_frame, write_response};
 use crate::launcher::AppLauncher;
 
 pub struct BridgeHandler<L> {
@@ -155,8 +156,11 @@ pub fn run_message_loop<R: Read, W: Write, L: AppLauncher>(
     mut writer: W,
     handler: &BridgeHandler<L>,
 ) -> Result<(), BridgeError> {
-    while let Some(req) = read_request(&mut reader)? {
-        let resp = handler.handle(req);
+    while let Some(frame) = read_frame(&mut reader, MAX_NATIVE_MESSAGE_BYTES)? {
+        let resp = match decode_request_frame(&frame) {
+            Ok(req) => handler.handle(req),
+            Err(err_resp) => err_resp,
+        };
         write_response(&mut writer, &resp)?;
     }
     Ok(())

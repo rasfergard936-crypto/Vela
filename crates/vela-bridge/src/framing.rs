@@ -65,6 +65,36 @@ pub fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> Result<(), Bridg
     Ok(())
 }
 
+pub fn decode_request_frame(bytes: &[u8]) -> Result<BridgeRequest, BridgeResponse> {
+    match serde_json::from_slice::<BridgeRequest>(bytes) {
+        Ok(req) => Ok(req),
+        Err(err) => {
+            let Ok(raw_val) = serde_json::from_slice::<serde_json::Value>(bytes) else {
+                return Err(BridgeResponse::Error {
+                    code: "invalid_json".to_string(),
+                    message: format!("Geçersiz JSON iletisi: {err}"),
+                });
+            };
+            if let Some(op) = raw_val
+                .as_object()
+                .and_then(|obj| obj.get("op"))
+                .and_then(serde_json::Value::as_str)
+            {
+                if !matches!(op, "ping" | "analyze_candidates" | "enqueue_media") {
+                    return Err(BridgeResponse::Error {
+                        code: "unknown_op".to_string(),
+                        message: format!("Bilinmeyen köprü işlemi: {op}"),
+                    });
+                }
+            }
+            Err(BridgeResponse::Error {
+                code: "invalid_request".to_string(),
+                message: format!("Geçersiz köprü isteği: {err}"),
+            })
+        }
+    }
+}
+
 pub fn read_request<R: Read>(reader: &mut R) -> Result<Option<BridgeRequest>, BridgeError> {
     let Some(bytes) = read_frame(reader, MAX_NATIVE_MESSAGE_BYTES)? else {
         return Ok(None);

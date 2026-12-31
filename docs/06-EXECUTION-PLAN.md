@@ -231,3 +231,9 @@ Mevcut makinede yapılan gerçek ortam kontrolü:
 - **4A:** Eklenti her gönderme eyleminde `request_id` üretir ve yanıt kaybında/yeniden başlatmada aynı kimliği korur; köprü aynı kimlik ve içerikte aynı sonucu döndürür, farklı içerikte reddeder; eski istemciler uyumlu kalır.
 - **4B:** Gelen kutusu kiralı (`claim_token`, `claim_expires_at`) alınır; ağ çözümlemesi SQLite dışında çalışır ve uzun çözümlemeler kirayı yeniler; iş oluşturma ve gelen kutusunu kapatma tek işlemde yapılır (`v9`, `jobs.bridge_inbox_id` benzersiz); ilk parça öncesi geçici bağlam kaybolduysa sonsuz deneme yerine yeniden yakalama uyarısı verilir.
 - **4C:** Önizleme aynı kayıt kimliğiyle kalıcı tutulur, açılışta bir kez gösterilir ve kullanıcı kararı olmadan indirmeye dönüşmez; geçici sırlar ve gömülü manifestler tüketimde/süre aşımında temizlenir; açık uygulamada periyodik temizlik çalışır ve günlüklerde URL sorgusu veya gizli başlık bırakılmaz.
+
+### Dilim 5 — Köprü Protokol Hataları ve Sürüm Kabulü
+
+- `vela-bridge` tam okunmuş çerçevelerde geçersiz JSON (`invalid_json`), bilinmeyen işlem (`unknown_op`) ve eksik alanlı istek (`invalid_request`) için döngüyü çökertmeden tipli hata yanıtı döndürür; ardından gelen `ping` aynı süreçte yanıtlanır.
+- Eksik uzunluk, eksik gövde, sıfır uzunluk ve boyut sınırını aşan çerçevelerde süreç güvenli biçimde kapanır.
+- Çalışma alanı biçim/clippy/test, eklenti ve arayüz kontrolleri, release ikilileri (`vela-app --features tauri/custom-protocol`, `vela-bridge`) ve gerçek Chrome MV3 gönderim kabulü doğrulanır.
