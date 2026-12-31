@@ -183,6 +183,7 @@ async fn muxes_many_nonzero_pts_mpegts_segments_without_duration_inflation() {
             expect_video: true,
             expect_audio: true,
             expected_duration_secs: Some(count as f64),
+            ..VerifyExpectation::default()
         },
     )
     .await
@@ -244,6 +245,7 @@ async fn muxes_separate_continuous_video_and_audio_ts_with_aligned_durations() {
             expect_video: true,
             expect_audio: true,
             expected_duration_secs: Some(24.0),
+            ..VerifyExpectation::default()
         },
     )
     .await
@@ -320,6 +322,7 @@ async fn copies_raw_adts_aac_segments_into_mp4_with_adtstoasc() {
             expect_video: false,
             expect_audio: true,
             expected_duration_secs: None,
+            ..VerifyExpectation::default()
         },
     )
     .await
@@ -366,6 +369,7 @@ async fn muxes_discontinuous_ts_segments_through_local_hls_playlist() {
             expect_video: true,
             expect_audio: false,
             expected_duration_secs: Some(24.0),
+            ..VerifyExpectation::default()
         },
     )
     .await
@@ -457,6 +461,7 @@ async fn muxes_separate_mp3_in_ts_audio_into_mp4_without_adtstoasc_crash() {
             expect_video: true,
             expect_audio: true,
             expected_duration_secs: Some(24.0),
+            ..VerifyExpectation::default()
         },
     )
     .await
@@ -515,6 +520,7 @@ async fn muxes_png_prefixed_fake_header_ts_segments_into_valid_mp4() {
             expect_video: true,
             expect_audio: true,
             expected_duration_secs: Some(5.0),
+            ..VerifyExpectation::default()
         },
     )
     .await

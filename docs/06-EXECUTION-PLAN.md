@@ -212,3 +212,10 @@ Mevcut makinede yapılan gerçek ortam kontrolü:
 - Parçalı MP4 başlangıç ve medya verileri rollerine göre kontrol edilir. Eksik başlangıç veya yarıda kesilmiş kutu birleştirmeye ulaşmaz.
 - Doğrudan MP4 ve hazır dosyada başlık ile gerçek uzunluğu karşılaştır. Bitişi belirsiz medya verisinde FFprobe ile paketleri say. Sağlam, sessiz ve ayrı sesli örnekleri koru.
 - Son dosya süre toleransları ve daha önce tamamlanmış parçalara içerik özeti ekleme ayrı dilimlerdir.
+
+## Güvenilir indirme · Dilim 2C — Çıktı doğrulama
+
+- `verify_media_fast` iki rotadan da seçilen profili, beklenen kapsayıcıyı, beklenen izleri, kısa klipler dâhil güvenilir süreyi ve kaynak zaman çizelgesini (`SourceTimeline`) alır.
+- 10 sn beklenirken 3,904 ve 4,032 sn reddedilir; sağlam 10,027 sn tek hızlı incelemeyle `< 1 sn` içinde geçer.
+- Ortası eksik 240 kare örneği şüpheli paket zaman damgası kontrolüyle yakalanır; gerçek VFR, kasıtlı `#EXT-X-DISCONTINUITY`, tek başına ses, fMP4 ve sessiz kaynaklar geçer.
+- Yanlış kapsayıcı ve kayıp zorunlu ses reddedilir; yedek rota aynı teslim denetiminden geçer.

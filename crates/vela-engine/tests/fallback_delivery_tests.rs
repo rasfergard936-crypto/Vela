@@ -44,7 +44,8 @@ async fn run(dir: &Path) -> TestResult<(JobState, JobProgressEvent)> {
         printf %s "$input" > "$root/probed"
         printf other > "$root/Film.mp4"
         if [ -f "$root/reject" ]; then exit 1; fi
-        echo '{"streams":[{"codec_type":"video","codec_name":"h264"}],"format":{"duration":"2"}}'
+        if [ -f "$root/probe_json" ]; then cat "$root/probe_json"; exit 0; fi
+        echo '{"streams":[{"codec_type":"video","codec_name":"h264"}],"format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"2"}}'
     "#,
     )?;
     let db = dir.join("vela.db");
@@ -370,5 +371,33 @@ async fn a_blocked_delivery_does_not_block_other_recovery() -> TestResult<()> {
     assert_eq!(store.get_job("another")?.state, JobState::Paused);
     assert!(store.get_job("test")?.delivery_pending);
     assert_eq!(store.get_job("test")?.state, JobState::Verifying);
+    Ok(())
+}
+
+#[tokio::test]
+async fn fallback_rejects_wrong_container_and_short_duration_before_delivery() -> TestResult<()> {
+    let wrong_container = tempfile::tempdir()?;
+    fs::write(
+        wrong_container.path().join("probe_json"),
+        r#"{"streams":[{"codec_type":"video","codec_name":"h264"}],"format":{"format_name":"matroska,webm","duration":"2.0"}}"#,
+    )?;
+    let (state, event) = run(wrong_container.path()).await?;
+    assert!(matches!(state, JobState::Failed { .. }));
+    assert_eq!(event.state, "failed");
+    assert!(!wrong_container.path().join("Film (2).mp4").exists());
+
+    let truncated = tempfile::tempdir()?;
+    fs::write(
+        truncated.path().join("probe_json"),
+        r#"{"streams":[{"codec_type":"video","codec_name":"h264","duration":"0.4"}],"format":{"format_name":"mov,mp4,m4a,3gp,3g2,mj2","duration":"0.4"}}"#,
+    )?;
+    let (state, event) = run(truncated.path()).await?;
+    assert!(matches!(state, JobState::Failed { .. }));
+    assert_eq!(event.state, "failed");
+    assert!(event
+        .error_message
+        .as_deref()
+        .is_some_and(|m| m.contains("eksik")));
+    assert!(!truncated.path().join("Film (2).mp4").exists());
     Ok(())
 }

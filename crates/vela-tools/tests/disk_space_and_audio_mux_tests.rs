@@ -118,6 +118,7 @@ async fn muxes_mkv_and_audio_m4a_and_mp3_profiles_in_single_pass() {
             expect_video: true,
             expect_audio: true,
             expected_duration_secs: None,
+            ..VerifyExpectation::default()
         },
     )
     .await
@@ -150,6 +151,7 @@ async fn muxes_mkv_and_audio_m4a_and_mp3_profiles_in_single_pass() {
             expect_video: false,
             expect_audio: true,
             expected_duration_secs: None,
+            ..VerifyExpectation::default()
         },
     )
     .await
@@ -182,6 +184,7 @@ async fn muxes_mkv_and_audio_m4a_and_mp3_profiles_in_single_pass() {
             expect_video: false,
             expect_audio: true,
             expected_duration_secs: None,
+            ..VerifyExpectation::default()
         },
     )
     .await

@@ -40,6 +40,7 @@ pub(crate) struct StreamResult {
     pub max_inter_completion_gap: Duration,
     pub has_discontinuity: bool,
     pub duration_secs: Option<f64>,
+    pub min_segment_duration_secs: Option<f64>,
 }
 
 #[derive(Clone)]
@@ -89,6 +90,13 @@ pub(crate) async fn run_stream(
         .map(|s| f64::from(s.duration_secs))
         .sum();
     let duration_secs = (duration_sum.is_finite() && duration_sum > 0.0).then_some(duration_sum);
+    let min_segment_duration_secs = spec
+        .manifest
+        .segments
+        .iter()
+        .map(|s| f64::from(s.duration_secs))
+        .filter(|d| d.is_finite() && *d > 0.0)
+        .reduce(f64::min);
 
     let init_file = fetch_init_segment_if_present(&ctx, &spec).await?;
     let total = spec.manifest.segments.len();
@@ -224,6 +232,7 @@ pub(crate) async fn run_stream(
         max_inter_completion_gap: st.max_gap,
         has_discontinuity,
         duration_secs,
+        min_segment_duration_secs,
     })
 }
 

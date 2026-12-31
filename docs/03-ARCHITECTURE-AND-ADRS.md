@@ -142,3 +142,10 @@ Bu belge, kritik her mimari karar için en az iki alternatifin kıyaslanmasını
 - Motor aktarım uzunluğunu ham yanıtta, medya yapısını varsa şifre çözümünden sonra ve atomik yazımdan önce sınar. Parçanın yeniden istenmesini mevcut kuyruk yönetir. İçerik geçersizse aynı deneme bütçesinde en fazla bir tekrar yapılır. Başlangıç verisi tanımlanmamış fMP4 parçası yeniden istenmez. Kalıcı bozulma bütünlük hatasıdır.
 - Çekirdek TS paket hizasını ve MP4 üst düzey kutu sınırlarını kontrol eder. Kapsayıcı ayrıştırma ve kodek işlemleri FFmpeg araçlarında kalır. Dosya uzantısı tek başına biçim kanıtı sayılmaz. [HLS §3](https://www.rfc-editor.org/rfc/rfc8216.html#section-3) ve [ISO BMFF başlangıç ve medya parçaları](https://www.w3.org/TR/mse-byte-stream-format-isobmff/) temel alınır.
 - Doğrudan ve hazır dosyalarda kutu başlıkları okunur. Dosya sonunu aşan kutu kesin eksikliktir. Boyutu dosya sonuna bırakılan medya kutusunda, karar için tek bir FFprobe paket sayımı gerekir. Her parçaya ayrı süreç açılmaz.
+
+### ADR-012 — Çıktı doğrulama ve şüpheli zaman çizelgesi kontrolü
+
+- Hızlı doğrulayıcıya (`vela-tools::verifier`) hem yerel hem yedek rotadan seçilen format profili, beklenen kapsayıcı, beklenen video/ses izleri, güvenilir süre ve kaynak zaman çizelgesi (`has_discontinuity`, parça sayısı, en küçük parça süresi) aktarılır.
+- Süre denetimi kısa klipleri atlamaz: `<= 15 sn` kliplerde `%10` (`0.5–1.5 sn`), daha uzun içeriklerde `%4` (en az `1.5 sn`) tolerans uygulanır; kapsayıcı ve ses/görüntü süre uyumu birlikte denetlenir.
+- Gerçek sessiz kaynak ile zorunlu sesin kaybolması ayrılır: ses-yalnız profil, ayrı ses akışı veya seçili ses metaverisi varsa ses zorunludur; sessiz tekil kaynaklarda ses zorlanmaz.
+- Sağlıklı çıktılar tek bir hızlı `ffprobe` çağrısıyla (`< 1 sn`) tamamlanır. Yalnızca kaynakta süreksizlik yokken `avg_frame_rate / r_frame_rate` sapması veya ses çerçeve açığı görülen şüpheli dosyalarda kare çözmeden paket `pts_time` boşluk denetimi yapılır ve süresi ayrı ölçülür; böylece gerçek VFR ve kasıtlı süreksizlik korunurken ortası eksik çıktılar teslimden önce engellenir.

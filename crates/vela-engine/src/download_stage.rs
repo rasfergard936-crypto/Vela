@@ -286,6 +286,9 @@ async fn dispatch_plan(
                     r.video_has_discontinuity
                 },
                 expected_duration_secs: r.audio_duration_secs.or(r.video_duration_secs),
+                min_segment_duration_secs: r
+                    .audio_min_segment_duration_secs
+                    .or(r.video_min_segment_duration_secs),
                 total_bytes: r.total_bytes,
             })
         }

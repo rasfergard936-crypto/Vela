@@ -443,9 +443,9 @@ async fn hls_separate_master_fallback_preserves_video_headers_override() {
                     "/s0.ts" => {
                         if cookie.is_some() {
                             let mut ts = vec![0xAAu8; 3 * 188];
-                            ts[0] = 0x47;
-                            ts[188] = 0x47;
-                            ts[376] = 0x47;
+                            for pkt in ts.as_chunks_mut::<188>().0 {
+                                pkt[..4].copy_from_slice(&[0x47, 0x41, 0x00, 0x10]);
+                            }
                             (200, ts)
                         } else {
                             (403, b"missing cookie".to_vec())

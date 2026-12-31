@@ -290,6 +290,9 @@ pub(crate) async fn run_inline_hls_media(
         video_has_discontinuity: r.video_has_discontinuity,
         audio_has_discontinuity: r.audio_has_discontinuity,
         expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
+        min_segment_duration_secs: r
+            .video_min_segment_duration_secs
+            .or(r.audio_min_segment_duration_secs),
         total_bytes: r.total_bytes,
     })
 }
@@ -336,6 +339,9 @@ pub(crate) async fn run_inline_dash_manifest(
         video_has_discontinuity: r.video_has_discontinuity,
         audio_has_discontinuity: r.audio_has_discontinuity,
         expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
+        min_segment_duration_secs: r
+            .video_min_segment_duration_secs
+            .or(r.audio_min_segment_duration_secs),
         total_bytes: r.total_bytes,
     })
 }
@@ -383,6 +389,9 @@ pub(crate) fn report_to_segments(r: crate::segmented::DownloadReport) -> Fetched
         video_has_discontinuity: r.video_has_discontinuity,
         audio_has_discontinuity: r.audio_has_discontinuity,
         expected_duration_secs: r.video_duration_secs.or(r.audio_duration_secs),
+        min_segment_duration_secs: r
+            .video_min_segment_duration_secs
+            .or(r.audio_min_segment_duration_secs),
         total_bytes: r.total_bytes,
     }
 }

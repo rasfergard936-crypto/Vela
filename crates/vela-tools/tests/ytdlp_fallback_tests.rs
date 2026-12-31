@@ -229,6 +229,7 @@ async fn downloads_from_local_http_server_using_real_ytdlp_under_job_object() {
             expect_video: true,
             expect_audio: true,
             expected_duration_secs: None,
+            ..VerifyExpectation::default()
         },
     )
     .await

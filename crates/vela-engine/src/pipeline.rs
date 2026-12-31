@@ -3,7 +3,7 @@ use vela_core::error::ErrorCode;
 use vela_core::progress::MonotonicProgressTracker;
 use vela_core::state::{transition, JobEvent, JobState};
 use vela_tools::error::ToolError;
-use vela_tools::verifier::VerifyExpectation;
+use vela_tools::verifier::{SourceTimeline, VerifyExpectation};
 
 use crate::delivery::{finish, verify_and_deliver};
 use crate::download_stage::{run_download_stage, DownloadStageOutcome};
@@ -196,14 +196,43 @@ pub async fn execute_job_pipeline(
     tracker.seed_initial(1, 1, last_snap.percent.max(96.0));
     let mux_snap = tracker.update_muxing(0.2);
 
-    let manifest_expected_duration = match &fetched {
+    let (manifest_expected_duration, timeline) = match &fetched {
         FetchedMedia::Segments {
+            video_files,
+            audio_files,
+            video_has_discontinuity,
+            audio_has_discontinuity,
             expected_duration_secs,
+            min_segment_duration_secs,
             ..
-        } => *expected_duration_secs,
-        _ => None,
+        } => {
+            let count = if !video_files.is_empty() {
+                Some(video_files.len())
+            } else if !audio_files.is_empty() {
+                Some(audio_files.len())
+            } else {
+                None
+            };
+            (
+                *expected_duration_secs,
+                SourceTimeline {
+                    has_discontinuity: *video_has_discontinuity || *audio_has_discontinuity,
+                    segment_count: count,
+                    min_segment_duration_secs: *min_segment_duration_secs,
+                },
+            )
+        }
+        _ => (None, SourceTimeline::default()),
     };
     let expected_duration_secs = manifest_expected_duration.or(ctx.media.duration_secs);
+    let plan_requires_audio = ctx.media.audio_meta.is_some()
+        || matches!(
+            &ctx.media.plan,
+            vela_core::media_select::SelectedStreamPlan::YtdlpFallback {
+                audio_language: Some(_),
+                ..
+            }
+        );
     let (is_already_muxed, (downloaded_bytes, expect_audio, staged_path)) = match fetched {
         FetchedMedia::AlreadyMuxed {
             file_path,
@@ -221,7 +250,10 @@ pub async fn execute_job_pipeline(
                 &event_tx,
             )
             .await;
-            (true, (total_bytes, !expect_video, file_path))
+            (
+                true,
+                (total_bytes, !expect_video || plan_requires_audio, file_path),
+            )
         }
         other => {
             let (dl_bytes, has_audio, mux_req) =
@@ -240,7 +272,14 @@ pub async fn execute_job_pipeline(
             .await;
             let mux_res = run_cancellable_mux(&ctx, &mux_req).await;
             match mux_res {
-                Ok(p) => (false, (dl_bytes, has_audio || !expect_video, p)),
+                Ok(p) => (
+                    false,
+                    (
+                        dl_bytes,
+                        has_audio || !expect_video || plan_requires_audio,
+                        p,
+                    ),
+                ),
                 Err(ToolError::Cancelled) => {
                     cancel_and_cleanup(&ctx, state, &work_dir, &event_tx).await;
                     return;
@@ -295,6 +334,9 @@ pub async fn execute_job_pipeline(
         expect_video,
         expect_audio,
         expected_duration_secs,
+        expected_profile: Some(ctx.media.format_profile),
+        expected_container: Some(ctx.media.container),
+        timeline,
     };
     let delivery = match verify_and_deliver(&ctx, &work_dir, staged_path, expectation).await {
         Ok(delivered) => delivered,

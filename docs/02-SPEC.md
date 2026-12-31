@@ -33,7 +33,8 @@
 
 ### Kriter 4 — Tek Geçişli Birleştirme ve Hızlı Doğrulama
 - Tüm akışlar indiğinde `ffmpeg.exe` ile **tek geçişte** işe özel geçici dosyaya birleştirilir (`-c copy` veya `ses` profilinde ses dönüşümü).
-- Final doğrulama (`ffprobe.exe`) tüm video paketlerini taramak yerine akış varlığı ve konteyner süresini kontrol eder (**< 1 saniye**).
+- Final doğrulama (`ffprobe.exe`) hem yerel hem yedek rotada seçilen profili, hedef kapsayıcıyı, beklenen video/ses izlerini (zorunlu ses ile gerçek sessiz kaynağı ayırarak) ve kısa klipler dâhil güvenilir süre toleransını denetler (**sağlıklı çıktıda < 1 saniye**).
+- Kaynakta süreksizlik işareti yokken hızlı başlık incelemesi kare hızı veya ses çerçeve açığı nedeniyle şüpheli bir çıktıya işaret ederse, tüm kareleri çözmeden yalnızca paket zaman damgalarıyla beklenmeyen boşluk denetimi yapılır ve inceleme süresi ayrı kaydedilir.
 - Doğrulanan dosya mevcut hedefin üzerine yazmadan teslim edilir. Ad doluysa sayaç eklenir. Harici altyazıların adında teslim edilen video adı kullanılır. Altyazı farklı bir ad aldıysa veya kaydedilemediyse kullanıcıya bildirilir.
 - Yalnızca gerçek dosya yolu ve son durum birlikte kaydedildikten sonra %100 ve başarı bildirimi gönderilir. Temizlik bu kaydı izler. Kesinti sonrası aynı teslim ikinci bir indirme başlatmadan sonuçlandırılır. Dosyanın aidiyeti doğrulanamazsa kullanıcıdan klasörü incelemesi istenir.
 

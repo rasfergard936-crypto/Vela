@@ -66,6 +66,8 @@ pub struct DownloadReport {
     pub audio_has_discontinuity: bool,
     pub video_duration_secs: Option<f64>,
     pub audio_duration_secs: Option<f64>,
+    pub video_min_segment_duration_secs: Option<f64>,
+    pub audio_min_segment_duration_secs: Option<f64>,
     pub elapsed: Duration,
 }
 
@@ -198,6 +200,8 @@ pub(crate) async fn run_segmented_streams(
         audio_has_discontinuity: false,
         video_duration_secs: None,
         audio_duration_secs: None,
+        video_min_segment_duration_secs: None,
+        audio_min_segment_duration_secs: None,
         elapsed: Duration::ZERO,
     };
 
@@ -217,6 +221,7 @@ pub(crate) async fn run_segmented_streams(
                 report.max_inter_completion_gap_video = res.max_inter_completion_gap;
                 report.video_has_discontinuity = res.has_discontinuity;
                 report.video_duration_secs = res.duration_secs;
+                report.video_min_segment_duration_secs = res.min_segment_duration_secs;
             }
             StreamKind::Audio | StreamKind::Subtitle => {
                 report.audio_init_file = res.init_file;
@@ -224,6 +229,7 @@ pub(crate) async fn run_segmented_streams(
                 report.max_inter_completion_gap_audio = res.max_inter_completion_gap;
                 report.audio_has_discontinuity = res.has_discontinuity;
                 report.audio_duration_secs = res.duration_secs;
+                report.audio_min_segment_duration_secs = res.min_segment_duration_secs;
             }
         }
     }

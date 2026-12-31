@@ -282,6 +282,7 @@ pub(crate) enum FetchedMedia {
         video_has_discontinuity: bool,
         audio_has_discontinuity: bool,
         expected_duration_secs: Option<f64>,
+        min_segment_duration_secs: Option<f64>,
         total_bytes: u64,
     },
     Files {
@@ -346,6 +347,7 @@ pub(crate) fn build_mux_request(
             video_has_discontinuity,
             audio_has_discontinuity,
             expected_duration_secs: _,
+            min_segment_duration_secs: _,
             total_bytes,
         } => {
             let has_video = !video_files.is_empty();

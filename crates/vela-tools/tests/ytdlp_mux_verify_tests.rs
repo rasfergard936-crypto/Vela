@@ -170,6 +170,7 @@ async fn single_pass_mux_and_fast_ffprobe_verify_under_one_second() {
             expect_video: true,
             expect_audio: true,
             expected_duration_secs: None,
+            ..VerifyExpectation::default()
         },
     )
     .await
@@ -192,6 +193,7 @@ async fn single_pass_mux_and_fast_ffprobe_verify_under_one_second() {
             expect_video: true,
             expect_audio: false,
             expected_duration_secs: None,
+            ..VerifyExpectation::default()
         },
     )
     .await
