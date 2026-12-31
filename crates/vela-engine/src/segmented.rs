@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -83,6 +84,7 @@ pub struct StreamSpec {
     pub checkpoint: Option<CheckpointHandle>,
     pub pre_completed_segments: usize,
     pub pre_completed_bytes: u64,
+    pub pre_verified_seqs: HashSet<u64>,
 }
 
 impl StreamSpec {
@@ -104,6 +106,7 @@ impl StreamSpec {
             checkpoint: None,
             pre_completed_segments: 0,
             pre_completed_bytes: 0,
+            pre_verified_seqs: HashSet::new(),
         }
     }
 }

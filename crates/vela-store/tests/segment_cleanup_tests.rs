@@ -51,6 +51,9 @@ fn mk_seg(stream_id: &str, idx: u64) -> SegmentRecord {
         file_name: format!("seg_{idx:06}.ts"),
         state: SegmentState::Pending,
         retries: 0,
+        sha256_hex: None,
+        duration_secs: None,
+        discontinuity: false,
     }
 }
 

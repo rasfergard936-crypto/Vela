@@ -10,7 +10,7 @@ use tokio::time::sleep_until;
 use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 use vela_core::StreamKind;
 
-use crate::checkpoint::{init_or_load_range_checkpoints, StreamCheckpointMeta};
+use crate::checkpoint::{init_or_load_range_checkpoints, sha256_hex_bytes, StreamCheckpointMeta};
 use crate::direct_io::assemble_chunks;
 use crate::direct_range::{DirectProgressSink, DirectStreamOutcome, RangeRunCtx};
 use crate::error::EngineError;
@@ -66,12 +66,18 @@ pub(crate) async fn run_range_chunks<P: DirectProgressSink>(
             init_url: None,
             init_byte_range: None,
             init_file_name: None,
+            init_actual_bytes: None,
+            init_sha256_hex: None,
             direct_output_file: output_path
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned()),
             direct_total_bytes: Some(total_size),
+            direct_file_sha256_hex: None,
             source_is_aac: false,
             has_discontinuity: false,
+            is_vod_ended: true,
+            target_duration_secs: 4,
+            media_sequence: 0,
         };
         let origin = url.origin();
         let sync =
@@ -184,10 +190,15 @@ pub(crate) async fn run_range_chunks<P: DirectProgressSink>(
                 let (mut item, out_path, outcome) =
                     joined.map_err(|e| EngineError::StreamAborted(e.to_string()))?;
                 match outcome {
-                    ChunkOutcome::Completed(bytes) => {
+                    ChunkOutcome::Completed { bytes, sha256_hex } => {
                         ctx.regulator.on_success(url.host(), kind).await;
                         if let Some(ref ckpt) = ctx.checkpoint {
-                            ckpt.store.mark_segment_done(&ckpt.stream_id, item.seq_index, bytes)?;
+                            ckpt.store.mark_segment_done_with_digest(
+                                &ckpt.stream_id,
+                                item.seq_index,
+                                bytes,
+                                Some(&sha256_hex),
+                            )?;
                         }
                         if let Some(slot) = completed_paths.get_mut(item.pos) {
                             *slot = Some(out_path);
@@ -248,7 +259,7 @@ pub(crate) async fn run_range_chunks<P: DirectProgressSink>(
 }
 
 enum ChunkOutcome {
-    Completed(u64),
+    Completed { bytes: u64, sha256_hex: String },
     RateLimited(Option<Duration>),
     Transient(String, bool),
     Fatal(EngineError),
@@ -368,8 +379,12 @@ async fn fetch_range_chunk<P: DirectProgressSink>(
     if vela_core::segment_probe::looks_like_text_error_body(&buf) {
         return ChunkOutcome::Fatal(EngineError::IncompleteMedia);
     }
+    let sha256_hex = sha256_hex_bytes(&buf);
     if let Err(e) = write_atomic(out_path, &buf).await {
         return ChunkOutcome::Fatal(EngineError::Io(e));
     }
-    ChunkOutcome::Completed(expected_len)
+    ChunkOutcome::Completed {
+        bytes: expected_len,
+        sha256_hex,
+    }
 }

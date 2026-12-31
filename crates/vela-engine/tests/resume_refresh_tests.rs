@@ -191,6 +191,9 @@ async fn resume_on_403_preserves_checkpoint_when_refresh_fails_and_recovers_when
                     file_name: "seg_000000.ts".to_string(),
                     state: SegmentState::Done,
                     retries: 0,
+                    sha256_hex: None,
+                    duration_secs: Some(1.0),
+                    discontinuity: false,
                 },
                 SegmentRecord {
                     stream_id: stream_id.clone(),
@@ -204,6 +207,9 @@ async fn resume_on_403_preserves_checkpoint_when_refresh_fails_and_recovers_when
                     file_name: "seg_000001.ts".to_string(),
                     state: SegmentState::Pending,
                     retries: 0,
+                    sha256_hex: None,
+                    duration_secs: Some(1.0),
+                    discontinuity: false,
                 },
             ])
             .expect("insert segs");

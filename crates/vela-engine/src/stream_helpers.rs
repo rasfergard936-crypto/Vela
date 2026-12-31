@@ -8,6 +8,7 @@ use vela_core::segment_probe::SegmentRole;
 use vela_core::url::ScopedHeaders;
 use vela_core::StreamKind;
 
+use crate::checkpoint::{sha256_hex_file, verify_stored_init_file};
 use crate::direct_io::cancellable_sleep;
 use crate::error::EngineError;
 use crate::rate_control::check_stop;
@@ -66,18 +67,38 @@ pub(crate) fn collect_completed_paths(
         .collect()
 }
 
+pub(crate) struct InitFileResult {
+    pub path: PathBuf,
+    pub bytes: u64,
+    pub sha256_hex: String,
+}
+
 pub(crate) async fn fetch_init_segment_if_present(
     ctx: &StreamRunnerCtx,
     spec: &StreamSpec,
-) -> Result<Option<PathBuf>, EngineError> {
+    expected_bytes: Option<u64>,
+    expected_sha256: Option<&str>,
+) -> Result<Option<InitFileResult>, EngineError> {
     let Some(init) = &spec.manifest.init_segment else {
         return Ok(None);
     };
     let path = spec.output_dir.join("init.mp4");
-    if let Ok(md) = tokio::fs::metadata(&path).await {
-        if md.is_file() && md.len() > 0 {
-            return Ok(Some(path));
-        }
+    if verify_stored_init_file(&path, expected_bytes, expected_sha256) {
+        let bytes = expected_bytes
+            .or_else(|| std::fs::metadata(&path).ok().map(|m| m.len()))
+            .unwrap_or(0);
+        let sha256_hex = match expected_sha256.filter(|s| !s.is_empty()) {
+            Some(hex) => hex.to_string(),
+            None => sha256_hex_file(&path)?,
+        };
+        return Ok(Some(InitFileResult {
+            path,
+            bytes,
+            sha256_hex,
+        }));
+    }
+    if path.exists() {
+        let _ = tokio::fs::remove_file(&path).await;
     }
 
     for attempt in 0..MAX_INIT_RETRIES {
@@ -104,9 +125,15 @@ pub(crate) async fn fetch_init_segment_if_present(
         )
         .await
         {
-            SegmentOutcome::Completed { .. } => {
+            SegmentOutcome::Completed {
+                bytes, sha256_hex, ..
+            } => {
                 ctx.regulator.on_success(init.url.host(), spec.kind).await;
-                return Ok(Some(path));
+                return Ok(Some(InitFileResult {
+                    path,
+                    bytes,
+                    sha256_hex,
+                }));
             }
             SegmentOutcome::RateLimited {
                 status,

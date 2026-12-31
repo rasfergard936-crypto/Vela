@@ -99,13 +99,15 @@ impl Store {
         let sql = if ignore_existing {
             "INSERT OR IGNORE INTO segments (
                 stream_id, seq_index, url, byte_range, key_uri, iv_hex,
-                expected_bytes, actual_bytes, file_name, state, retries
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+                expected_bytes, actual_bytes, file_name, state, retries,
+                sha256_hex, duration_secs, discontinuity
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
         } else {
             "INSERT INTO segments (
                 stream_id, seq_index, url, byte_range, key_uri, iv_hex,
-                expected_bytes, actual_bytes, file_name, state, retries
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+                expected_bytes, actual_bytes, file_name, state, retries,
+                sha256_hex, duration_secs, discontinuity
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)"
         };
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -124,6 +126,9 @@ impl Store {
                     seg.file_name,
                     seg.state.as_str(),
                     seg.retries as i64,
+                    seg.sha256_hex,
+                    seg.duration_secs.map(f64::from),
+                    i64::from(seg.discontinuity),
                 ])?;
             }
         }
@@ -136,6 +141,16 @@ impl Store {
         stream_id: &str,
         seq_index: u64,
         actual_bytes: u64,
+    ) -> Result<(), StoreError> {
+        self.mark_segment_done_with_digest(stream_id, seq_index, actual_bytes, None)
+    }
+
+    pub fn mark_segment_done_with_digest(
+        &self,
+        stream_id: &str,
+        seq_index: u64,
+        actual_bytes: u64,
+        sha256_hex: Option<&str>,
     ) -> Result<(), StoreError> {
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -154,9 +169,9 @@ impl Store {
         let new_bytes = u64_to_i64(actual_bytes);
         tx.execute(
             "UPDATE segments
-             SET state = 'done', actual_bytes = ?3
+             SET state = 'done', actual_bytes = ?3, sha256_hex = ?4
              WHERE stream_id = ?1 AND seq_index = ?2",
-            params![stream_id, u64_to_i64(seq_index), new_bytes],
+            params![stream_id, u64_to_i64(seq_index), new_bytes, sha256_hex],
         )?;
         let was_done = prev_state == "done";
         let done_delta = i64::from(!was_done);
@@ -171,6 +186,36 @@ impl Store {
             )?;
         }
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_stream(&self, stream_id: &str) -> Result<Option<JobStreamRecord>, StoreError> {
+        let conn = self.lock_conn()?;
+        conn.query_row(
+            "SELECT id, job_id, kind, base_url, request_origin, headers_json,
+                    total_segments, done_segments, bytes_done, temp_dir
+             FROM job_streams
+             WHERE id = ?1",
+            params![stream_id],
+            row_to_stream,
+        )
+        .optional()
+        .map_err(StoreError::from)
+    }
+
+    pub fn update_stream_headers_json(
+        &self,
+        stream_id: &str,
+        headers_json: &str,
+    ) -> Result<(), StoreError> {
+        let conn = self.lock_conn()?;
+        let updated = conn.execute(
+            "UPDATE job_streams SET headers_json = ?2 WHERE id = ?1",
+            params![stream_id, headers_json],
+        )?;
+        if updated == 0 {
+            return Err(StoreError::NotFound(format!("stream {stream_id}")));
+        }
         Ok(())
     }
 
@@ -263,7 +308,7 @@ impl Store {
         };
         tx.execute(
             "UPDATE segments
-             SET state = 'pending', actual_bytes = 0
+             SET state = 'pending', actual_bytes = 0, sha256_hex = NULL
              WHERE stream_id = ?1 AND seq_index = ?2",
             params![stream_id, u64_to_i64(seq_index)],
         )?;
@@ -295,13 +340,15 @@ impl Store {
     ) -> Result<Vec<SegmentRecord>, StoreError> {
         let sql = if only_pending {
             "SELECT stream_id, seq_index, url, byte_range, key_uri, iv_hex,
-                    expected_bytes, actual_bytes, file_name, state, retries
+                    expected_bytes, actual_bytes, file_name, state, retries,
+                    sha256_hex, duration_secs, discontinuity
              FROM segments
              WHERE stream_id = ?1 AND state != 'done'
              ORDER BY seq_index ASC"
         } else {
             "SELECT stream_id, seq_index, url, byte_range, key_uri, iv_hex,
-                    expected_bytes, actual_bytes, file_name, state, retries
+                    expected_bytes, actual_bytes, file_name, state, retries,
+                    sha256_hex, duration_secs, discontinuity
              FROM segments
              WHERE stream_id = ?1
              ORDER BY seq_index ASC"
@@ -351,6 +398,8 @@ fn row_to_segment(row: &Row<'_>) -> rusqlite::Result<SegmentRecord> {
     })?;
     let expected: Option<i64> = row.get(6)?;
     let retries: i64 = row.get(10)?;
+    let duration: Option<f64> = row.get(12)?;
+    let discontinuity_int: i64 = row.get(13)?;
     Ok(SegmentRecord {
         stream_id: row.get(0)?,
         seq_index: i64_to_u64(row.get(1)?),
@@ -363,5 +412,8 @@ fn row_to_segment(row: &Row<'_>) -> rusqlite::Result<SegmentRecord> {
         file_name: row.get(8)?,
         state,
         retries: u32::try_from(retries).unwrap_or(0),
+        sha256_hex: row.get(11)?,
+        duration_secs: duration.map(|d| d as f32),
+        discontinuity: discontinuity_int != 0,
     })
 }

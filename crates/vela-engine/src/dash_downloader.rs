@@ -299,6 +299,7 @@ impl DashEngine {
             checkpoint,
             pre_completed_segments: 0,
             pre_completed_bytes: 0,
+            pre_verified_seqs: std::collections::HashSet::new(),
         }
     }
 

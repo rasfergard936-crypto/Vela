@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -6,6 +7,7 @@ use vela_core::manifest::{
     ByteRange, InitSegment, KeyMethod, MediaPlaylist, MediaSegment, SegmentKey,
 };
 use vela_core::media_select::scoped_headers_from_origin;
+use vela_core::segment_probe::SegmentRole;
 use vela_core::state::{transition, JobEvent, JobState};
 use vela_core::types::SegmentState;
 use vela_core::url::SafeHttpUrl;
@@ -13,7 +15,9 @@ use vela_core::StreamKind;
 use vela_store::models::{JobRecord, JobStreamRecord};
 use vela_store::Store;
 
-use crate::checkpoint::{CheckpointHandle, StreamCheckpointMeta};
+use crate::checkpoint::{
+    verify_stored_artifact, CheckpointHandle, StoredArtifactRole, StreamCheckpointMeta,
+};
 use crate::direct_stream::DirectStreamSpec;
 use crate::error::EngineError;
 use crate::hls_downloader::StreamSpec;
@@ -153,9 +157,30 @@ pub fn load_resume_plan(
                 store.delete_checkpoint_for_job(&job.id)?;
                 return Ok(None);
             };
-            if meta.mode != "direct_range" || store.list_all_segments(&stream.id)?.is_empty() {
+            if meta.mode != "direct_range" {
                 store.delete_checkpoint_for_job(&job.id)?;
                 return Ok(None);
+            }
+            let chunk_records = store.list_all_segments(&stream.id)?;
+            if chunk_records.is_empty() {
+                store.delete_checkpoint_for_job(&job.id)?;
+                return Ok(None);
+            }
+            let chunk_dir = PathBuf::from(&stream.temp_dir);
+            for rec in &chunk_records {
+                if rec.state == SegmentState::Done && rec.actual_bytes > 0 {
+                    let disk_path = chunk_dir.join(&rec.file_name);
+                    if !verify_stored_artifact(
+                        &disk_path,
+                        rec.actual_bytes,
+                        rec.sha256_hex.as_deref(),
+                        StoredArtifactRole::RangeChunk,
+                    ) {
+                        let _ = store.reset_segment_pending(&stream.id, rec.seq_index);
+                    }
+                } else if rec.state == SegmentState::Failed {
+                    let _ = store.reset_segment_pending(&stream.id, rec.seq_index);
+                }
             }
             if meta.source_is_aac {
                 audio_copy_ok = true;
@@ -214,9 +239,16 @@ fn rebuild_segmented_spec(
     };
 
     let temp_dir = PathBuf::from(&stream.temp_dir);
+    let role = if init_segment.is_some() {
+        SegmentRole::WithInit
+    } else {
+        SegmentRole::Standalone
+    };
     let mut segments = Vec::with_capacity(records.len());
     let mut pre_done_count = 0usize;
     let mut pre_done_bytes = 0u64;
+    let mut pre_verified_seqs = HashSet::new();
+    let mut any_seg_discontinuity = false;
 
     for rec in records {
         let seg_url = SafeHttpUrl::parse(&rec.url)?;
@@ -232,11 +264,15 @@ fn rebuild_segmented_spec(
 
         if rec.state == SegmentState::Done && rec.actual_bytes > 0 {
             let disk_path = temp_dir.join(&rec.file_name);
-            if std::fs::metadata(&disk_path)
-                .is_ok_and(|md| md.is_file() && md.len() == rec.actual_bytes)
-            {
+            if verify_stored_artifact(
+                &disk_path,
+                rec.actual_bytes,
+                rec.sha256_hex.as_deref(),
+                StoredArtifactRole::Segment(role),
+            ) {
                 pre_done_count += 1;
                 pre_done_bytes = pre_done_bytes.saturating_add(rec.actual_bytes);
+                pre_verified_seqs.insert(rec.seq_index);
             } else {
                 let _ = store.reset_segment_pending(&stream.id, rec.seq_index);
             }
@@ -244,25 +280,28 @@ fn rebuild_segmented_spec(
             let _ = store.reset_segment_pending(&stream.id, rec.seq_index);
         }
 
+        if rec.discontinuity {
+            any_seg_discontinuity = true;
+        }
         segments.push(MediaSegment {
             seq_index: rec.seq_index,
             url: seg_url,
-            duration_secs: 0.0,
+            duration_secs: rec.duration_secs.unwrap_or(0.0),
             byte_range,
             key,
-            discontinuity: false,
+            discontinuity: rec.discontinuity,
         });
     }
 
     Ok(Some(StreamSpec {
         kind: stream.kind,
         manifest: MediaPlaylist {
-            target_duration_secs: 4,
-            media_sequence: 0,
+            target_duration_secs: meta.target_duration_secs,
+            media_sequence: meta.media_sequence,
             init_segment,
             segments,
-            has_discontinuity: meta.has_discontinuity,
-            is_vod_ended: true,
+            has_discontinuity: meta.has_discontinuity || any_seg_discontinuity,
+            is_vod_ended: meta.is_vod_ended,
         },
         output_dir: temp_dir,
         base_url: stream.base_url.clone(),
@@ -276,6 +315,7 @@ fn rebuild_segmented_spec(
         }),
         pre_completed_segments: pre_done_count,
         pre_completed_bytes: pre_done_bytes,
+        pre_verified_seqs,
     }))
 }
 

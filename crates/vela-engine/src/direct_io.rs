@@ -2,12 +2,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use reqwest::Response;
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::watch;
 use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 use vela_core::StreamKind;
 
-use crate::checkpoint::CheckpointHandle;
+use crate::checkpoint::{encode_digest_hex, CheckpointHandle};
 use crate::direct_range::{DirectProgressSink, RangeRunCtx};
 use crate::error::EngineError;
 use crate::http_client::get_with_scoped_redirects_with_policy;
@@ -46,7 +47,7 @@ pub(crate) async fn download_single_unranged<P: DirectProgressSink>(
         return Err(EngineError::IncompleteMedia);
     }
     let total_est = resp.content_length().or(expected_bytes);
-    let bytes = stream_response_to_path(
+    let (bytes, _sha256) = stream_response_to_path(
         resp,
         output_path,
         total_est,
@@ -67,12 +68,13 @@ pub(crate) async fn stream_response_to_path<P: DirectProgressSink>(
     total_for_progress: u64,
     kind: StreamKind,
     ctx: &RangeRunCtx<P>,
-) -> Result<u64, EngineError> {
+) -> Result<(u64, String), EngineError> {
     if let Some(parent) = output_path.parent() {
         tokio::fs::create_dir_all(parent).await?;
     }
     let part = part_path_for(output_path);
     let mut file = tokio::fs::File::create(&part).await?;
+    let mut hasher = Sha256::new();
     let mut downloaded = 0u64;
     let mut pending_emit = 0u64;
     let total_opt = (total_for_progress > 0)
@@ -94,6 +96,7 @@ pub(crate) async fn stream_response_to_path<P: DirectProgressSink>(
             }
         }
         file.write_all(&chunk).await?;
+        hasher.update(&chunk);
         downloaded = downloaded.saturating_add(len);
         pending_emit = pending_emit.saturating_add(len);
         if pending_emit >= EMIT_CHUNK_THRESHOLD {
@@ -122,7 +125,8 @@ pub(crate) async fn stream_response_to_path<P: DirectProgressSink>(
         }
     }
     rename_with_av_retry(&part, output_path).await?;
-    Ok(downloaded)
+    let sha256_hex = encode_digest_hex(&hasher.finalize());
+    Ok((downloaded, sha256_hex))
 }
 
 pub(crate) async fn assemble_chunks(

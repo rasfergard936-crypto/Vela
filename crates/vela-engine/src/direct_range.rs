@@ -9,7 +9,8 @@ use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 use vela_core::StreamKind;
 
 use crate::checkpoint::{
-    init_or_load_range_checkpoints, log_stream_summary, CheckpointHandle, StreamCheckpointMeta,
+    init_or_load_range_checkpoints, log_stream_summary, verify_stored_direct_file,
+    CheckpointHandle, StreamCheckpointMeta,
 };
 pub use crate::direct_io::{build_remaining_chunks, ChunkPlan};
 use crate::direct_io::{
@@ -153,16 +154,28 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
     let started = Instant::now();
     check_stop(&ctx.stop_rx)?;
 
+    let stored_direct_sha = ctx
+        .checkpoint
+        .as_ref()
+        .and_then(|ckpt| ckpt.store.get_stream(&ckpt.stream_id).ok().flatten())
+        .and_then(|rec| serde_json::from_str::<StreamCheckpointMeta>(&rec.headers_json).ok())
+        .and_then(|meta| meta.direct_file_sha256_hex);
+
     if let Some(exp) = expected_bytes.filter(|&e| e > 0) {
-        if let Ok(md) = tokio::fs::metadata(output_path).await {
-            if md.is_file() && md.len() == exp {
-                ctx.progress.on_finished(kind, exp).await;
-                return Ok(DirectStreamOutcome {
-                    bytes: exp,
-                    range_chunks: 0,
-                    rate_limit_hits: 0,
-                });
-            }
+        let has_chunk_plan = ctx
+            .checkpoint
+            .as_ref()
+            .and_then(|ckpt| load_existing_range_plan(ckpt).ok().flatten())
+            .is_some();
+        if !has_chunk_plan
+            && verify_stored_direct_file(output_path, exp, stored_direct_sha.as_deref())
+        {
+            ctx.progress.on_finished(kind, exp).await;
+            return Ok(DirectStreamOutcome {
+                bytes: exp,
+                range_chunks: 0,
+                rate_limit_hits: 0,
+            });
         }
     }
 
@@ -281,7 +294,7 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
                     }
                     let total_size = total_opt.unwrap_or(chunk0_len);
                     let chunk0_path = chunk_dir.join("chunk_000000.bin");
-                    let written = stream_response_to_path(
+                    let (written, chunk0_sha256) = stream_response_to_path(
                         resp,
                         &chunk0_path,
                         Some(chunk0_len),
@@ -330,19 +343,29 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
                             init_url: None,
                             init_byte_range: None,
                             init_file_name: None,
+                            init_actual_bytes: None,
+                            init_sha256_hex: None,
                             direct_output_file: output_path
                                 .file_name()
                                 .map(|n| n.to_string_lossy().into_owned()),
                             direct_total_bytes: Some(total_size),
+                            direct_file_sha256_hex: None,
                             source_is_aac: false,
                             has_discontinuity: false,
+                            is_vod_ended: true,
+                            target_duration_secs: 4,
+                            media_sequence: 0,
                         };
                         let origin = url.origin();
                         let _ = init_or_load_range_checkpoints(
                             ckpt, kind, url, &origin, chunk_dir, &meta, &chunks,
                         )?;
-                        ckpt.store
-                            .mark_segment_done(&ckpt.stream_id, 0, chunk0_len)?;
+                        ckpt.store.mark_segment_done_with_digest(
+                            &ckpt.stream_id,
+                            0,
+                            chunk0_len,
+                            Some(&chunk0_sha256),
+                        )?;
                     }
 
                     let outcome = run_range_chunks(
@@ -371,7 +394,7 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
         }
         if status.is_success() {
             let total_est = resp.content_length().or(expected_bytes);
-            let bytes = stream_response_to_path(
+            let (bytes, _sha256) = stream_response_to_path(
                 resp,
                 output_path,
                 total_est,

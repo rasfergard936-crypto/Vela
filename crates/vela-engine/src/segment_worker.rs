@@ -152,6 +152,7 @@ impl RetryCause {
 pub enum SegmentOutcome {
     Completed {
         bytes: u64,
+        sha256_hex: String,
         http2: bool,
     },
     RateLimited {
@@ -348,12 +349,14 @@ pub(crate) async fn fetch_for_role(req: SegmentRequest<'_>, role: SegmentRole) -
         }
     };
     let bytes_written = clean_payload.len() as u64;
+    let sha256_hex = crate::checkpoint::sha256_hex_bytes(clean_payload);
     if let Err(e) = write_atomic(req.output_path, clean_payload).await {
         return SegmentOutcome::FatalError(EngineError::Io(e));
     }
 
     SegmentOutcome::Completed {
         bytes: bytes_written,
+        sha256_hex,
         http2,
     }
 }

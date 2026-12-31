@@ -4,7 +4,7 @@
 
 ---
 
-## 1. SQLite Şeması (`vela.db`, WAL Modu, v7)
+## 1. SQLite Şeması (`vela.db`, WAL Modu, v8)
 
 ```sql
 PRAGMA busy_timeout = 5000;
@@ -72,6 +72,9 @@ CREATE TABLE IF NOT EXISTS segments (
     file_name       TEXT NOT NULL,
     state           TEXT NOT NULL CHECK (state IN ('pending', 'done', 'failed')),
     retries         INTEGER NOT NULL DEFAULT 0,
+    sha256_hex      TEXT,          -- v8: diske yazılan son baytların SHA-256 özeti
+    duration_secs   REAL,          -- v8: parça süresi (devamda süre doğrulaması için)
+    discontinuity   INTEGER NOT NULL DEFAULT 0, -- v8: parça süreksizlik bayrağı
     PRIMARY KEY (stream_id, seq_index)
 );
 
@@ -116,7 +119,7 @@ CREATE INDEX IF NOT EXISTS idx_bridge_inbox_status_created
     ON bridge_inbox(status, created_at ASC);
 ```
 
-### 1.1. Migration Özeti (`v1 → v7`, `CURRENT_SCHEMA_VERSION = 7`)
+### 1.1. Migration Özeti (`v1 → v8`, `CURRENT_SCHEMA_VERSION = 8`)
 - **v1:** Temel `jobs`, `job_streams`, `segments`, `settings`, `host_limits` tabloları ve ilk indeksler.
 - **v2:** Tarayıcı köprüsü kuyruğu için `bridge_inbox` tablosu ve `idx_bridge_inbox_status_created` indeksi eklendi.
 - **v3:** `job_streams.stream_url` sütunu `base_url` olarak yeniden adlandırıldı; `request_origin` sütunu eklenip boş satırlarda `base_url` ile dolduruldu.
@@ -126,6 +129,7 @@ CREATE INDEX IF NOT EXISTS idx_bridge_inbox_status_created
 
 - **v7** · `pending_deliveries` satırı başarılı doğrulamayı temsil eder. Kimlik ve özet sadece açık teslim boyunca tutulur. Son SQLite işlemi, beklenen adayla eşleşen satırı kaldırır, işin gerçek yolunu, boyutunu, `completed` durumunu ve `jobs.delivery_warning` alanını yazar. Hata bu işlemi bütünüyle geri alır.
 - Aidiyet belirsiz olduğunda `Verifying → Failed` ile teslim kaydı incelemeye bırakılır. Tekrar başlatma ve otomatik temizlik engellenir. Kullanıcı bu kaydı geçmişten kaldırırsa diskteki dosyalar korunur.
+- **v8:** `segments` tablosuna `sha256_hex TEXT`, `duration_secs REAL` ve `discontinuity INTEGER NOT NULL DEFAULT 0` eklendi. Eski v6/v7 `done` satırları `sha256_hex = NULL` alır ve devamda mevcut yerel medya doğrulamasıyla sınanır.
 
 ---
 

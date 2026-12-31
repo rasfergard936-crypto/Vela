@@ -13,6 +13,7 @@ const MIGRATIONS: &[&str] = &[
     V5_MIGRATION_SQL,
     V6_MIGRATION_SQL,
     V7_MIGRATION_SQL,
+    V8_MIGRATION_SQL,
 ];
 pub const CURRENT_SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -155,6 +156,38 @@ CREATE TABLE pending_deliveries (
 );
 "#;
 
+const V8_MIGRATION_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS job_streams (
+    id              TEXT PRIMARY KEY,
+    job_id          TEXT NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    kind            TEXT NOT NULL CHECK (kind IN ('video', 'audio', 'subtitle')),
+    base_url        TEXT NOT NULL,
+    request_origin  TEXT NOT NULL DEFAULT '',
+    headers_json    TEXT NOT NULL DEFAULT '{}',
+    total_segments  INTEGER NOT NULL DEFAULT 0,
+    done_segments   INTEGER NOT NULL DEFAULT 0,
+    bytes_done      INTEGER NOT NULL DEFAULT 0,
+    temp_dir        TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS segments (
+    stream_id       TEXT NOT NULL REFERENCES job_streams(id) ON DELETE CASCADE,
+    seq_index       INTEGER NOT NULL,
+    url             TEXT NOT NULL,
+    byte_range      TEXT,
+    key_uri         TEXT,
+    iv_hex          TEXT,
+    expected_bytes  INTEGER,
+    actual_bytes    INTEGER NOT NULL DEFAULT 0,
+    file_name       TEXT NOT NULL,
+    state           TEXT NOT NULL CHECK (state IN ('pending', 'done', 'failed')),
+    retries         INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (stream_id, seq_index)
+);
+ALTER TABLE segments ADD COLUMN sha256_hex TEXT;
+ALTER TABLE segments ADD COLUMN duration_secs REAL;
+ALTER TABLE segments ADD COLUMN discontinuity INTEGER NOT NULL DEFAULT 0;
+"#;
+
 pub fn configure_and_migrate(conn: &mut Connection) -> Result<(), StoreError> {
     configure_with_migrations(conn, MIGRATIONS)
 }
@@ -261,6 +294,7 @@ mod tests {
             conn.prepare("SELECT delivery_warning FROM jobs")?;
             conn.prepare("SELECT selection_json FROM jobs")?;
             conn.prepare("SELECT base_url, request_origin FROM job_streams")?;
+            conn.prepare("SELECT sha256_hex, duration_secs, discontinuity FROM segments")?;
             conn.prepare("SELECT subtitles_json FROM bridge_inbox")?;
             if start >= 1 {
                 conn.execute("INSERT INTO next_step VALUES ('job')", [])?;

@@ -315,6 +315,9 @@ async fn checkpointed_resume_preserves_subtitles_audio_meta_and_mkv_container() 
             file_name: "seg_000000.ts".to_string(),
             state: SegmentState::Done,
             retries: 0,
+            sha256_hex: None,
+            duration_secs: Some(2.0),
+            discontinuity: false,
         }])
         .unwrap();
     store
@@ -344,6 +347,9 @@ async fn checkpointed_resume_preserves_subtitles_audio_meta_and_mkv_container() 
             file_name: "seg_000000.ts".to_string(),
             state: SegmentState::Pending,
             retries: 0,
+            sha256_hex: None,
+            duration_secs: Some(2.0),
+            discontinuity: false,
         }])
         .unwrap();
 
@@ -669,6 +675,9 @@ v720.m3u8
             file_name: "seg_000000.ts".to_string(),
             state: SegmentState::Pending,
             retries: 0,
+            sha256_hex: None,
+            duration_secs: Some(2.0),
+            discontinuity: false,
         }])
         .unwrap();
     store
@@ -698,6 +707,9 @@ v720.m3u8
             file_name: "seg_000000.ts".to_string(),
             state: SegmentState::Pending,
             retries: 0,
+            sha256_hex: None,
+            duration_secs: Some(2.0),
+            discontinuity: false,
         }])
         .unwrap();
 

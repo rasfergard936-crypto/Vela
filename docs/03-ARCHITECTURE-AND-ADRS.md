@@ -149,3 +149,9 @@ Bu belge, kritik her mimari karar için en az iki alternatifin kıyaslanmasını
 - Süre denetimi kısa klipleri atlamaz: `<= 15 sn` kliplerde `%10` (`0.5–1.5 sn`), daha uzun içeriklerde `%4` (en az `1.5 sn`) tolerans uygulanır; kapsayıcı ve ses/görüntü süre uyumu birlikte denetlenir.
 - Gerçek sessiz kaynak ile zorunlu sesin kaybolması ayrılır: ses-yalnız profil, ayrı ses akışı veya seçili ses metaverisi varsa ses zorunludur; sessiz tekil kaynaklarda ses zorlanmaz.
 - Sağlıklı çıktılar tek bir hızlı `ffprobe` çağrısıyla (`< 1 sn`) tamamlanır. Yalnızca kaynakta süreksizlik yokken `avg_frame_rate / r_frame_rate` sapması veya ses çerçeve açığı görülen şüpheli dosyalarda kare çözmeden paket `pts_time` boşluk denetimi yapılır ve süresi ayrı ölçülür; böylece gerçek VFR ve kasıtlı süreksizlik korunurken ortası eksik çıktılar teslimden önce engellenir.
+
+### ADR-013 — Yazım anında SHA-256 özetli duraklatma ve kurtarma
+
+- Akış parçaları (`segment_worker`), başlangıç dosyaları (`init.mp4`) ve HTTP Range blokları (`direct_range` / `direct_range_pool`) için diske yazılan son baytların (şifre çözme ve sahte başlık temizliği sonrası) SHA-256 özeti yazım sırasında tek geçişte hesaplanır.
+- SQLite `v8` şemasında `segments` tablosu `sha256_hex`, `duration_secs` ve `discontinuity` sütunlarını taşır; `actual_bytes`, `sha256_hex` ve `state = 'done'` aynı işlemde yazılır. Başlangıç dosyasının uzunluk/özeti ile `target_duration_secs`, `media_sequence` ve `is_vod_ended` bilgileri `job_streams.headers_json` içinde saklanır.
+- `checkpoint` ve `recovery` aynı ortak doğrulama fonksiyonunu (`verify_stored_artifact` / `verify_stored_init_file`) kullanır. Devam sırasında bir parça en fazla bir kez okunur; eksik veya özeti uyuşmayan dosya yalnızca kendi sırası için yeniden indirilir. Özeti `NULL` olan eski v6/v7 kayıtlarında mevcut yerel medya dosyası yapısal olarak doğrulanır.

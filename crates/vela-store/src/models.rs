@@ -54,7 +54,7 @@ pub struct JobStreamRecord {
     pub temp_dir: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SegmentRecord {
     pub stream_id: String,
     pub seq_index: u64,
@@ -67,6 +67,12 @@ pub struct SegmentRecord {
     pub file_name: String,
     pub state: SegmentState,
     pub retries: u32,
+    #[serde(default)]
+    pub sha256_hex: Option<String>,
+    #[serde(default)]
+    pub duration_secs: Option<f32>,
+    #[serde(default)]
+    pub discontinuity: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

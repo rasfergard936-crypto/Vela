@@ -96,6 +96,9 @@ fn job_lifecycle_streams_segments_cascade_and_constraints() {
                 file_name: "seg_000000.ts".to_string(),
                 state: SegmentState::Pending,
                 retries: 0,
+                sha256_hex: None,
+                duration_secs: None,
+                discontinuity: false,
             },
             SegmentRecord {
                 stream_id: "stream-v".to_string(),
@@ -109,6 +112,9 @@ fn job_lifecycle_streams_segments_cascade_and_constraints() {
                 file_name: "seg_000001.ts".to_string(),
                 state: SegmentState::Pending,
                 retries: 0,
+                sha256_hex: None,
+                duration_secs: None,
+                discontinuity: false,
             },
         ])
         .expect("batch segments");
@@ -289,6 +295,9 @@ fn checkpoint_upsert_ignore_done_and_incomplete_jobs_queries() {
         file_name: format!("seg_{idx:06}.ts"),
         state: SegmentState::Pending,
         retries: 0,
+        sha256_hex: None,
+        duration_secs: None,
+        discontinuity: false,
     };
     store
         .insert_segments_batch_ignore(&[seg(0), seg(1)])

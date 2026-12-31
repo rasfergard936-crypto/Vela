@@ -81,6 +81,9 @@ fn update_job_title_and_stream_summaries_persist_across_segment_purge() {
         file_name: format!("seg_{idx:06}.ts"),
         state: SegmentState::Pending,
         retries: 0,
+        sha256_hex: None,
+        duration_secs: None,
+        discontinuity: false,
     };
     store
         .insert_segments_batch(&[

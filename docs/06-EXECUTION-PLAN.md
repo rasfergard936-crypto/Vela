@@ -219,3 +219,9 @@ Mevcut makinede yapılan gerçek ortam kontrolü:
 - 10 sn beklenirken 3,904 ve 4,032 sn reddedilir; sağlam 10,027 sn tek hızlı incelemeyle `< 1 sn` içinde geçer.
 - Ortası eksik 240 kare örneği şüpheli paket zaman damgası kontrolüyle yakalanır; gerçek VFR, kasıtlı `#EXT-X-DISCONTINUITY`, tek başına ses, fMP4 ve sessiz kaynaklar geçer.
 - Yanlış kapsayıcı ve kayıp zorunlu ses reddedilir; yedek rota aynı teslim denetiminden geçer.
+
+## Güvenilir indirme · Dilim 3 — Güvenilir duraklatma ve devam
+
+- Akış parçaları, başlangıç dosyaları ve HTTP Range blokları için yazım anında SHA-256 özeti üretilir; uzunluk, özet ve `done` birlikte kaydedilir (`v8`).
+- Parça süreleri, süreksizlik bayrakları, başlangıç parçası özeti ve listenin bitiş bilgisi devamda eksiksiz yeniden kurulur.
+- `checkpoint` ve `recovery` ortak doğrulamayı kullanır: sağlam 5 parça tekrar indirilmez; aynı boyda sıfırlanan, kısaltılan, silinen veya değiştirilen yalnızca ilgili parça/başlangıç dosyası tekrar alınır; eski v6/v7 özetsiz kayıtlar önce medya doğrulamasıyla sınanır.

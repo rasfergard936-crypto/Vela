@@ -101,6 +101,9 @@ fn incremental_segment_counters_stay_exact_on_repeat_mark_and_reset() {
                 file_name: "seg_000000.ts".to_string(),
                 state: SegmentState::Pending,
                 retries: 0,
+                sha256_hex: None,
+                duration_secs: None,
+                discontinuity: false,
             },
             SegmentRecord {
                 stream_id: "j-inc:video".to_string(),
@@ -114,6 +117,9 @@ fn incremental_segment_counters_stay_exact_on_repeat_mark_and_reset() {
                 file_name: "seg_000001.ts".to_string(),
                 state: SegmentState::Pending,
                 retries: 0,
+                sha256_hex: None,
+                duration_secs: None,
+                discontinuity: false,
             },
         ])
         .expect("batch");

@@ -261,6 +261,7 @@ pub(crate) async fn run_inline_hls_media(
         }),
         pre_completed_segments: 0,
         pre_completed_bytes: 0,
+        pre_verified_seqs: std::collections::HashSet::new(),
     };
 
     let client = build_http_client(&ctx.http_config)?;
@@ -377,6 +378,7 @@ pub(crate) fn build_hls_spec(
         checkpoint,
         pre_completed_segments: 0,
         pre_completed_bytes: 0,
+        pre_verified_seqs: std::collections::HashSet::new(),
     }
 }
 

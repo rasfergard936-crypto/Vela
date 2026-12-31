@@ -14,7 +14,8 @@ use vela_core::url::ScopedHeaders;
 use vela_core::StreamKind;
 
 use crate::checkpoint::{
-    init_or_load_segment_checkpoints, log_stream_summary, CheckpointHandle, StreamCheckpointMeta,
+    init_or_load_segment_checkpoints, log_stream_summary, CheckpointHandle,
+    SegmentCheckpointSyncInput, StreamCheckpointMeta,
 };
 use crate::error::EngineError;
 use crate::rate_control::{check_stop, wait_for_stop, BandwidthLimiter, StopSignal};
@@ -98,7 +99,28 @@ pub(crate) async fn run_stream(
         .filter(|d| d.is_finite() && *d > 0.0)
         .reduce(f64::min);
 
-    let init_file = fetch_init_segment_if_present(&ctx, &spec).await?;
+    let stored_meta = spec
+        .checkpoint
+        .as_ref()
+        .and_then(|ckpt| ckpt.store.get_stream(&ckpt.stream_id).ok().flatten())
+        .and_then(|rec| serde_json::from_str::<StreamCheckpointMeta>(&rec.headers_json).ok());
+    let init_res = fetch_init_segment_if_present(
+        &ctx,
+        &spec,
+        stored_meta.as_ref().and_then(|m| m.init_actual_bytes),
+        stored_meta
+            .as_ref()
+            .and_then(|m| m.init_sha256_hex.as_deref()),
+    )
+    .await?;
+    let init_actual_bytes = init_res.as_ref().map(|r| r.bytes);
+    let init_sha256_hex = init_res.as_ref().map(|r| r.sha256_hex.clone());
+    let init_file = init_res.map(|r| r.path);
+    let role = if init_file.is_some() {
+        SegmentRole::WithInit
+    } else {
+        SegmentRole::Standalone
+    };
     let total = spec.manifest.segments.len();
     let mut completed_paths = vec![None; total];
     let mut total_bytes = 0u64;
@@ -122,20 +144,28 @@ pub(crate) async fn run_stream(
                 .init_segment
                 .as_ref()
                 .map(|_| "init.mp4".to_string()),
+            init_actual_bytes,
+            init_sha256_hex,
             direct_output_file: None,
             direct_total_bytes: None,
-            source_is_aac: false,
+            direct_file_sha256_hex: None,
+            source_is_aac: stored_meta.as_ref().is_some_and(|m| m.source_is_aac),
             has_discontinuity: spec.manifest.has_discontinuity,
+            is_vod_ended: spec.manifest.is_vod_ended,
+            target_duration_secs: spec.manifest.target_duration_secs,
+            media_sequence: spec.manifest.media_sequence,
         };
-        let sync = init_or_load_segment_checkpoints(
-            ckpt,
-            spec.kind,
-            &spec.base_url,
-            &spec.request_origin,
-            &spec.output_dir,
-            &meta,
-            &spec.manifest.segments,
-        )?;
+        let sync = init_or_load_segment_checkpoints(SegmentCheckpointSyncInput {
+            handle: ckpt,
+            kind: spec.kind,
+            base_url: &spec.base_url,
+            request_origin: &spec.request_origin,
+            temp_dir: &spec.output_dir,
+            meta: &meta,
+            segments: &spec.manifest.segments,
+            role,
+            pre_verified_seqs: &spec.pre_verified_seqs,
+        })?;
         for (idx, path, _bytes) in sync.done_paths {
             completed_paths[idx] = Some(path);
         }
@@ -167,11 +197,7 @@ pub(crate) async fn run_stream(
         scoped_headers: spec.scoped_headers,
         checkpoint: spec.checkpoint,
         segments: spec.manifest.segments,
-        role: if init_file.is_some() {
-            SegmentRole::WithInit
-        } else {
-            SegmentRole::Standalone
-        },
+        role,
         pending,
         delayed: BinaryHeap::new(),
         in_flight: JoinSet::new(),
@@ -263,7 +289,11 @@ async fn handle_segment_outcome(
 ) -> Result<(), EngineError> {
     let host = st.segments[item.segment_idx].url.host();
     match outcome {
-        SegmentOutcome::Completed { bytes, http2 } => {
+        SegmentOutcome::Completed {
+            bytes,
+            sha256_hex,
+            http2,
+        } => {
             ctx.regulator.on_success(host, st.kind).await;
             let now = Instant::now();
             st.max_gap = st.max_gap.max(now.duration_since(st.last_completion));
@@ -273,8 +303,12 @@ async fn handle_segment_outcome(
                 st.http2_responses = st.http2_responses.saturating_add(1);
             }
             if let Some(ref ckpt) = st.checkpoint {
-                ckpt.store
-                    .mark_segment_done(&ckpt.stream_id, item.seq_index, bytes)?;
+                ckpt.store.mark_segment_done_with_digest(
+                    &ckpt.stream_id,
+                    item.seq_index,
+                    bytes,
+                    Some(&sha256_hex),
+                )?;
             }
             st.completed_paths[item.segment_idx] = Some(out_path);
             update_shared_progress(ctx, st.kind, bytes, None).await;

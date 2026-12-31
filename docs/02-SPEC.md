@@ -27,8 +27,8 @@
 
 ### Kriter 3 — Çökme ve Duraklatma Dayanıklılığı (Segment Checkpoint)
 - Yeni parçaların aktarım uzunluğu ve tanınan medya yapısı yazımdan önce denetlenir. Eksik medya başarı sayılmaz. Doğrudan veya hazır MP4 girdisinde kesin kesinti ve doğrulanamayan açık uçlu medya verisi teslimi durdurur.
-- Her segment diske yazıldıktan ve `Content-Length` (biliniyorsa) doğrulandıktan sonra SQLite'ta `done` işaretlenir.
-- Duraklatıp devam ettirildiğinde veya uygulama kapatılıp yeniden açıldığında **tamamlanmış segmentlerin %0'ı tekrar indirilir**; yalnızca eksik kalan segmentlerden devam edilir.
+- Akış parçaları, HTTP Range blokları ve başlangıç dosyaları için tüm dönüşümler tamamlandıktan sonra diske yazılan son baytların SHA-256 özeti yazım sırasında hesaplanır; uzunluk, özet ve `done` durumu birlikte SQLite'ta saklanır. Parça süresi, süreksizlik, başlangıç parçası ve listenin bitiş bilgisi de devam için korunur.
+- Duraklatıp devam ettirildiğinde veya uygulama kapatılıp yeniden açıldığında devam ve kurtarma aynı doğrulamayı kullanır: sağlam parçaların %0'ı tekrar indirilir; eksik, değişmiş veya doğrulanamayan parçalar (ve eski özetsiz kayıtlarda medya doğrulamasından geçemeyenler) yalnızca etkilenen parça ve zorunlu bağımlılıklarıyla yeniden alınır.
 - Head-of-Line blocking yoktur: Bir segment 429/timeout yerse yalnızca o segment geri çekilme kuyruğuna alınır, diğer segmentler inmeye devam eder.
 
 ### Kriter 4 — Tek Geçişli Birleştirme ve Hızlı Doğrulama
