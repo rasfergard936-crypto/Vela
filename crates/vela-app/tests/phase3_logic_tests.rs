@@ -410,3 +410,47 @@ fn delete_persisted_job_rejects_active_cleans_temp_and_keeps_final_media() {
     assert!(store.get_job("j-done").is_err());
     assert!(final_mp4.is_file(), "completed final media must be kept");
 }
+
+#[test]
+fn deleting_a_review_record_preserves_files_and_open_delivery_cannot_be_deleted(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tmp = TempDirGuard::new("delivery")?;
+    let dir = tmp.path();
+    let store = Store::open_in_memory()?;
+    store.insert_job(&NewJobRecord {
+        id: "review".into(),
+        source_url: "https://example.com/v.mp4".into(),
+        title: "Film".into(),
+        thumbnail_url: None,
+        output_dir: dir.to_string_lossy().into_owned(),
+        format_profile: FormatProfile::Mp4Universal,
+        quality_target: "best".into(),
+        engine_kind: EngineKind::NativeDirect,
+        duration_sec: None,
+    })?;
+    store.update_job_state("review", &JobState::Verifying, 5, 5, 99.5)?;
+    let work = dir.join(".vela_tmp_review");
+    std::fs::create_dir(&work)?;
+    let staged = work.join("muxed.mp4");
+    let target = dir.join("Film.mp4");
+    std::fs::write(&staged, b"video")?;
+    std::fs::write(&target, b"other")?;
+    let d = vela_store::PendingDelivery {
+        job_id: "review".into(),
+        staged_path: staged.to_string_lossy().into_owned(),
+        target_path: target.to_string_lossy().into_owned(),
+        verified_bytes: 5,
+        fingerprint: "test".into(),
+        warning: None,
+    };
+    store.begin_delivery(&d)?;
+    let remove = || vela_app::commands::delete_persisted_job(&store, &HashSet::new(), "review");
+    assert!(remove().is_err());
+    store.hold_delivery(&d, "Klasörü kontrol edin.".into())?;
+    assert!(rename_persisted_job(&store, &HashSet::new(), "review", "Yeni").is_err());
+    remove()?;
+    assert!(store.get_job("review").is_err());
+    assert_eq!(std::fs::read(staged)?, b"video");
+    assert_eq!(std::fs::read(target)?, b"other");
+    Ok(())
+}

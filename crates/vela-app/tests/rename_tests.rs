@@ -128,3 +128,28 @@ fn rename_with_unicode_title_does_not_panic_while_stripping_extension() {
     assert!(new_path.is_file());
     assert!(!job_file.exists());
 }
+
+#[test]
+fn rename_preserves_occupied_subtitle_destinations() {
+    let temp = TempDirGuard::new("occupied_subs").expect("temp");
+    let dir = temp.path();
+    let source = dir.join("Old.mp4");
+    std::fs::write(&source, b"video").expect("video");
+    let store = Store::open_in_memory().expect("db");
+    insert_completed_job(&store, dir, "sub", "Old", &source);
+    for ext in ["srt", "vtt"] {
+        std::fs::write(dir.join(format!("Old.tr.{ext}")), b"new").expect("source");
+        std::fs::write(dir.join(format!("Film.tr.{ext}")), b"original").expect("existing");
+    }
+    rename_persisted_job(&store, &HashSet::new(), "sub", "Film").expect("rename");
+    for ext in ["srt", "vtt"] {
+        assert_eq!(
+            std::fs::read(dir.join(format!("Film.tr.{ext}"))).expect("unchanged"),
+            b"original"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(format!("Film.tr_1.{ext}"))).expect("renamed"),
+            b"new"
+        );
+    }
+}

@@ -185,3 +185,30 @@ fn deduplicates_repeated_seo_title_halves_and_trailing_phrases() {
     let normal = SanitizedFilename::from_raw("Dune Part One (2021)");
     assert_eq!(normal.as_str(), "Dune Part One (2021)");
 }
+
+#[test]
+fn limits_unicode_stem_bytes_without_splitting_a_character() {
+    let title = SanitizedFilename::from_raw(&"ğ🎥".repeat(60));
+    assert!(title.as_str().len() <= 180);
+    assert!(title.as_str().starts_with("ğ🎥"));
+}
+
+#[test]
+fn windows_budget_counts_surrogate_pairs_suffixes_and_reserved_names() {
+    let title = SanitizedFilename::from_raw("🎥".repeat(40).as_str());
+    let shortened = title.output_stem(Some(210)).expect("space for stem");
+    assert!(
+        shortened.encode_utf16().count() + 210 + 1 + " (9999).abcdefghijklmnop_9999.srt".len()
+            <= 259
+    );
+    assert!(title.output_stem(Some(255)).is_err());
+    let reserved = SanitizedFilename::from_raw("CONcert");
+    assert_ne!(reserved.output_stem(Some(222)).expect("shortened"), "CON");
+}
+
+#[test]
+fn reserved_prefix_is_included_in_the_utf8_budget() {
+    let title = SanitizedFilename::from_raw(&format!("con.{}", "ğ".repeat(88)));
+    assert!(title.as_str().starts_with("_con."));
+    assert!(title.as_str().len() <= 180);
+}

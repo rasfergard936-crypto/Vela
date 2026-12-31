@@ -143,26 +143,14 @@ fn analyze_inline_hls(
             },
             owned_hls_children: Vec::new(),
         })),
-        Err(CoreError::DrmProtected(reason)) => InlineAnalysis::Matched(Box::new(AnalyzedEntry {
-            candidate: AnalyzedCandidate {
-                url: input.url.trim().to_string(),
-                resolved_base_url: Some(anchor.as_str().to_string()),
-                title,
-                kind: CandidateKind::HlsMedia,
-                score: 500,
-                resolution_label: None,
-                summary: "HLS Akışı (DRM)".to_string(),
-                has_inline_manifest: true,
-                is_drm: true,
-                drm_reason: Some(drm_reason.unwrap_or(reason)),
-                headers: clean_headers,
-                capture_seq: input.capture_seq,
-                source_hint: None,
-            },
-            owned_hls_children: Vec::new(),
-        })),
-        Err(ref err) if is_security_error(err) => InlineAnalysis::SecurityRejected,
-        Err(_) => InlineAnalysis::FallbackToPassive { is_drm, drm_reason },
+        Err(err) => inline_error(
+            input,
+            anchor,
+            CandidateKind::HlsMedia,
+            clean_headers,
+            drm_reason,
+            err,
+        ),
     }
 }
 
@@ -203,25 +191,62 @@ fn analyze_inline_dash(
                 owned_hls_children: Vec::new(),
             }))
         }
-        Err(CoreError::DrmProtected(reason)) => InlineAnalysis::Matched(Box::new(AnalyzedEntry {
-            candidate: AnalyzedCandidate {
-                url: input.url.trim().to_string(),
-                resolved_base_url: Some(anchor.as_str().to_string()),
-                title,
-                kind: CandidateKind::DashMpd,
-                score: 500,
-                resolution_label: None,
-                summary: "DASH Akışı (DRM)".to_string(),
-                has_inline_manifest: true,
-                is_drm: true,
-                drm_reason: Some(drm_reason.unwrap_or(reason)),
-                headers: clean_headers,
-                capture_seq: input.capture_seq,
-                source_hint: None,
-            },
-            owned_hls_children: Vec::new(),
-        })),
-        Err(ref err) if is_security_error(err) => InlineAnalysis::SecurityRejected,
-        Err(_) => InlineAnalysis::FallbackToPassive { is_drm, drm_reason },
+        Err(err) => inline_error(
+            input,
+            anchor,
+            CandidateKind::DashMpd,
+            clean_headers,
+            drm_reason,
+            err,
+        ),
     }
+}
+
+// Keep the body attached for known unsupported presentations, including blob URLs.
+// A passive candidate would drop the reason and could be routed as a direct file.
+fn inline_error(
+    input: &BridgeCandidateInput,
+    anchor: &SafeHttpUrl,
+    kind: CandidateKind,
+    headers: Vec<(String, String)>,
+    mut drm_reason: Option<String>,
+    err: CoreError,
+) -> InlineAnalysis {
+    let summary = match err {
+        CoreError::DrmProtected(reason) => {
+            drm_reason.get_or_insert(reason);
+            if kind == CandidateKind::HlsMedia {
+                "HLS Akışı (DRM)"
+            } else {
+                "DASH Akışı (DRM)"
+            }
+            .to_string()
+        }
+        CoreError::UnfinishedStream | CoreError::MultipleDashPeriods => err.to_string(),
+        _ if is_security_error(&err) => return InlineAnalysis::SecurityRejected,
+        _ => {
+            return InlineAnalysis::FallbackToPassive {
+                is_drm: drm_reason.is_some(),
+                drm_reason,
+            }
+        }
+    };
+    InlineAnalysis::Matched(Box::new(AnalyzedEntry {
+        candidate: AnalyzedCandidate {
+            url: input.url.trim().to_string(),
+            resolved_base_url: Some(anchor.as_str().to_string()),
+            title: resolve_bridge_title(input.title.as_deref(), anchor),
+            kind,
+            score: 500,
+            resolution_label: None,
+            summary,
+            has_inline_manifest: true,
+            is_drm: drm_reason.is_some(),
+            drm_reason,
+            headers,
+            capture_seq: input.capture_seq,
+            source_hint: None,
+        },
+        owned_hls_children: Vec::new(),
+    }))
 }

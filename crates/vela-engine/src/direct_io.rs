@@ -42,6 +42,9 @@ pub(crate) async fn download_single_unranged<P: DirectProgressSink>(
             url: url.to_string(),
         });
     }
+    if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+        return Err(EngineError::IncompleteMedia);
+    }
     let total_est = resp.content_length().or(expected_bytes);
     let bytes = stream_response_to_path(
         resp,

@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::error::CoreError;
 use crate::url::SafeHttpUrl;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,6 +58,20 @@ pub struct MediaPlaylist {
     pub segments: Vec<MediaSegment>,
     pub has_discontinuity: bool,
     pub is_vod_ended: bool,
+}
+
+impl MediaPlaylist {
+    pub fn ensure_complete(&self) -> Result<(), CoreError> {
+        if !self.is_vod_ended {
+            return Err(CoreError::UnfinishedStream);
+        }
+        if self.segments.is_empty() {
+            return Err(CoreError::ManifestParseError(
+                "Medya listesinde indirilebilir parça yok.".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

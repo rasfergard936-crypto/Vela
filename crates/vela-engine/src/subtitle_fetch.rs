@@ -5,6 +5,7 @@ use reqwest::Client;
 use tokio::sync::watch;
 use vela_core::manifest::{parse_hls_manifest, ValidatedManifest};
 use vela_core::media_select::scoped_headers_from_pairs;
+use vela_core::path::sanitize_lang_tag;
 use vela_core::subtitle::{merge_webvtt_segments, ttml_to_srt, webvtt_to_srt, SubtitleSourcePlan};
 use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 
@@ -158,67 +159,100 @@ pub async fn fetch_subtitles_with_policy(
     Ok(fetched)
 }
 
+struct Sidecar {
+    source: PathBuf,
+    language: String,
+    extension: &'static str,
+}
+
+fn native_sidecars(fetched: &[FetchedSubtitle]) -> Vec<Sidecar> {
+    fetched
+        .iter()
+        .map(|sub| Sidecar {
+            source: sub.path.clone(),
+            language: sub.language.clone(),
+            extension: "srt",
+        })
+        .collect()
+}
+
+async fn fallback_sidecars(work_dir: &Path) -> Result<Vec<Sidecar>, EngineError> {
+    let mut rd = tokio::fs::read_dir(work_dir).await?;
+    let mut files = Vec::new();
+    while let Some(entry) = rd.next_entry().await? {
+        let name = entry.file_name();
+        let Some((language, ext)) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("fallback_output."))
+            .and_then(|s| s.rsplit_once('.'))
+        else {
+            continue;
+        };
+        let extension = match ext {
+            "srt" => "srt",
+            "vtt" => "vtt",
+            _ => continue,
+        };
+        files.push(Sidecar {
+            source: entry.path(),
+            language: language.to_owned(),
+            extension,
+        });
+    }
+    files.sort_by(|a, b| a.source.cmp(&b.source));
+    Ok(files)
+}
+
+async fn save_sidecars(
+    media: &Path,
+    files: Vec<Sidecar>,
+) -> Result<(Vec<PathBuf>, bool), EngineError> {
+    let media = media.to_owned();
+    tokio::task::spawn_blocking(move || {
+        let mut written = Vec::with_capacity(files.len());
+        let mut renamed = false;
+        let mut failure = None;
+        for file in files {
+            match crate::output_path::copy_sidecar(
+                &file.source,
+                &media,
+                &file.language,
+                file.extension,
+            ) {
+                Ok((dest, changed)) => {
+                    written.push(dest);
+                    renamed |= changed;
+                }
+                Err(err) => failure = Some(err),
+            }
+        }
+        match failure {
+            Some(err) => Err(err),
+            None => Ok((written, renamed)),
+        }
+    })
+    .await
+    .map_err(std::io::Error::other)?
+}
+
 pub async fn write_sidecar_subtitles(
     final_media_path: &Path,
     fetched: &[FetchedSubtitle],
 ) -> Result<Vec<PathBuf>, EngineError> {
-    if fetched.is_empty() {
-        return Ok(Vec::new());
-    }
-    let parent = final_media_path.parent().unwrap_or_else(|| Path::new("."));
-    let stem = final_media_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "vela".to_string());
-
-    let mut written = Vec::with_capacity(fetched.len());
-    let mut used_counts: std::collections::HashMap<String, usize> =
-        std::collections::HashMap::new();
-    for sub in fetched {
-        let count = used_counts.entry(sub.language.clone()).or_insert(0);
-        let suffix = if *count == 0 {
-            sub.language.clone()
-        } else {
-            format!("{}_{}", sub.language, *count)
-        };
-        *count += 1;
-        let dest = parent.join(format!("{stem}.{suffix}.srt"));
-        tokio::fs::copy(&sub.path, &dest).await?;
-        written.push(dest);
-    }
-    Ok(written)
+    Ok(save_sidecars(final_media_path, native_sidecars(fetched))
+        .await?
+        .0)
 }
 
 pub async fn copy_ytdlp_sidecar_subtitles(
     work_dir: &Path,
     final_media_path: &Path,
 ) -> Result<Vec<PathBuf>, EngineError> {
-    let parent = final_media_path.parent().unwrap_or_else(|| Path::new("."));
-    let stem = final_media_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "vela".to_string());
-    let Ok(mut rd) = tokio::fs::read_dir(work_dir).await else {
-        return Ok(Vec::new());
-    };
-    let mut written = Vec::new();
-    while let Ok(Some(entry)) = rd.next_entry().await {
-        let path = entry.path();
-        if !path.is_file() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if let Some(rest) = name
-            .strip_prefix("fallback_output.")
-            .and_then(|r| r.strip_suffix(".srt"))
-        {
-            let lang = sanitize_lang_tag(rest);
-            let dest = parent.join(format!("{stem}.{lang}.srt"));
-            tokio::fs::copy(&path, &dest).await?;
-            written.push(dest);
-        }
-    }
-    Ok(written)
+    Ok(
+        save_sidecars(final_media_path, fallback_sidecars(work_dir).await?)
+            .await?
+            .0,
+    )
 }
 
 async fn fetch_text_with_retry(
@@ -275,18 +309,6 @@ fn normalize_to_srt(raw: &str, ext: &str) -> String {
         return ttml_to_srt(raw);
     }
     webvtt_to_srt(raw)
-}
-
-fn sanitize_lang_tag(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    if cleaned.is_empty() {
-        "und".to_string()
-    } else {
-        cleaned.to_ascii_lowercase()
-    }
 }
 
 pub(crate) async fn prepare_subtitles_for_pipeline(
@@ -346,27 +368,52 @@ pub(crate) async fn prepare_subtitles_for_pipeline(
     Ok((fetched, mux_subs))
 }
 
+pub(crate) fn requested_subtitles(ctx: &crate::pipeline_types::PipelineContext) -> usize {
+    match &ctx.media.plan {
+        vela_core::media_select::SelectedStreamPlan::YtdlpFallback { subtitle_langs, .. } => {
+            subtitle_langs.len()
+        }
+        _ => ctx.media.subtitles.len(),
+    }
+}
+
 pub(crate) async fn finalize_sidecar_subtitles(
     ctx: &crate::pipeline_types::PipelineContext,
     work_dir: &Path,
     final_path: &Path,
     fetched: &[FetchedSubtitle],
     is_already_muxed: bool,
-) {
+) -> Option<String> {
+    use vela_core::tracks::SubtitleDeliveryMode;
+
+    let requested = requested_subtitles(ctx);
+    let missing = "İndirme tamamlandı. Seçilen altyazıların tümü kaydedilemedi.";
     let want_sidecar = matches!(
         ctx.media.subtitle_delivery,
-        vela_core::tracks::SubtitleDeliveryMode::Sidecar
-            | vela_core::tracks::SubtitleDeliveryMode::Both
-    ) || (ctx.media.container.is_audio_only() && !fetched.is_empty());
+        SubtitleDeliveryMode::Sidecar | SubtitleDeliveryMode::Both
+    ) || (ctx.media.container.is_audio_only() && requested > 0);
     if !want_sidecar {
-        return;
+        return (!is_already_muxed && fetched.len() < requested).then(|| missing.to_owned());
     }
-    if is_already_muxed {
-        let _ = copy_ytdlp_sidecar_subtitles(work_dir, final_path).await;
-    } else if !fetched.is_empty() {
-        if let Err(err) = write_sidecar_subtitles(final_path, fetched).await {
-            tracing::warn!(job_id = %ctx.job_id, error = %err, "failed writing sidecar subtitles");
+    let files = if is_already_muxed {
+        fallback_sidecars(work_dir).await
+    } else {
+        Ok(native_sidecars(fetched))
+    };
+    let result = match files {
+        Ok(files) => save_sidecars(final_path, files).await,
+        Err(err) => Err(err),
+    };
+    match result {
+        Err(err) => {
+            tracing::warn!(job_id = %ctx.job_id, error = %err, "subtitle delivery failed");
+            Some(missing.to_owned())
         }
+        Ok((paths, _)) if paths.len() < requested => Some(missing.to_owned()),
+        Ok((_, true)) => {
+            Some("Mevcut altyazı korundu. Yeni altyazı numaralı bir adla kaydedildi.".into())
+        }
+        Ok(_) => None,
     }
 }
 

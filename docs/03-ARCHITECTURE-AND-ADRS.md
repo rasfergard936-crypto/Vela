@@ -115,3 +115,30 @@ Bu belge, kritik her mimari karar için en az iki alternatifin kıyaslanmasını
      - `vela-app` (`bridge.rs`) ve `vela-engine` (`bridge_resolver.rs` + `catalog_resolver.rs`) `BridgeResolveInput.subtitles` üzerinden `ResolvedCatalog::with_external_subtitles()` çağırır.
 - **Modül Boyutu & Korkuluk Uyumu:** Mevcut dosyaları gereksiz şişirmemek için yeni sorumluluk modülleri açılır; dosya boyutu `AGENTS.md` §2.4 ve `docs/05-GUARDRAILS.md` §1.1'deki yumuşak hedefi (`<= 450–500` satır) izler, mekanik satır limiti için yapay bölme veya `*_helpers` / `*_types` çöp çekmecesi açılmaz.
 - **Bedel:** `Vela.exe`, `vela-bridge.exe` ve `extension/` birlikte güncellenmelidir; mevcut `vela.db` V6 migration ile geriye dönük uyumlu yükselir ve eski eklenti/mesajlar `#[serde(default)]` ile çalışmaya devam eder.
+
+### ADR-008 — Doğrulamadan sonra dosya teslimi
+
+- Aynı adı isteyen eşzamanlı işler, boşluk kontrolü ile taşıma arasındaki sürede birbirlerinin çıktısını değiştirebiliyor. En başta boş bir hedef oluşturmak da kullanıcıya doğrulanmamış bir dosya gösterir.
+- Araçlar işe özel çalışma klasörüne yazar. `vela-engine`, hem hazır yt-dlp çıktısını hem FFmpeg çıktısını orada doğrular. Gerekirse başka diskteki girdiyi doğrulamadan önce hedef diskte işe özel geçici dosyaya kopyalar.
+- Son adı belirleyen işlem `persist_noclobber` olur. Yalnızca ad çakışmasında bir sonraki aday denenir. Video ve harici altyazıların teslimi ayrı işlemlerdir. Altyazı sorunu doğrulanmış videoyu silmez ve arayüzde bildirilir.
+- Ad sınırlarını `vela-core` belirler. Başarılı teslimin gerçek yolu iş kaydına gider. Dosya sistemi ile SQLite arasındaki kesintilerin uzlaştırılması ayrı bir çalışma gerektirir.
+
+### ADR-009 — Teslimin kesintiden sonra sürdürülmesi
+
+- Dosya taşıma ve SQLite kaydı ayrı işlemlerdir. SQLite kilidini taşıma boyunca tutmak, işlem geri alındığında diskteki dosyanın sahibini bulmayı sağlamaz. Teslim adayını taşıma öncesinde kalıcılaştırıyoruz.
+- Yalnızca doğrulanmış çıktı için açık kayıt bulunur. Her ad değişikliği taşımadan önce yazılır. Dosya kimliği, boyut, değiştirme zamanı ve SHA-256 özeti bağlayıcıdır. Özet için teslimde sıralı bir okuma gerekir. Olağan açılışta arşiv taranmaz.
+- Tek örnek seçildikten sonra birincil uygulama genel kurtarmadan önce açık kayıtları denetler. Doğrulanmış geçici dosya duruyorsa boş hedefe korumalı taşıma yapılır. Taşınmış dosya eşleşiyorsa aynı iş kapanır. Belirsiz dosya korunur ve kullanıcıya inceleme mesajı gösterilir.
+- Altyazı sonucu belirsizse otomatik ikinci bir kopya üretilmez. Dosyalar korunur ve uyarı arşivde saklanır. Uygulama çökmesi ele alınır. Güç kesintisi ve donanım arızası için ek dayanıklılık garantisi verilmez.
+
+### ADR-010 — Medya listesinin kapsamını indirmeden önce doğrulama
+
+- Açık listede mevcut parçaların tamamını indirmek yayının tamamını garanti etmez. Yeni parçaları beklemek ise canlı kayıt desteği gerektirir. Vela bu durumda kullanıcıdan yayın tamamlanınca yeniden denemesini ister.
+- HLS ana listesi yalnızca seçim sunar. Her medya listesi en az bir parça ve tek bir geçerli `#EXT-X-ENDLIST` satırı içermelidir. VOD etiketi tek başına aktarımın kesilmediğini göstermez. [RFC 8216 §6.2.1](https://www.rfc-editor.org/rfc/rfc8216.html#section-6.2.1) ve [§4.3.3.4](https://www.rfc-editor.org/rfc/rfc8216.html#section-4.3.3.4) temel alınır.
+- DASH dönemleri farklı izler, başlangıç verileri ve zaman çizelgeleri içerebilir. Tüm dönemleri sırasıyla birleştirme desteği gelene kadar yalnızca tek dönemli sabit sunumlar planlanır. Koruma işaretleri her dönemde incelenir.
+- Kararı `vela-core` verir. Köprü gömülü listede nedeni gösterir. Motor, seçilen akışların tümünü parça işçileri başlamadan denetler. Şema değişmez.
+
+### ADR-011 — Parça kabulü ve şüpheli MP4 girdileri
+
+- Motor aktarım uzunluğunu ham yanıtta, medya yapısını varsa şifre çözümünden sonra ve atomik yazımdan önce sınar. Parçanın yeniden istenmesini mevcut kuyruk yönetir. İçerik geçersizse aynı deneme bütçesinde en fazla bir tekrar yapılır. Başlangıç verisi tanımlanmamış fMP4 parçası yeniden istenmez. Kalıcı bozulma bütünlük hatasıdır.
+- Çekirdek TS paket hizasını ve MP4 üst düzey kutu sınırlarını kontrol eder. Kapsayıcı ayrıştırma ve kodek işlemleri FFmpeg araçlarında kalır. Dosya uzantısı tek başına biçim kanıtı sayılmaz. [HLS §3](https://www.rfc-editor.org/rfc/rfc8216.html#section-3) ve [ISO BMFF başlangıç ve medya parçaları](https://www.w3.org/TR/mse-byte-stream-format-isobmff/) temel alınır.
+- Doğrudan ve hazır dosyalarda kutu başlıkları okunur. Dosya sonunu aşan kutu kesin eksikliktir. Boyutu dosya sonuna bırakılan medya kutusunda, karar için tek bir FFprobe paket sayımı gerekir. Her parçaya ayrı süreç açılmaz.

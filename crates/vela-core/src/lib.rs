@@ -18,6 +18,7 @@ pub(crate) mod media_scoring;
 pub(crate) mod media_scoring_pick;
 pub mod media_select;
 pub mod media_types;
+pub mod mp4_layout;
 pub mod path;
 pub mod platform;
 pub mod progress;

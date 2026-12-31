@@ -50,33 +50,41 @@ pub fn parse_dash_manifest(base_url: &SafeHttpUrl, raw: &[u8]) -> Result<DashMan
     let mpd = dash_mpd_core::parse(text)
         .map_err(|e| CoreError::ManifestParseError(format!("invalid DASH MPD: {e}")))?;
 
+    reject_drm_list(&mpd.ContentProtection)?;
+    for period in &mpd.periods {
+        reject_drm_list(&period.ContentProtection)?;
+        for adapt in &period.adaptations {
+            reject_drm_list(&adapt.ContentProtection)?;
+            for rep in &adapt.representations {
+                reject_drm_list(&rep.ContentProtection)?;
+            }
+        }
+    }
+
     if mpd
         .mpdtype
         .as_deref()
-        .is_some_and(|t| t.eq_ignore_ascii_case("dynamic"))
+        .is_some_and(|t| !t.trim().eq_ignore_ascii_case("static"))
     {
-        return Err(CoreError::ManifestParseError(
-            "canlı/dinamik DASH akışları henüz desteklenmiyor".to_string(),
-        ));
+        return Err(CoreError::UnfinishedStream);
     }
-
-    reject_drm_list(&mpd.ContentProtection)?;
+    let period = match mpd.periods.as_slice() {
+        [period] => period,
+        [] => {
+            return Err(CoreError::ManifestParseError(
+                "DASH MPD contains no Period".into(),
+            ))
+        }
+        _ => return Err(CoreError::MultipleDashPeriods),
+    };
     let mpd_base = apply_base_urls(base_url, &mpd.base_url)?;
-    let period = mpd
-        .periods
-        .first()
-        .ok_or_else(|| CoreError::ManifestParseError("DASH MPD contains no Period".to_string()))?;
-
-    reject_drm_list(&period.ContentProtection)?;
     let period_base = apply_base_urls(&mpd_base, &period.BaseURL)?;
     let period_duration = period.duration.or(mpd.mediaPresentationDuration);
 
     let mut tracks = Vec::new();
     for adapt in &period.adaptations {
-        reject_drm_list(&adapt.ContentProtection)?;
         let adapt_base = apply_base_urls(&period_base, &adapt.BaseURL)?;
         for rep in &adapt.representations {
-            reject_drm_list(&rep.ContentProtection)?;
             if let Some(track) = build_track(&adapt_base, period, adapt, rep, period_duration)? {
                 tracks.push(track);
             }

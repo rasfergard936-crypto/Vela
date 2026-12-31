@@ -4,6 +4,9 @@ use std::path::{Path, PathBuf};
 use crate::error::CoreError;
 
 const MAX_FILENAME_CHARS: usize = 120;
+const MAX_STEM_BYTES: usize = 180;
+const MAX_SIDECAR_LANG_BYTES: usize = 16;
+const MAX_SUFFIX_UNITS: usize = " (9999).".len() + MAX_SIDECAR_LANG_BYTES + "_9999.srt".len();
 const FALLBACK_FILENAME: &str = "vela_video";
 const RESERVED_DEVICE_NAMES: &[&str] = &[
     "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
@@ -20,24 +23,62 @@ impl SanitizedFilename {
         let collapsed = collapse_spaces(&cleaned);
         let trimmed = collapsed.trim_matches([' ', '.']);
 
-        let clamped: String = trimmed.chars().take(MAX_FILENAME_CHARS).collect();
-        let clamped = clamped.trim_matches([' ', '.']).to_string();
-
-        if clamped.is_empty() {
+        if trimmed.is_empty() {
             return Self(FALLBACK_FILENAME.to_string());
         }
 
-        let final_name = if is_windows_reserved_name(&clamped) {
-            format!("_{clamped}")
-        } else {
-            clamped
-        };
-
+        let prefix = is_windows_reserved_name(trimmed).then_some('_');
+        let mut final_name: String = prefix
+            .into_iter()
+            .chain(trimmed.chars())
+            .take(MAX_FILENAME_CHARS)
+            .collect();
+        final_name.truncate(final_name.floor_char_boundary(MAX_STEM_BYTES.min(final_name.len())));
+        final_name.truncate(final_name.trim_end_matches([' ', '.']).len());
         Self(final_name)
+    }
+
+    /// Leave room for the path separator, video counter, language, subtitle counter and extension.
+    pub fn output_stem(&self, windows_dir_units: Option<usize>) -> Result<&str, CoreError> {
+        let Some(dir_units) = windows_dir_units else {
+            return Ok(self.as_str());
+        };
+        let mut budget = 259usize.saturating_sub(dir_units.saturating_add(1 + MAX_SUFFIX_UNITS));
+        let mut end = 0;
+        for c in self.0.chars() {
+            if c.len_utf16() > budget {
+                break;
+            }
+            end += c.len_utf8();
+            budget -= c.len_utf16();
+        }
+        let stem = self.0[..end].trim_end_matches([' ', '.']);
+        if stem.is_empty() {
+            return Err(CoreError::InvalidPath(
+                "Hedef klasörün yolu çok uzun.".into(),
+            ));
+        }
+        if is_windows_reserved_name(stem) {
+            return Ok("_");
+        }
+        Ok(stem)
     }
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+}
+
+pub fn sanitize_lang_tag(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(MAX_SIDECAR_LANG_BYTES)
+        .collect();
+    if cleaned.is_empty() {
+        "und".to_string()
+    } else {
+        cleaned.to_ascii_lowercase()
     }
 }
 

@@ -200,6 +200,7 @@ pub async fn create_and_spawn_job(
         total_bytes_est: None,
         output_path: None,
         error_message: None,
+        delivery_warning: None,
     };
 
     tracing::info!(
@@ -295,13 +296,18 @@ async fn handle_queued_stop(
         vela_core::state::JobEvent::CancelRequested
     };
     if let Ok(next) = vela_core::state::transition(job.state, ev) {
-        let _ = store.update_job_state(
-            job_id,
-            &next,
-            job.total_bytes_est,
-            job.downloaded_bytes,
-            job.progress_pct,
-        );
+        if store
+            .update_job_state(
+                job_id,
+                &next,
+                job.total_bytes_est,
+                job.downloaded_bytes,
+                job.progress_pct,
+            )
+            .is_err()
+        {
+            return;
+        }
         if matches!(next, vela_core::state::JobState::Cancelled) {
             let work_dir = PathBuf::from(&job.output_dir).join(format!(".vela_tmp_{job_id}"));
             let _ = tokio::fs::remove_dir_all(&work_dir).await;
@@ -330,6 +336,7 @@ async fn handle_queued_stop(
                 total_bytes_est: (job.total_bytes_est > 0).then_some(job.total_bytes_est),
                 output_path: None,
                 error_message: None,
+                delivery_warning: None,
             })
             .await;
     }

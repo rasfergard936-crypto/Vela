@@ -311,6 +311,10 @@ async fn fetch_range_chunk<P: DirectProgressSink>(
         )));
     }
 
+    if !crate::direct_range::matches_requested_range(&resp, offset, expected_len, Some(total_size))
+    {
+        return ChunkOutcome::Fatal(EngineError::IncompleteMedia);
+    }
     let mut resp = resp;
     let mut buf = Vec::with_capacity(expected_len.min(8 * 1024 * 1024) as usize);
     let mut pending_emit = 0u64;
@@ -360,6 +364,9 @@ async fn fetch_range_chunk<P: DirectProgressSink>(
             ),
             true,
         );
+    }
+    if vela_core::segment_probe::looks_like_text_error_body(&buf) {
+        return ChunkOutcome::Fatal(EngineError::IncompleteMedia);
     }
     if let Err(e) = write_atomic(out_path, &buf).await {
         return ChunkOutcome::Fatal(EngineError::Io(e));

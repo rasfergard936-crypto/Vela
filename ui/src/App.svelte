@@ -49,6 +49,7 @@
   let installingTools = $state(false);
   let updatingYtdlp = $state(false);
   let settingsOpen = $state(false);
+  let deliveryWarnings = $state<string[]>([]);
   let errorMsg = $state<string | null>(null);
   let drmWarning = $state<BridgeDrmWarningDto | null>(null);
 
@@ -103,6 +104,9 @@
 
   onMount(async () => {
     unlistenJob = await ipc.onJobProgress((ev) => {
+      if (ev.delivery_warning) {
+        deliveryWarnings.push(`${ev.title} — ${ev.delivery_warning}`);
+      }
       liveMap = { ...liveMap, [ev.job_id]: ev };
       if (isTerminalJobState(ev.state)) void refreshJobs();
     });
@@ -325,6 +329,13 @@
     />
 
     <section class="workspace-body">
+      {#each deliveryWarnings as warning, index}
+        <div class="delivery-notice" role="status">
+          <span>{warning}</span>
+          <button type="button" class="icon-btn" aria-label="Altyazı bildirimini kapat"
+            onclick={() => deliveryWarnings.splice(index, 1)}>✕</button>
+        </div>
+      {/each}
       {#if activeTab === 'ready'}
         <div class="section-header">
           <h2>Hazır Medyalar</h2>
@@ -390,3 +401,19 @@
     onOpenLogs={ipc.openLogsFolder}
   />
 </div>
+
+<style>
+  .delivery-notice {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    border-radius: 8px;
+    background: var(--warning-soft);
+    color: var(--text-primary);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+</style>

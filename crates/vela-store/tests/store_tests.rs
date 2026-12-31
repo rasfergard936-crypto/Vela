@@ -28,11 +28,17 @@ fn file_backed_store_enables_wal_foreign_keys_and_idempotent_v1_schema() {
             "wal"
         );
         assert!(store.foreign_keys_enabled().expect("fk"));
-        assert_eq!(store.schema_version().expect("version"), 6);
+        assert_eq!(
+            store.schema_version().expect("version"),
+            vela_store::schema::CURRENT_SCHEMA_VERSION
+        );
     }
     {
         let reopened = Store::open(&db).expect("reopen store");
-        assert_eq!(reopened.schema_version().expect("version"), 6);
+        assert_eq!(
+            reopened.schema_version().expect("version"),
+            vela_store::schema::CURRENT_SCHEMA_VERSION
+        );
     }
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -350,7 +356,10 @@ fn migrates_v2_job_streams_to_explicit_base_url_and_request_origin() {
     }
 
     let store = Store::open(&db).expect("open migrated store");
-    assert_eq!(store.schema_version().expect("version"), 6);
+    assert_eq!(
+        store.schema_version().expect("version"),
+        vela_store::schema::CURRENT_SCHEMA_VERSION
+    );
     let streams = store
         .list_streams_for_job("legacy-job")
         .expect("legacy streams");
@@ -359,4 +368,55 @@ fn migrates_v2_job_streams_to_explicit_base_url_and_request_origin() {
     assert_eq!(streams[0].base_url, expected);
     assert_eq!(streams[0].request_origin, expected.origin());
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn two_connections_cannot_close_a_stale_candidate_or_delete_an_open_delivery(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (dir, db) = temp_db_path("delivery");
+    let a = Store::open(&db)?;
+    let b = Store::open(&db)?;
+    a.insert_job(&NewJobRecord {
+        id: "d".into(),
+        source_url: "https://example.org/clip".into(),
+        title: "Film".into(),
+        thumbnail_url: None,
+        output_dir: dir.to_string_lossy().into_owned(),
+        format_profile: FormatProfile::Mp4Universal,
+        quality_target: "best".into(),
+        engine_kind: EngineKind::NativeDirect,
+        duration_sec: None,
+    })?;
+    let mut d = vela_store::PendingDelivery {
+        job_id: "d".into(),
+        staged_path: "work/movie.mp4".into(),
+        target_path: "Film.mp4".into(),
+        verified_bytes: 10,
+        fingerprint: "file-id-and-hash".into(),
+        warning: None,
+    };
+    assert!(a.begin_delivery(&d).is_err());
+    a.update_job_state("d", &JobState::Verifying, 10, 10, 99.5)?;
+    a.begin_delivery(&d)?;
+    let stale = b.pending_delivery("d")?.ok_or("missing pending record")?;
+    a.retarget_delivery(&mut d, "Film (2).mp4".into())?;
+    assert!(b.complete_delivery(&stale).is_err());
+    assert!(b.abandon_delivery(&stale).is_err());
+    assert!(b.delete_job("d").is_err());
+    assert!(b
+        .update_job_state("d", &JobState::Cancelled, 0, 0, 0.)
+        .is_err());
+    let previous = d.clone();
+    a.record_subtitle_result(&mut d, Some("Altyazıyı kontrol edin.".into()))?;
+    assert!(b.complete_delivery(&previous).is_err());
+    a.complete_delivery(&d)?;
+    let done = b.get_job("d")?;
+    assert_eq!(done.progress_pct, 100.);
+    assert_eq!(done.output_path.as_deref(), Some("Film (2).mp4"));
+    assert_eq!(done.delivery_warning, d.warning);
+    assert!(!done.delivery_pending);
+    assert!(b.complete_delivery(&d).is_err());
+    drop((a, b));
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
 }

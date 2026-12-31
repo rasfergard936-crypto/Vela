@@ -25,6 +25,8 @@ pub struct JobRecord {
     pub thumbnail_url: Option<String>,
     pub output_dir: String,
     pub output_path: Option<String>,
+    pub delivery_warning: Option<String>,
+    pub delivery_pending: bool,
     pub format_profile: FormatProfile,
     pub quality_target: String,
     pub engine_kind: EngineKind,

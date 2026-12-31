@@ -294,3 +294,31 @@ fn merge_keeps_highest_capture_seq() {
     assert_eq!(out_b[0].url, url);
     assert_eq!(out_b[0].capture_seq, 7);
 }
+
+#[test]
+fn incomplete_inline_candidates_keep_the_reason_even_for_blob_urls() {
+    for (body, reason) in [
+        (
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\na.ts\n",
+            "henüz",
+        ),
+        (
+            r#"<MPD type="static"><Period/><Period/></MPD>"#,
+            "birden fazla",
+        ),
+    ] {
+        for url in [
+            "blob:https://player.example/1",
+            "https://media.example/stream.jpg",
+        ] {
+            let mut input = make_input(url);
+            input.base_url = Some("https://media.example/index".into());
+            input.manifest_body = Some(body.into());
+            let out = analyze_candidates(&[input]);
+            assert_eq!(out.len(), 1);
+            assert!(out[0].has_inline_manifest);
+            assert!(!out[0].is_drm);
+            assert!(out[0].summary.contains(reason), "{}", out[0].summary);
+        }
+    }
+}

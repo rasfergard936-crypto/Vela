@@ -123,6 +123,10 @@ pub(crate) async fn run_segmented_streams(
     streams: Vec<StreamSpec>,
     opts: SegmentedRunOptions,
 ) -> Result<DownloadReport, EngineError> {
+    // Validate the entire selection before starting even the first worker.
+    for stream in &streams {
+        stream.manifest.ensure_complete()?;
+    }
     let started_at = Instant::now();
     let video_total: usize = streams
         .iter()

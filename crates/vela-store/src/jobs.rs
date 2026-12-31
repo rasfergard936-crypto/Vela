@@ -10,6 +10,11 @@ use crate::error::StoreError;
 use crate::models::{JobRecord, NewJobRecord};
 use crate::schema::configure_and_migrate;
 
+const JOB_SELECT: &str = "SELECT id, source_url, title, thumbnail_url, output_dir, output_path,
+    format_profile, quality_target, engine_kind, state, total_bytes_est, downloaded_bytes,
+    progress_pct, duration_sec, error_code, error_message, created_at, updated_at, selection_json,
+    delivery_warning, EXISTS(SELECT 1 FROM pending_deliveries d WHERE d.job_id=jobs.id) FROM jobs";
+
 pub struct Store {
     pub(crate) conn: Mutex<Connection>,
 }
@@ -101,68 +106,20 @@ impl Store {
         downloaded_bytes: u64,
         progress_pct: f64,
     ) -> Result<(), StoreError> {
-        let now = now_unix_ms();
-        let (output_path, total_bytes_override, error_code, error_message) = match state {
-            JobState::Completed {
-                output_path,
-                total_bytes,
-            } => (
-                Some(output_path.to_string_lossy().into_owned()),
-                Some(*total_bytes),
-                None,
-                None,
-            ),
-            JobState::Failed { code, user_message } => {
-                (None, None, Some(code.as_str()), Some(user_message.as_str()))
-            }
-            _ => (None, None, None, None),
-        };
-
-        let est = total_bytes_override.unwrap_or(total_bytes_est);
-        let dl = total_bytes_override.unwrap_or(downloaded_bytes);
-        let clear_output = matches!(state, JobState::Queued);
         let mut conn = self.lock_conn()?;
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let affected = tx.execute(
-            "UPDATE jobs
-             SET state = ?2,
-                 output_path = CASE WHEN ?10 = 1 THEN NULL ELSE COALESCE(?3, output_path) END,
-                 total_bytes_est = ?4,
-                 downloaded_bytes = ?5,
-                 progress_pct = ?6,
-                 error_code = ?7,
-                 error_message = ?8,
-                 updated_at = ?9
-             WHERE id = ?1",
-            params![
-                job_id,
-                state.label(),
-                output_path,
-                u64_to_i64(est),
-                u64_to_i64(dl),
-                progress_pct,
-                error_code,
-                error_message,
-                now,
-                i64::from(clear_output),
-            ],
+        if crate::delivery::pending(&tx, job_id)?.is_some() {
+            return Err(StoreError::InvalidData("Teslim kaydı açık.".into()));
+        }
+        write_state(
+            &tx,
+            job_id,
+            state,
+            total_bytes_est,
+            downloaded_bytes,
+            progress_pct,
+            None,
         )?;
-        if affected == 0 {
-            return Err(StoreError::NotFound(format!("job {job_id}")));
-        }
-        match state {
-            JobState::Completed { .. } => {
-                tx.execute(
-                    "DELETE FROM segments
-                     WHERE stream_id IN (SELECT id FROM job_streams WHERE job_id = ?1)",
-                    params![job_id],
-                )?;
-            }
-            JobState::Cancelled => {
-                tx.execute("DELETE FROM job_streams WHERE job_id = ?1", params![job_id])?;
-            }
-            _ => {}
-        }
         tx.commit()?;
         Ok(())
     }
@@ -190,11 +147,7 @@ impl Store {
         let conn = self.lock_conn()?;
         let row = conn
             .query_row(
-                "SELECT id, source_url, title, thumbnail_url, output_dir, output_path,
-                        format_profile, quality_target, engine_kind, state,
-                        total_bytes_est, downloaded_bytes, progress_pct, duration_sec,
-                        error_code, error_message, created_at, updated_at, selection_json
-                 FROM jobs WHERE id = ?1",
+                &format!("{JOB_SELECT} WHERE id = ?1"),
                 params![job_id],
                 row_to_job_record,
             )
@@ -204,15 +157,11 @@ impl Store {
 
     pub fn list_jobs(&self, limit: usize) -> Result<Vec<JobRecord>, StoreError> {
         let conn = self.lock_conn()?;
-        let mut stmt = conn.prepare(
-            "SELECT id, source_url, title, thumbnail_url, output_dir, output_path,
-                    format_profile, quality_target, engine_kind, state,
-                    total_bytes_est, downloaded_bytes, progress_pct, duration_sec,
-                    error_code, error_message, created_at, updated_at, selection_json
-             FROM jobs
+        let mut stmt = conn.prepare(&format!(
+            "{JOB_SELECT}
              ORDER BY created_at DESC
-             LIMIT ?1",
-        )?;
+             LIMIT ?1"
+        ))?;
         let rows = stmt.query_map(params![limit as i64], row_to_job_record)?;
         let mut out = Vec::new();
         for item in rows {
@@ -224,13 +173,9 @@ impl Store {
     pub fn list_incomplete_jobs(&self) -> Result<Vec<JobRecord>, StoreError> {
         let conn = self.lock_conn()?;
         let mut stmt = conn.prepare(
-            "SELECT id, source_url, title, thumbnail_url, output_dir, output_path,
-                    format_profile, quality_target, engine_kind, state,
-                    total_bytes_est, downloaded_bytes, progress_pct, duration_sec,
-                    error_code, error_message, created_at, updated_at, selection_json
-             FROM jobs
+            &format!("{JOB_SELECT}
              WHERE state IN ('queued', 'resolving', 'downloading', 'rate_limited', 'muxing', 'verifying')
-             ORDER BY created_at ASC",
+             ORDER BY created_at ASC"),
         )?;
         let rows = stmt.query_map([], row_to_job_record)?;
         let mut out = Vec::new();
@@ -242,7 +187,16 @@ impl Store {
 
     pub fn delete_job(&self, job_id: &str) -> Result<(), StoreError> {
         let conn = self.lock_conn()?;
-        conn.execute("DELETE FROM jobs WHERE id = ?1", params![job_id])?;
+        let deleted = conn.execute(
+            "DELETE FROM jobs WHERE id = ?1 AND (state = 'failed' OR NOT EXISTS
+             (SELECT 1 FROM pending_deliveries d WHERE d.job_id = jobs.id))",
+            [job_id],
+        )?;
+        if deleted == 0 && crate::delivery::pending(&conn, job_id)?.is_some() {
+            return Err(StoreError::InvalidData(
+                "Teslim kaydı henüz kapatılmadı.".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -276,6 +230,80 @@ impl Store {
         )?;
         Ok(deleted as u64)
     }
+}
+
+pub(crate) fn write_state(
+    tx: &rusqlite::Transaction<'_>,
+    job_id: &str,
+    state: &JobState,
+    total_bytes_est: u64,
+    downloaded_bytes: u64,
+    progress_pct: f64,
+    warning: Option<&str>,
+) -> Result<(), StoreError> {
+    let now = now_unix_ms();
+    let (output_path, total_bytes_override, error_code, error_message) = match state {
+        JobState::Completed {
+            output_path,
+            total_bytes,
+        } => (
+            Some(output_path.to_string_lossy().into_owned()),
+            Some(*total_bytes),
+            None,
+            None,
+        ),
+        JobState::Failed { code, user_message } => {
+            (None, None, Some(code.as_str()), Some(user_message.as_str()))
+        }
+        _ => (None, None, None, None),
+    };
+
+    let est = total_bytes_override.unwrap_or(total_bytes_est);
+    let dl = total_bytes_override.unwrap_or(downloaded_bytes);
+    let clear_output = matches!(state, JobState::Queued);
+    let affected = tx.execute(
+        "UPDATE jobs
+             SET state = ?2,
+                 output_path = CASE WHEN ?10 = 1 THEN NULL ELSE COALESCE(?3, output_path) END,
+                 total_bytes_est = ?4,
+                 downloaded_bytes = ?5,
+                 progress_pct = ?6,
+                 error_code = ?7,
+                 error_message = ?8,
+                 delivery_warning = ?11,
+                 updated_at = ?9
+             WHERE id = ?1",
+        params![
+            job_id,
+            state.label(),
+            output_path,
+            u64_to_i64(est),
+            u64_to_i64(dl),
+            progress_pct,
+            error_code,
+            error_message,
+            now,
+            i64::from(clear_output),
+            warning,
+        ],
+    )?;
+    if affected == 0 {
+        return Err(StoreError::NotFound(format!("job {job_id}")));
+    }
+    match state {
+        JobState::Completed { .. } => {
+            tx.execute(
+                "DELETE FROM segments
+                     WHERE stream_id IN (SELECT id FROM job_streams WHERE job_id = ?1)",
+                params![job_id],
+            )?;
+        }
+        JobState::Cancelled => {
+            tx.execute("DELETE FROM job_streams WHERE job_id = ?1", params![job_id])?;
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn row_to_job_record(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
@@ -324,6 +352,8 @@ fn row_to_job_record(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
         created_at: row.get(16)?,
         updated_at: row.get(17)?,
         selection_json: row.get(18)?,
+        delivery_warning: row.get(19)?,
+        delivery_pending: row.get(20)?,
     })
 }
 

@@ -4,7 +4,7 @@
 
 ---
 
-## 1. SQLite Şeması (`vela.db`, WAL Modu, v6)
+## 1. SQLite Şeması (`vela.db`, WAL Modu, v7)
 
 ```sql
 PRAGMA busy_timeout = 5000;
@@ -34,7 +34,17 @@ CREATE TABLE IF NOT EXISTS jobs (
     error_message   TEXT,
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL,
+    delivery_warning TEXT,         -- v7
     selection_json  TEXT           -- v5: kalıcı MediaSelection / altyazı / ses metadata / konteyner JSON
+);
+
+CREATE TABLE pending_deliveries (
+    job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(id) ON DELETE CASCADE,
+    staged_path TEXT NOT NULL,
+    target_path TEXT NOT NULL,
+    verified_bytes INTEGER NOT NULL CHECK (verified_bytes > 0),
+    fingerprint TEXT NOT NULL,
+    warning TEXT
 );
 
 CREATE TABLE IF NOT EXISTS job_streams (
@@ -106,13 +116,16 @@ CREATE INDEX IF NOT EXISTS idx_bridge_inbox_status_created
     ON bridge_inbox(status, created_at ASC);
 ```
 
-### 1.1. Migration Özeti (`v1 → v6`, `CURRENT_SCHEMA_VERSION = 6`)
+### 1.1. Migration Özeti (`v1 → v7`, `CURRENT_SCHEMA_VERSION = 7`)
 - **v1:** Temel `jobs`, `job_streams`, `segments`, `settings`, `host_limits` tabloları ve ilk indeksler.
 - **v2:** Tarayıcı köprüsü kuyruğu için `bridge_inbox` tablosu ve `idx_bridge_inbox_status_created` indeksi eklendi.
 - **v3:** `job_streams.stream_url` sütunu `base_url` olarak yeniden adlandırıldı; `request_origin` sütunu eklenip boş satırlarda `base_url` ile dolduruldu.
 - **v4:** Sorgu performansı için `idx_job_streams_job_id`, `idx_jobs_created_at` ve `idx_segments_pending_seq` indeksleri eklendi.
 - **v5:** Kalıcı medya/ses/altyazı seçimi ve konteyner metaverisi için `jobs.selection_json` eklendi.
 - **v6:** Tarayıcı köprüsünden gelen harici (sidecar) altyazılar için `bridge_inbox.subtitles_json TEXT NOT NULL DEFAULT '[]'` eklendi; eski satırlar `'[]'` alır. `subtitles_json` yalnızca `vela-core` sınırında doğrulanmış `BridgeSubtitleInput` / `ValidatedBridgeSubtitle` JSON dizisini saklar (ham `.vtt`/`.srt` gövdesi saklanmaz).
+
+- **v7** · `pending_deliveries` satırı başarılı doğrulamayı temsil eder. Kimlik ve özet sadece açık teslim boyunca tutulur. Son SQLite işlemi, beklenen adayla eşleşen satırı kaldırır, işin gerçek yolunu, boyutunu, `completed` durumunu ve `jobs.delivery_warning` alanını yazar. Hata bu işlemi bütünüyle geri alır.
+- Aidiyet belirsiz olduğunda `Verifying → Failed` ile teslim kaydı incelemeye bırakılır. Tekrar başlatma ve otomatik temizlik engellenir. Kullanıcı bu kaydı geçmişten kaldırırsa diskteki dosyalar korunur.
 
 ---
 

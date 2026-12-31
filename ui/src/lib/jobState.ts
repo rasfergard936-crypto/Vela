@@ -38,9 +38,12 @@ export function createQueuedJobEvent(
 }
 
 function fromSummary(job: JobSummaryDto, live?: JobProgressEvent): JobView {
-  if (!live) {
+  if (!live || job.state === 'completed') {
     return {
       id: job.id,
+      delivery_warning: job.delivery_warning,
+      delivery_pending: job.delivery_pending,
+      delivery_review: job.delivery_review,
       title: job.title,
       source_url: job.source_url,
       thumbnail_url: job.thumbnail_url,
@@ -69,6 +72,9 @@ function fromSummary(job: JobSummaryDto, live?: JobProgressEvent): JobView {
 
   return {
     id: job.id,
+    delivery_warning: live.delivery_warning ?? job.delivery_warning,
+    delivery_pending: job.delivery_pending,
+    delivery_review: job.delivery_review,
     title: live.title || job.title,
     source_url: job.source_url,
     thumbnail_url: live.thumbnail_url ?? job.thumbnail_url,
@@ -99,6 +105,9 @@ function fromSummary(job: JobSummaryDto, live?: JobProgressEvent): JobView {
 function fromLiveOnly(live: JobProgressEvent): JobView {
   return {
     id: live.job_id,
+    delivery_warning: live.delivery_warning,
+    delivery_pending: false,
+    delivery_review: false,
     title: live.title,
     source_url: '',
     thumbnail_url: live.thumbnail_url,

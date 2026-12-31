@@ -155,7 +155,7 @@ fn handler_processes_ping_analyze_enqueue_drm_and_privacy_over_stdio_loop() {
             page_url: Some("https://player.example.com/watch".to_string()),
             title: Some("Queued Blob".to_string()),
             headers: vec![("Referer".to_string(), "https://player.example.com/".to_string())],
-            manifest_body: Some("#EXTM3U\n#EXTINF:4.0,\nseg0.ts\n".to_string()),
+            manifest_body: Some("#EXTM3U\n#EXT-X-TARGETDURATION:4\n#EXTINF:4.0,\nseg0.ts\n#EXT-X-ENDLIST\n".to_string()),
             eme_encrypted: false,
             action: BridgeAction::Download,
             subtitles: vec![],
@@ -504,4 +504,51 @@ fn unix_native_host_registration_rejects_non_executable_bridge() {
     );
 
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn unsupported_presentations_do_not_create_an_inbox_item_or_wake_the_app() {
+    let store = Arc::new(Store::open_in_memory().unwrap());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let handler = BridgeHandler::new(
+        store.clone(),
+        MockLauncher {
+            calls: calls.clone(),
+        },
+        "test",
+    );
+    for (body, code) in [
+        (
+            "#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXTINF:2,\na.ts\n",
+            "unfinished_stream",
+        ),
+        (
+            r#"<MPD type="dynamic"><Period/></MPD>"#,
+            "unfinished_stream",
+        ),
+        (
+            r#"<MPD type="static"><Period/><Period/></MPD>"#,
+            "multiple_dash_periods",
+        ),
+    ] {
+        for action in [BridgeAction::Download, BridgeAction::Preview] {
+            let response = handler.handle(BridgeRequest::EnqueueMedia {
+                source_url: "blob:https://player.example/id".into(),
+                base_url: Some("https://cdn.example/index".into()),
+                page_url: None,
+                title: None,
+                headers: vec![],
+                manifest_body: Some(body.into()),
+                eme_encrypted: false,
+                action,
+                subtitles: vec![],
+            });
+            assert!(
+                matches!(&response,BridgeResponse::Error {code: c, message} if c==code && !message.is_empty()),
+                "{response:?}"
+            );
+        }
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    assert!(store.list_pending_bridge_items().unwrap().is_empty());
 }

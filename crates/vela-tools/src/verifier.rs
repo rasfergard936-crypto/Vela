@@ -80,55 +80,10 @@ pub async fn verify_media_fast(
     }
 
     let started = Instant::now();
-    let mut cmd = Command::new(ffprobe_path);
-    cmd.args([
-        "-v",
-        "error",
+    let output=run_probe(ffprobe_path,job,media_path,&[
         "-show_entries",
         "stream=codec_type,codec_name,duration:stream_disposition=attached_pic:format=duration,size",
-        "-of",
-        "json",
-    ])
-    .arg(media_path)
-    .stdin(Stdio::null())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
-    job.configure_command(&mut cmd);
-
-    let mut child = cmd.spawn()?;
-    let child_pid = child.id();
-    if let Some(pid) = child_pid {
-        if let Err(err) = job.assign_pid(pid) {
-            let _ = child.kill().await;
-            return Err(err);
-        }
-    }
-
-    let wait_result = tokio::time::timeout(
-        Duration::from_secs(VERIFY_TIMEOUT_SECS),
-        child.wait_with_output(),
-    )
-    .await;
-    let output = match wait_result {
-        Ok(res) => {
-            if let Some(pid) = child_pid {
-                job.release_pid(pid);
-            }
-            res?
-        }
-        Err(_) => {
-            if let Some(pid) = child_pid {
-                job.terminate_pid(pid);
-                job.release_pid(pid);
-            }
-            return Err(ToolError::Timeout {
-                tool: FFPROBE_EXE_NAME.to_string(),
-                secs: VERIFY_TIMEOUT_SECS,
-            });
-        }
-    };
-
+    ]).await?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         tracing::error!(media = %media_path.display(), stderr = %stderr, "ffprobe verification failed");
@@ -239,4 +194,129 @@ fn verify_expected_duration(format: f64, expected: Option<f64>) -> Result<(), To
         )));
     }
     Ok(())
+}
+
+async fn run_probe(
+    ffprobe_path: &Path,
+    job: &ProcessJob,
+    media_path: &Path,
+    args: &[&str],
+) -> Result<std::process::Output, ToolError> {
+    let mut cmd = Command::new(ffprobe_path);
+    cmd.args(["-v", "error"])
+        .args(args)
+        .args(["-of", "json"])
+        .arg(media_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    job.configure_command(&mut cmd);
+
+    let mut child = cmd.spawn()?;
+    let child_pid = child.id();
+    if let Some(pid) = child_pid {
+        if let Err(err) = job.assign_pid(pid) {
+            let _ = child.kill().await;
+            return Err(err);
+        }
+    }
+
+    let wait_result = tokio::time::timeout(
+        Duration::from_secs(VERIFY_TIMEOUT_SECS),
+        child.wait_with_output(),
+    )
+    .await;
+    let output = match wait_result {
+        Ok(res) => {
+            if let Some(pid) = child_pid {
+                job.release_pid(pid);
+            }
+            res?
+        }
+        Err(_) => {
+            if let Some(pid) = child_pid {
+                job.terminate_pid(pid);
+                job.release_pid(pid);
+            }
+            return Err(ToolError::Timeout {
+                tool: FFPROBE_EXE_NAME.to_string(),
+                secs: VERIFY_TIMEOUT_SECS,
+            });
+        }
+    };
+
+    Ok(output)
+}
+
+#[derive(Deserialize)]
+struct PacketCounts {
+    streams: Vec<TrackCount>,
+}
+
+#[derive(Deserialize)]
+struct TrackCount {
+    codec_type: Option<String>,
+    nb_frames: Option<String>,
+    nb_read_packets: Option<String>,
+    #[serde(default)]
+    disposition: FfprobeDisposition,
+}
+
+impl PacketCounts {
+    fn complete(&self) -> bool {
+        let mut found = false;
+        for track in &self.streams {
+            if track.disposition.attached_pic == 1
+                || !matches!(track.codec_type.as_deref(), Some("audio" | "video"))
+            {
+                continue;
+            }
+            let Some(n) = track
+                .nb_read_packets
+                .as_ref()
+                .and_then(|s| s.parse::<u64>().ok())
+            else {
+                return false;
+            };
+            if n == 0
+                || track
+                    .nb_frames
+                    .as_ref()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .is_some_and(|expected| n < expected)
+            {
+                return false;
+            }
+            found = true;
+        }
+        found
+    }
+}
+
+/// Only for a local MP4 with ambiguous media extent. Never decode every frame.
+pub async fn check_mp4_packets(
+    ffprobe_path: &Path,
+    job: &ProcessJob,
+    path: &Path,
+) -> Result<bool, ToolError> {
+    let output = run_probe(
+        ffprobe_path,
+        job,
+        path,
+        &[
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            "mov",
+            "-count_packets",
+            "-show_entries",
+            "stream=codec_type,nb_frames,nb_read_packets:stream_disposition=attached_pic",
+        ],
+    )
+    .await?;
+    if !output.status.success() || !output.stderr.is_empty() {
+        return Ok(false);
+    }
+    Ok(serde_json::from_slice::<PacketCounts>(&output.stdout)?.complete())
 }

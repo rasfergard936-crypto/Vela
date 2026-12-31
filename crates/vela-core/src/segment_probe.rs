@@ -134,12 +134,7 @@ fn find_mpegts_sync_offset(data: &[u8]) -> Option<usize> {
 }
 
 fn starts_with_non_ts_container(data: &[u8]) -> bool {
-    if data.len() >= 8
-        && matches!(
-            &data[4..8],
-            b"ftyp" | b"styp" | b"moof" | b"sidx" | b"moov" | b"mdat"
-        )
-    {
+    if crate::mp4_layout::recognizable(data) {
         return true;
     }
     data.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]) || data.starts_with(b"OggS")
@@ -185,4 +180,112 @@ fn trim_ascii_bytes(mut bytes: &[u8]) -> &[u8] {
 
 fn starts_with_ascii_ci(haystack: &[u8], prefix: &[u8]) -> bool {
     haystack.len() >= prefix.len() && haystack[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentRole {
+    Initialization,
+    WithInit,
+    Standalone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SegmentIssue {
+    MissingInitialization,
+    Invalid,
+}
+
+/// Return only bytes that can be committed, after any decryption.
+pub fn validated_segment(
+    data: &[u8],
+    role: SegmentRole,
+    expects_ts: bool,
+) -> Result<&[u8], SegmentIssue> {
+    use crate::mp4_layout::{inspect_bytes, Layout};
+    use SegmentIssue::Invalid;
+    if data.is_empty() || looks_like_text_error_body(data) || data.iter().all(|&b| b == 0) {
+        return Err(Invalid);
+    }
+    match inspect_bytes(data) {
+        Layout::Invalid => return Err(Invalid),
+        Layout::Initialization => {
+            return (role == SegmentRole::Initialization)
+                .then_some(data)
+                .ok_or(Invalid)
+        }
+        Layout::Fragment => {
+            return match role {
+                SegmentRole::WithInit => Ok(data),
+                SegmentRole::Standalone => Err(SegmentIssue::MissingInitialization),
+                SegmentRole::Initialization => Err(Invalid),
+            }
+        }
+        Layout::Complete | Layout::OpenEnded => {
+            return (role != SegmentRole::Initialization)
+                .then_some(data)
+                .ok_or(Invalid)
+        }
+        Layout::Other => {}
+    }
+    match probe_segment_bytes(data) {
+        SegmentPayloadKind::MpegTs { sync_offset } => {
+            // A later sync cannot repair missing packets at the start of a TS response.
+            if sync_offset > 0
+                && !starts_with_known_disguise_header(data)
+                && (expects_ts
+                    || data.first() == Some(&0x47)
+                    || sync_offset.is_multiple_of(TS_PACKET_LEN))
+            {
+                return Err(Invalid);
+            }
+            let packets = &data[sync_offset..];
+            valid_transport_packets(packets)
+                .then_some(packets)
+                .ok_or(Invalid)
+        }
+        SegmentPayloadKind::RawAdts => (role != SegmentRole::Initialization)
+            .then_some(data)
+            .ok_or(Invalid),
+        SegmentPayloadKind::Other if expects_ts => Err(Invalid),
+        SegmentPayloadKind::Other if role == SegmentRole::Initialization => {
+            (data.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) || data.starts_with(b"WEBVTT"))
+                .then_some(data)
+                .ok_or(Invalid)
+        }
+        SegmentPayloadKind::Other if role == SegmentRole::WithInit => {
+            (data.starts_with(b"\x1f\x43\xb6\x75") || data.starts_with(b"WEBVTT"))
+                .then_some(data)
+                .ok_or(Invalid)
+        }
+        // Unlabelled packed audio, WebM, and subtitle data can be opaque here.
+        SegmentPayloadKind::Other => Ok(data),
+    }
+}
+
+fn valid_transport_packets(data: &[u8]) -> bool {
+    let (packets, remainder) = data.as_chunks::<TS_PACKET_LEN>();
+    if !remainder.is_empty() {
+        return false;
+    }
+    let mut payload = false;
+    for p in packets {
+        let flags = (p[3] >> 4) & 3;
+        if p[0] != 0x47 || p[1] & 0x80 != 0 || flags == 0 {
+            return false;
+        }
+        let start = if flags & 2 != 0 {
+            5 + usize::from(p[4])
+        } else {
+            4
+        };
+        let has_body = flags & 1 != 0;
+        if start > TS_PACKET_LEN || (has_body && start == TS_PACKET_LEN) {
+            return false;
+        }
+        let null_pid = p[1] & 0x1f == 0x1f && p[2] == 0xff;
+        if !payload && has_body && !null_pid {
+            payload = p[start..].iter().any(|&b| b != 0);
+        }
+    }
+    payload
 }

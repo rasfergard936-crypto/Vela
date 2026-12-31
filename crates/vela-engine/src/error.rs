@@ -25,6 +25,9 @@ pub enum EngineError {
         actual: u64,
     },
 
+    #[error("Videonun bir bölümü eksik. Dosya tamamlanmış olarak kaydedilmedi.")]
+    IncompleteMedia,
+
     #[error("AES-128 decryption failed: {0}")]
     Decryption(String),
 
@@ -42,6 +45,9 @@ pub enum EngineError {
 
     #[error(transparent)]
     Store(#[from] vela_store::StoreError),
+
+    #[error("Teslim kaydı tamamlanamadı. Vela’yı yeniden açtığınızda dosya kontrol edilecek.")]
+    DeliveryPending,
 
     #[error("download paused")]
     Paused,

@@ -209,3 +209,34 @@ async fn verify_ignores_attached_pic_cover_art_stream() {
     );
     assert!(report.has_audio);
 }
+
+#[tokio::test]
+async fn packet_probe_distinguishes_complete_and_truncated_faststart_mp4() {
+    use vela_tools::verifier::check_mp4_packets;
+    let paths = ToolPaths::default_data_dir().expect("tools");
+    let job = ProcessJob::new().expect("job");
+    let temp = TempDirGuard::new("packet_count").expect("temp");
+    let src = temp.path().join("src.mp4");
+    let file = temp.path().join("clip.mp4");
+    generate_av(&paths.ffmpeg, &src, 3, 3);
+    assert!(Command::new(&paths.ffmpeg)
+        .args(["-v", "error", "-i"])
+        .arg(&src)
+        .args(["-c", "copy", "-movflags", "+faststart"])
+        .arg(&file)
+        .status()
+        .expect("faststart")
+        .success());
+    let mut bytes = std::fs::read(&file).expect("read clip");
+    let at = bytes.windows(4).position(|s| s == b"mdat").expect("mdat");
+    bytes[at - 4..at].fill(0);
+    std::fs::write(&file, &bytes).expect("unbounded mdat");
+    assert!(check_mp4_packets(&paths.ffprobe, &job, &file)
+        .await
+        .expect("full"));
+    bytes.truncate((bytes.len() + at) / 2);
+    std::fs::write(&file, &bytes).expect("cut clip");
+    assert!(!check_mp4_packets(&paths.ffprobe, &job, &file)
+        .await
+        .expect("cut"));
+}

@@ -31,40 +31,24 @@ pub enum ResumedJobPlan {
 }
 
 pub fn recover_interrupted_jobs(store: &Store) -> Result<Vec<String>, EngineError> {
-    let jobs = store.list_incomplete_jobs()?;
+    let mut jobs = store.list_incomplete_jobs()?;
+    // Deliveries are handled first. One unavailable record must not strand unrelated jobs.
+    jobs.sort_by_key(|job| !job.delivery_pending);
     let mut recovered = Vec::new();
+    let mut first_error = None;
     for job in jobs {
-        let next = match &job.state {
-            JobState::Queued
-            | JobState::Resolving
-            | JobState::Downloading
-            | JobState::RateLimited { .. } => {
-                transition(job.state.clone(), JobEvent::PauseRequested)?
-            }
-            JobState::Muxing | JobState::Verifying => transition(
-                job.state.clone(),
-                JobEvent::Fail {
-                    code: ErrorCode::IoFailed,
-                    user_message: "Birleştirme işlemi yarıda kesildi.".to_string(),
-                },
-            )?,
-            _ => continue,
+        let result = if job.delivery_pending {
+            crate::delivery::reconcile(store, &job)
+        } else {
+            recover_transfer(store, &job)
         };
-
-        store.update_job_state(
-            &job.id,
-            &next,
-            job.total_bytes_est,
-            job.downloaded_bytes,
-            job.progress_pct,
-        )?;
-        tracing::info!(
-            job_id = %job.id,
-            from = %job.state.label(),
-            to = %next.label(),
-            "recovered interrupted job"
-        );
-        recovered.push(job.id);
+        match result {
+            Ok(()) => recovered.push(job.id),
+            Err(err) => {
+                tracing::warn!(job_id = %job.id, error = %err, "job recovery deferred");
+                first_error.get_or_insert(err);
+            }
+        }
     }
     let purged = store.purge_terminal_segments()?;
     if purged > 0 {
@@ -73,7 +57,43 @@ pub fn recover_interrupted_jobs(store: &Store) -> Result<Vec<String>, EngineErro
             "purged segments for terminal jobs"
         );
     }
-    Ok(recovered)
+    first_error.map_or(Ok(recovered), Err)
+}
+
+fn recover_transfer(store: &Store, job: &JobRecord) -> Result<(), EngineError> {
+    let next = match &job.state {
+        JobState::Queued
+        | JobState::Resolving
+        | JobState::Downloading
+        | JobState::RateLimited { .. } => transition(job.state.clone(), JobEvent::PauseRequested)?,
+        JobState::Muxing | JobState::Verifying => transition(
+            job.state.clone(),
+            JobEvent::Fail {
+                code: ErrorCode::IoFailed,
+                user_message: if matches!(job.state, JobState::Verifying) {
+                    "Dosya kontrolü yarıda kesildi. İndirmeyi tekrar deneyebilirsiniz.".into()
+                } else {
+                    "Birleştirme işlemi yarıda kesildi.".into()
+                },
+            },
+        )?,
+        _ => return Ok(()),
+    };
+
+    store.update_job_state(
+        &job.id,
+        &next,
+        job.total_bytes_est,
+        job.downloaded_bytes,
+        job.progress_pct,
+    )?;
+    tracing::info!(
+        job_id = %job.id,
+        from = %job.state.label(),
+        to = %next.label(),
+        "recovered interrupted job"
+    );
+    Ok(())
 }
 
 pub fn load_resume_plan(

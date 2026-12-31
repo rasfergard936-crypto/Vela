@@ -292,3 +292,15 @@ async fn falls_back_seamlessly_to_single_stream_when_server_ignores_range_with_2
         Some(&1)
     );
 }
+
+#[test]
+fn impossible_or_overflowing_ranges_cannot_define_a_complete_file() {
+    for raw in [
+        "bytes 0-8/8",
+        "bytes 0-18446744073709551615/*",
+        "bytes 0-3/0",
+        "bytes 7-5/12",
+    ] {
+        assert_eq!(parse_content_range(raw), None, "{raw}");
+    }
+}

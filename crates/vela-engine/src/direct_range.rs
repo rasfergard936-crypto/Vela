@@ -62,7 +62,32 @@ pub fn parse_content_range(header: &str) -> Option<(u64, u64, Option<u64>)> {
     } else {
         Some(total_part.trim().parse::<u64>().ok()?)
     };
+    if end == u64::MAX || total.is_some_and(|size| end >= size) {
+        return None;
+    }
     Some((start, end, total))
+}
+
+pub(crate) fn matches_requested_range(
+    resp: &reqwest::Response,
+    offset: u64,
+    length: u64,
+    total: Option<u64>,
+) -> bool {
+    let Some((start, end, size)) = resp
+        .headers()
+        .get(CONTENT_RANGE)
+        .and_then(|raw| raw.to_str().ok())
+        .and_then(parse_content_range)
+    else {
+        return false;
+    };
+    start == offset
+        && end - start + 1 == length
+        && resp.content_length().is_none_or(|v| v == length)
+        && size
+            .zip(total)
+            .is_none_or(|(actual, expected)| actual == expected)
 }
 
 pub fn choose_chunk_size(
@@ -223,7 +248,7 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
                 .and_then(|v| v.to_str().ok())
             {
                 if let Some((0, end, total_opt)) = parse_content_range(cr_raw) {
-                    if total_opt.is_none() && expected_bytes.is_none() {
+                    if total_opt.is_none() {
                         drop(resp);
                         drop(slot);
                         let bytes = download_single_unranged(
@@ -249,7 +274,12 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
                         });
                     }
                     let chunk0_len = end + 1;
-                    let total_size = total_opt.or(expected_bytes).unwrap_or(chunk0_len);
+                    if chunk0_len > chunk_size
+                        || resp.content_length().is_some_and(|n| n != chunk0_len)
+                    {
+                        return Err(EngineError::IncompleteMedia);
+                    }
+                    let total_size = total_opt.unwrap_or(chunk0_len);
                     let chunk0_path = chunk_dir.join("chunk_000000.bin");
                     let written = stream_response_to_path(
                         resp,
@@ -337,6 +367,7 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
                     return Ok(outcome);
                 }
             }
+            return Err(EngineError::IncompleteMedia);
         }
         if status.is_success() {
             let total_est = resp.content_length().or(expected_bytes);
@@ -377,4 +408,24 @@ pub(crate) async fn execute_direct_stream<P: DirectProgressSink>(
     Err(EngineError::RateLimitExhausted {
         url: url.to_string(),
     })
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::matches_requested_range;
+
+    #[test]
+    fn equal_byte_counts_from_other_offsets_are_not_the_requested_range() -> Result<(), http::Error>
+    {
+        let response: reqwest::Response = http::Response::builder()
+            .status(206)
+            .header("Content-Range", "bytes 4-7/16")
+            .body(vec![3u8; 4])?
+            .into();
+        assert!(matches_requested_range(&response, 4, 4, Some(16)));
+        assert!(!matches_requested_range(&response, 0, 4, Some(16)));
+        assert!(!matches_requested_range(&response, 4, 3, None));
+        assert!(!matches_requested_range(&response, 4, 4, Some(18)));
+        Ok(())
+    }
 }

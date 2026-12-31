@@ -27,6 +27,21 @@ use vela_store::Store;
 use vela_tools::paths::ToolPaths;
 use vela_tools::win_job::ProcessJob;
 
+// The secondary process must exit via the single-instance plugin before recovery.
+struct StartupComplete;
+
+fn recover_primary_instance(store: &Store) {
+    match recover_interrupted_jobs(store) {
+        Ok(ids) if !ids.is_empty() => {
+            tracing::info!(count = ids.len(), jobs = ?ids, "recovered interrupted jobs on startup");
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to recover interrupted jobs on startup");
+        }
+    }
+}
+
 pub fn run() {
     let vela_data_dir = match resolve_vela_data_dir() {
         Ok(dir) => dir,
@@ -63,7 +78,9 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             tracing::info!("second instance focused existing window");
             reveal_main_window(app);
-            if bridge::has_bridge_wakeup_arg(&argv) {
+            // The initial UI drain handles requests arriving before setup finishes.
+            if bridge::has_bridge_wakeup_arg(&argv) && app.try_state::<StartupComplete>().is_some()
+            {
                 tracing::info!("bridge wakeup requested via single-instance");
                 bridge::spawn_bridge_wakeup_drain(app.clone());
             }
@@ -72,6 +89,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(app_state)
         .setup(|app| {
+            recover_primary_instance(&app.state::<AppState>().store);
+            app.manage(StartupComplete);
             if let Err(err) = setup_tray(app.handle()) {
                 tracing::warn!(error = %err, "tray setup failed");
             }
@@ -151,16 +170,6 @@ fn build_app_state(vela_data_dir: &Path, log_dir: &Path) -> Result<AppState, Str
     let tools = ToolPaths::from_bin_dir(vela_data_dir.join("bin"));
 
     let store = Arc::new(Store::open(&db_path).map_err(|e| e.to_string())?);
-    match recover_interrupted_jobs(&store) {
-        Ok(ids) if !ids.is_empty() => {
-            tracing::info!(count = ids.len(), jobs = ?ids, "recovered interrupted jobs on startup");
-        }
-        Ok(_) => {}
-        Err(err) => {
-            tracing::warn!(error = %err, "failed to recover interrupted jobs on startup");
-        }
-    }
-
     let cutoff_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))

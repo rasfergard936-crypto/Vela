@@ -119,6 +119,7 @@ export interface ResolvedMediaDto {
 }
 
 export interface JobProgressEvent {
+  delivery_warning?: string;
   job_id: string;
   title: string;
   format_profile: FormatProfile;
@@ -143,6 +144,9 @@ export interface JobProgressEvent {
 }
 
 export interface JobSummaryDto {
+  delivery_warning?: string | null;
+  delivery_pending: boolean;
+  delivery_review: boolean;
   id: string;
   title: string;
   source_url: string;
@@ -166,6 +170,9 @@ export interface JobSummaryDto {
 }
 
 export interface JobView {
+  delivery_warning?: string | null;
+  delivery_pending: boolean;
+  delivery_review: boolean;
   id: string;
   title: string;
   source_url: string;

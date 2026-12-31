@@ -98,6 +98,14 @@ pub enum CoreError {
     #[error("invalid persisted state data: {0}")]
     InvalidStateData(String),
 
+    #[error("Yayın henüz tamamlanmamış olabilir. Yayın bittiğinde tekrar deneyin.")]
+    UnfinishedStream,
+
+    #[error(
+        "Bu video birden fazla bölümden oluşuyor. Vela bu bölümleri henüz birlikte indiremiyor."
+    )]
+    MultipleDashPeriods,
+
     #[error("manifest parse error: {0}")]
     ManifestParseError(String),
 

@@ -12,7 +12,7 @@ use vela_core::state::JobState;
 use vela_core::types::{EngineKind, FormatProfile, OutputContainer, TransferOptions};
 use vela_core::url::SafeHttpUrl;
 use vela_engine::http_client::HttpClientConfig;
-use vela_engine::output_path::{allocate_unique_output_path, validate_safe_output_dir};
+use vela_engine::output_path::{rename_media_file, validate_safe_output_dir};
 use vela_engine::pipeline::{execute_job_pipeline, JobProgressEvent, PipelineContext};
 use vela_engine::rate_control::StopSignal;
 use vela_store::models::NewJobRecord;
@@ -60,11 +60,15 @@ async fn start_routes_cdn(
 #[test]
 fn allocates_unique_output_paths_and_rejects_forbidden_dirs() {
     let temp = TempDirGuard::new("paths").expect("temp");
-    let p1 = allocate_unique_output_path(temp.path(), &SanitizedFilename::from_raw("Clip"), "mp4");
+    let source = temp.path().join("stage.mp4");
+    let title = SanitizedFilename::from_raw("Clip");
+    std::fs::write(&source, b"x").expect("first source");
+    let p1 = rename_media_file(&source, &title).expect("deliver first");
     assert_eq!(p1, temp.path().join("Clip.mp4"));
-    std::fs::write(&p1, b"x").expect("write p1");
-    let p2 = allocate_unique_output_path(temp.path(), &SanitizedFilename::from_raw("Clip"), "mp4");
+    std::fs::write(&source, b"y").expect("second source");
+    let p2 = rename_media_file(&source, &title).expect("deliver second");
     assert_eq!(p2, temp.path().join("Clip (2).mp4"));
+    assert_eq!(std::fs::read(p1).expect("first retained"), b"x");
     #[cfg(windows)]
     let app_owned_dir =
         PathBuf::from(std::env::var_os("LOCALAPPDATA").expect("localappdata")).join("Vela");
@@ -382,4 +386,55 @@ async fn headless_direct_pipeline_emits_downloaded_and_total_bytes_est() {
     assert_eq!(completed_ev.rate_limit_hits, 0);
     assert_eq!(completed_ev.summary, "Doğrudan · MP4 · HTTPS");
     assert_eq!(completed_ev.duration_sec, Some(1.0));
+}
+
+#[tokio::test]
+async fn native_subtitles_keep_existing_files_and_follow_the_actual_video_name() {
+    use vela_engine::subtitle_fetch::{write_sidecar_subtitles, FetchedSubtitle};
+    let temp = TempDirGuard::new("native_subs").expect("temp");
+    let dir = temp.path();
+    let existing = dir.join("Film (2).tr.srt");
+    let input = dir.join("new.srt");
+    std::fs::write(&existing, b"user").expect("existing");
+    std::fs::write(&input, b"new").expect("source");
+    let sub = FetchedSubtitle {
+        path: input,
+        language: "tr".into(),
+        iso639_2: "tur".into(),
+        label: "Türkçe".into(),
+    };
+    let written = write_sidecar_subtitles(&dir.join("Film (2).mp4"), &[sub.clone(), sub])
+        .await
+        .expect("deliver");
+    assert_eq!(std::fs::read(&existing).expect("original"), b"user");
+    assert_eq!(
+        written,
+        [dir.join("Film (2).tr_1.srt"), dir.join("Film (2).tr_2.srt")]
+    );
+    for path in written {
+        assert_eq!(std::fs::read(path).expect("new subtitle"), b"new");
+    }
+}
+
+#[tokio::test]
+async fn fallback_subtitles_protect_existing_srt_and_vtt() {
+    use vela_engine::subtitle_fetch::copy_ytdlp_sidecar_subtitles;
+    let temp = TempDirGuard::new("fallback_subs").expect("temp");
+    let dir = temp.path();
+    let work = dir.join("work");
+    std::fs::create_dir(&work).expect("work");
+    for ext in ["srt", "vtt"] {
+        std::fs::write(work.join(format!("fallback_output.tr.{ext}")), b"new").expect("source");
+        std::fs::write(dir.join(format!("Film.tr.{ext}")), b"user").expect("existing");
+    }
+    let written = copy_ytdlp_sidecar_subtitles(&work, &dir.join("Film.mp4"))
+        .await
+        .expect("deliver");
+    for ext in ["srt", "vtt"] {
+        let old = dir.join(format!("Film.tr.{ext}"));
+        let new = dir.join(format!("Film.tr_1.{ext}"));
+        assert_eq!(std::fs::read(old).expect("original"), b"user");
+        assert!(written.contains(&new));
+        assert_eq!(std::fs::read(new).expect("new subtitle"), b"new");
+    }
 }

@@ -3,15 +3,16 @@ use vela_core::error::ErrorCode;
 use vela_core::progress::MonotonicProgressTracker;
 use vela_core::state::{transition, JobEvent, JobState};
 use vela_tools::error::ToolError;
-use vela_tools::verifier::{verify_media_fast, VerifyExpectation};
+use vela_tools::verifier::VerifyExpectation;
 
-use crate::direct_io::rename_with_av_retry;
+use crate::delivery::{finish, verify_and_deliver};
 use crate::download_stage::{run_download_stage, DownloadStageOutcome};
+use crate::error::EngineError;
 use crate::hls_downloader::DownloadProgress;
-use crate::output_path::{allocate_unique_output_path, parse_safe_output_dir};
+use crate::output_path::parse_safe_output_dir;
 pub use crate::pipeline_resume::{resume_job_pipeline, resume_job_pipeline_with_runtime};
 use crate::pipeline_types::{
-    build_mux_request, estimate_media_bytes, fail_job, is_retryable_download_error,
+    build_mux_request, emit_progress, estimate_media_bytes, fail_job, is_retryable_download_error,
     map_engine_error, map_tool_error, persist_and_emit, resolve_preserved_progress, FetchedMedia,
     ProgressSnapshotValues, StageMetrics,
 };
@@ -70,7 +71,7 @@ pub async fn execute_job_pipeline(
         }
     };
     let init_prog = resolve_preserved_progress(&ctx, None, est_bytes);
-    persist_and_emit(&ctx, &state, init_prog, None, None, &event_tx).await;
+    persist_and_emit(&ctx, &state, init_prog, &event_tx).await;
 
     let initial_dl_progress = DownloadProgress {
         state_label: state.label(),
@@ -127,7 +128,7 @@ pub async fn execute_job_pipeline(
                     percent = preserved.percent,
                     "job paused with checkpoint preserved"
                 );
-                persist_and_emit(&ctx, &paused, preserved, None, None, &event_tx).await;
+                persist_and_emit(&ctx, &paused, preserved, &event_tx).await;
             }
             return;
         }
@@ -163,7 +164,7 @@ pub async fn execute_job_pipeline(
             Err(crate::error::EngineError::Paused) => {
                 if let Ok(paused) = transition(state, JobEvent::PauseRequested) {
                     let p = resolve_preserved_progress(&ctx, Some(&last_snap), est_bytes);
-                    persist_and_emit(&ctx, &paused, p, None, None, &event_tx).await;
+                    persist_and_emit(&ctx, &paused, p, &event_tx).await;
                 }
                 return;
             }
@@ -203,7 +204,7 @@ pub async fn execute_job_pipeline(
         _ => None,
     };
     let expected_duration_secs = manifest_expected_duration.or(ctx.media.duration_secs);
-    let (is_already_muxed, (downloaded_bytes, expect_audio, final_path)) = match fetched {
+    let (is_already_muxed, (downloaded_bytes, expect_audio, staged_path)) = match fetched {
         FetchedMedia::AlreadyMuxed {
             file_path,
             total_bytes,
@@ -217,33 +218,10 @@ pub async fn execute_job_pipeline(
                     percent: mux_snap.percent,
                     metrics: stage_metrics,
                 },
-                None,
-                None,
                 &event_tx,
             )
             .await;
-            let ext = file_path
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or_else(|| ctx.media.container.extension());
-            let dest =
-                allocate_unique_output_path(&ctx.output_dir, &ctx.media.sanitized_title, ext);
-            if let Err(err) = rename_with_av_retry(&file_path, &dest).await {
-                let preserved =
-                    resolve_preserved_progress(&ctx, Some(&last_snap), Some(total_bytes));
-                fail_job(
-                    &ctx,
-                    state,
-                    ErrorCode::IoFailed,
-                    err.to_string(),
-                    preserved,
-                    &event_tx,
-                )
-                .await;
-                cleanup_work_dir_and_checkpoint(&ctx, &work_dir).await;
-                return;
-            }
-            (true, (total_bytes, !expect_video, dest))
+            (true, (total_bytes, !expect_video, file_path))
         }
         other => {
             let (dl_bytes, has_audio, mux_req) =
@@ -257,8 +235,6 @@ pub async fn execute_job_pipeline(
                     percent: mux_snap.percent,
                     metrics: stage_metrics,
                 },
-                None,
-                None,
                 &event_tx,
             )
             .await;
@@ -307,84 +283,88 @@ pub async fn execute_job_pipeline(
         }
     };
     let ver_snap = tracker.update_verifying(0.5);
-    persist_and_emit(
-        &ctx,
-        &state,
-        ProgressSnapshotValues {
-            downloaded_bytes,
-            total_bytes_est: Some(downloaded_bytes),
-            percent: ver_snap.percent,
-            metrics: stage_metrics,
-        },
-        None,
-        None,
-        &event_tx,
-    )
-    .await;
+    let verifying = ProgressSnapshotValues {
+        downloaded_bytes,
+        total_bytes_est: Some(downloaded_bytes),
+        percent: ver_snap.percent,
+        metrics: stage_metrics,
+    };
+    persist_and_emit(&ctx, &state, verifying, &event_tx).await;
 
-    let verified = match verify_media_fast(
-        &ctx.tools.ffprobe,
-        &ctx.process_job,
-        &final_path,
-        VerifyExpectation {
-            expect_video,
-            expect_audio,
-            expected_duration_secs,
-        },
-    )
-    .await
-    {
-        Ok(v) => v,
+    let expectation = VerifyExpectation {
+        expect_video,
+        expect_audio,
+        expected_duration_secs,
+    };
+    let delivery = match verify_and_deliver(&ctx, &work_dir, staged_path, expectation).await {
+        Ok(delivered) => delivered,
+        Err(EngineError::Cancelled) => {
+            cancel_and_cleanup(&ctx, state, &work_dir, &event_tx).await;
+            return;
+        }
+        Err(EngineError::DeliveryPending) => {
+            report_pending(&ctx, verifying, &event_tx).await;
+            return;
+        }
         Err(err) => {
-            let _ = tokio::fs::remove_file(&final_path).await;
             let preserved =
                 resolve_preserved_progress(&ctx, Some(&last_snap), Some(downloaded_bytes));
-            fail_job(
-                &ctx,
-                state,
-                ErrorCode::VerifyFailed,
-                err.to_string(),
-                preserved,
-                &event_tx,
-            )
-            .await;
+            let code = match &err {
+                EngineError::Tool(_) => ErrorCode::VerifyFailed,
+                _ => map_engine_error(&err),
+            };
+            fail_job(&ctx, state, code, err.to_string(), preserved, &event_tx).await;
             cleanup_work_dir_and_checkpoint(&ctx, &work_dir).await;
             return;
         }
     };
 
-    finalize_sidecar_subtitles(
+    let delivery_warning = finalize_sidecar_subtitles(
         &ctx,
         &work_dir,
-        &final_path,
+        std::path::Path::new(&delivery.target_path),
         &fetched_subs,
         is_already_muxed,
     )
     .await;
+    let file_bytes = delivery.verified_bytes;
+    let completed = match finish(&ctx.store, delivery, delivery_warning.clone()) {
+        Ok(completed) => completed,
+        Err(_) => {
+            report_pending(&ctx, verifying, &event_tx).await;
+            return;
+        }
+    };
+    emit_progress(
+        &ctx,
+        &completed,
+        ProgressSnapshotValues {
+            downloaded_bytes: file_bytes,
+            total_bytes_est: Some(file_bytes),
+            percent: tracker.mark_completed().percent,
+            metrics: stage_metrics,
+        },
+        delivery_warning,
+        &event_tx,
+    )
+    .await;
     let _ = tokio::fs::remove_dir_all(&work_dir).await;
-    if let Ok(completed) = transition(
-        state,
-        JobEvent::VerifyCompleted {
-            output_path: final_path.clone(),
-            total_bytes: verified.file_bytes,
+}
+
+// The durable state stays verifying. No cleanup, retry or success notification until reconciliation.
+async fn report_pending(
+    ctx: &PipelineContext,
+    progress: ProgressSnapshotValues,
+    tx: &mpsc::Sender<JobProgressEvent>,
+) {
+    if let Ok(failed) = transition(
+        JobState::Verifying,
+        JobEvent::Fail {
+            code: ErrorCode::IoFailed,
+            user_message: EngineError::DeliveryPending.to_string(),
         },
     ) {
-        let done_snap = tracker.mark_completed();
-        let out_str = final_path.to_string_lossy().into_owned();
-        persist_and_emit(
-            &ctx,
-            &completed,
-            ProgressSnapshotValues {
-                downloaded_bytes: verified.file_bytes,
-                total_bytes_est: Some(verified.file_bytes),
-                percent: done_snap.percent,
-                metrics: stage_metrics,
-            },
-            Some(out_str),
-            None,
-            &event_tx,
-        )
-        .await;
+        emit_progress(ctx, &failed, progress, None, tx).await;
     }
 }
 
@@ -396,15 +376,7 @@ async fn cancel_and_cleanup(
 ) {
     if let Ok(cancelled) = transition(state, JobEvent::CancelRequested) {
         tracing::warn!(job_id = %ctx.job_id, "job cancelled by user");
-        persist_and_emit(
-            ctx,
-            &cancelled,
-            ProgressSnapshotValues::default(),
-            None,
-            None,
-            event_tx,
-        )
-        .await;
+        persist_and_emit(ctx, &cancelled, ProgressSnapshotValues::default(), event_tx).await;
     }
     cleanup_work_dir_and_checkpoint(ctx, work_dir).await;
 }

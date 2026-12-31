@@ -265,6 +265,7 @@ fn resume_progress_event(
         total_bytes_est: (job.total_bytes_est > 0).then_some(job.total_bytes_est),
         output_path: None,
         error_message,
+        delivery_warning: None,
     }
 }
 

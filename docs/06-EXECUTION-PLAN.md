@@ -184,3 +184,31 @@ Mevcut makinede yapılan gerçek ortam kontrolü:
 5. `npm.cmd --prefix ui run check` ve `npm.cmd --prefix ui run build` → 0 hata.
 6. Release derleme + modül disiplini: `cargo build --release -p vela-bridge` ve `cargo build --release -p vela-app --features tauri/custom-protocol` hatasız tamamlanır; dosya boyutları `AGENTS.md` §2.4 yumuşak rehberine uygundur (yapay bölme ve `*_helpers`/`*_types` çöp çekmecesi yok).
 - **DUR KAPISI 5.1:** Her dilim bitiminde test ve doğrulama çıktıları raporlanır; kullanıcı onayı olmadan bir sonraki dilime geçilmez.
+
+## Güvenilir indirme · Dilim 1A — Dosyaları koruyarak teslim
+
+- FFmpeg ve yt-dlp çıktılarını işe özel konumda doğrula. Teslim ve arşivde yeniden adlandırma sırasında mevcut dosyaları koru.
+- Uzun Türkçe başlıklar, emoji, ayrılmış aygıt adları, sayaç ve altyazı eki için ad sınırlarını denetle.
+- Aynı başlıklı 100 eşzamanlı çifti Linux ve Windows’ta ayrı ayrı sına. Her ortamda 200 gerçek dosya yolunu içerik ve iş kayıtlarıyla eşleştir. SRT ve VTT çakışmalarını, iptali ve teslim hatalarını da kapsa.
+- Veritabanında teslim kaydı ve başlangıçta uzlaştırma 1B kapsamındadır.
+
+## Güvenilir indirme · Dilim 1B — Kesinti sonrası teslim
+
+- Doğrulanmış dosyayı taşımadan önce adayı kaydet. Çakışmada kaydı yeni adla güncelle. İş geçmişi, altyazı uyarısı ve teslim kaydı birlikte kesinleştikten sonra başarı bildir.
+- Başlangıçta yalnızca ana süreç yarım teslimleri önce ele alır. Belirsiz dosyalar korunur. İnceleme isteyen iş kendiliğinden tekrar başlamaz.
+- Doğrulamadan önce, kayıtla taşıma arasında, taşımadan sonra, değiştirilmiş hedefte ve son kayıtla bildirim arasında kesinti oluştur. Her durumda iki açılış ve tek iş kontrolü yap. Yazım hatasında başarı veya %100 olayı çıkmadığını denetle.
+
+## Güvenilir indirme · Dilim 2A — Yayının tamamını kapsayan indirme planı
+
+- Açık HLS listesinin 2, 3 ve 4 parçalı anlık görüntülerini durdur. Bitiş etiketi eklenen 5 parçalı EVENT, sabit VOD ve tek dönemli statik DASH ile indirmeyi doğrula.
+- Seçilen video veya ses listesi açıksa iki akışın da parça istekleri başlamasın. Ana seçenek listesine bitiş koşulu uygulama.
+- İki dönemli 8 saniyelik DASH için 4 saniyelik bir plan oluşturma. Dinamik yayınları ve birden fazla dönemi kullanıcıya anlaşılır biçimde bildir.
+- Eklentiden gelen gömülü listelerde de aynı kurallar geçerli. Desteklenmeyen bir liste gönderildiğinde gelen kutusuna yazma ve uygulamayı uyandırma.
+- Parça içeriği, son dosya doğrulaması ve eski parça kayıtlarının yeniden denetlenmesi sonraki dilimlere ait.
+
+## Güvenilir indirme · Dilim 2B — İndirilen veriyi birleştirmeden önce sınama
+
+- Sağlam 239.512 baytlık TS geçer. Aynı boyutta sıfırlanmış gövde, bozuk paket dizisi ve HTML yanıtı tamamlanmış parça sayılmaz. Geçici hatada yalnızca ilgili parça yeniden istenir.
+- Parçalı MP4 başlangıç ve medya verileri rollerine göre kontrol edilir. Eksik başlangıç veya yarıda kesilmiş kutu birleştirmeye ulaşmaz.
+- Doğrudan MP4 ve hazır dosyada başlık ile gerçek uzunluğu karşılaştır. Bitişi belirsiz medya verisinde FFprobe ile paketleri say. Sağlam, sessiz ve ayrı sesli örnekleri koru.
+- Son dosya süre toleransları ve daha önce tamamlanmış parçalara içerik özeti ekleme ayrı dilimlerdir.

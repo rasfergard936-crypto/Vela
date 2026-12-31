@@ -4,13 +4,14 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use vela_core::manifest::MediaSegment;
+use vela_core::segment_probe::SegmentRole;
 use vela_core::url::ScopedHeaders;
 use vela_core::StreamKind;
 
 use crate::direct_io::cancellable_sleep;
 use crate::error::EngineError;
 use crate::rate_control::check_stop;
-use crate::segment_worker::{fetch_single_segment, SegmentOutcome, SegmentRequest};
+use crate::segment_worker::{fetch_for_role, RetryCause, SegmentOutcome, SegmentRequest};
 use crate::segmented::StreamSpec;
 use crate::stream_runner::StreamRunnerCtx;
 
@@ -85,19 +86,22 @@ pub(crate) async fn fetch_init_segment_if_present(
             .regulator
             .acquire_slot_cancellable(init.url.host(), spec.kind, &ctx.stop_rx)
             .await?;
-        match fetch_single_segment(SegmentRequest {
-            client: &ctx.client,
-            url: &init.url,
-            byte_range: init.byte_range,
-            key: None,
-            key_cache: &ctx.key_cache,
-            scoped_headers: spec.scoped_headers.as_ref(),
-            bandwidth_limiter: ctx.bandwidth_limiter.as_deref(),
-            stop_rx: &ctx.stop_rx,
-            output_path: &path,
-            max_retry_after_secs: ctx.max_retry_after_secs,
-            allow_private_network: ctx.allow_private_network,
-        })
+        match fetch_for_role(
+            SegmentRequest {
+                client: &ctx.client,
+                url: &init.url,
+                byte_range: init.byte_range,
+                key: None,
+                key_cache: &ctx.key_cache,
+                scoped_headers: spec.scoped_headers.as_ref(),
+                bandwidth_limiter: ctx.bandwidth_limiter.as_deref(),
+                stop_rx: &ctx.stop_rx,
+                output_path: &path,
+                max_retry_after_secs: ctx.max_retry_after_secs,
+                allow_private_network: ctx.allow_private_network,
+            },
+            SegmentRole::Initialization,
+        )
         .await
         {
             SegmentOutcome::Completed { .. } => {
@@ -134,8 +138,11 @@ pub(crate) async fn fetch_init_segment_if_present(
                 }
                 cancellable_sleep(delay, &ctx.stop_rx).await?;
             }
-            SegmentOutcome::TransientError { is_transport, .. } => {
-                if is_transport {
+            SegmentOutcome::TransientError { cause, .. } => {
+                if cause.integrity_exhausted(attempt) {
+                    return Err(EngineError::IncompleteMedia);
+                }
+                if cause == RetryCause::Transport {
                     ctx.regulator
                         .on_transport_error(init.url.host(), spec.kind)
                         .await;
@@ -156,6 +163,7 @@ pub(crate) async fn fetch_with_slot(
     ctx: &StreamRunnerCtx,
     kind: StreamKind,
     seg: &MediaSegment,
+    role: SegmentRole,
     scoped_headers: Option<&ScopedHeaders>,
     out_path: &Path,
 ) -> SegmentOutcome {
@@ -168,18 +176,21 @@ pub(crate) async fn fetch_with_slot(
         Err(err) => return SegmentOutcome::FatalError(err),
     };
 
-    fetch_single_segment(SegmentRequest {
-        client: &ctx.client,
-        url: &seg.url,
-        byte_range: seg.byte_range,
-        key: seg.key.as_ref(),
-        key_cache: &ctx.key_cache,
-        scoped_headers,
-        bandwidth_limiter: ctx.bandwidth_limiter.as_deref(),
-        stop_rx: &ctx.stop_rx,
-        output_path: out_path,
-        max_retry_after_secs: ctx.max_retry_after_secs,
-        allow_private_network: ctx.allow_private_network,
-    })
+    fetch_for_role(
+        SegmentRequest {
+            client: &ctx.client,
+            url: &seg.url,
+            byte_range: seg.byte_range,
+            key: seg.key.as_ref(),
+            key_cache: &ctx.key_cache,
+            scoped_headers,
+            bandwidth_limiter: ctx.bandwidth_limiter.as_deref(),
+            stop_rx: &ctx.stop_rx,
+            output_path: out_path,
+            max_retry_after_secs: ctx.max_retry_after_secs,
+            allow_private_network: ctx.allow_private_network,
+        },
+        role,
+    )
     .await
 }

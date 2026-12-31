@@ -41,8 +41,21 @@ pub fn parse_hls_manifest_with_prefs(
         Ok((_rest, Playlist::MasterPlaylist(master))) => Ok(ValidatedManifest::Master(
             validate_master(base_url, master, preferred_languages)?,
         )),
-        Ok((_rest, Playlist::MediaPlaylist(media))) => {
-            Ok(ValidatedManifest::Media(validate_media(base_url, media)?))
+        Ok((rest, Playlist::MediaPlaylist(media))) => {
+            // Validate keys and URIs before reporting an unfinished presentation.
+            let playlist = validate_media(base_url, media)?;
+            playlist.ensure_complete()?;
+            // m3u8-rs recognizes ENDLIST by prefix, even in an unrelated longer tag.
+            let mut markers = cleaned
+                .lines()
+                .filter(|line| line.starts_with("#EXT-X-ENDLIST"));
+            if !rest.is_empty()
+                || markers.next() != Some("#EXT-X-ENDLIST")
+                || markers.next().is_some()
+            {
+                return Err(CoreError::UnfinishedStream);
+            }
+            Ok(ValidatedManifest::Media(playlist))
         }
         Err(err) => Err(CoreError::ManifestParseError(err.to_string())),
     }

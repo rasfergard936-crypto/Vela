@@ -9,6 +9,7 @@ use tokio::sync::{watch, Mutex};
 use tokio::task::JoinSet;
 use tokio::time::sleep_until;
 use vela_core::manifest::MediaSegment;
+use vela_core::segment_probe::SegmentRole;
 use vela_core::url::ScopedHeaders;
 use vela_core::StreamKind;
 
@@ -18,7 +19,7 @@ use crate::checkpoint::{
 use crate::error::EngineError;
 use crate::rate_control::{check_stop, wait_for_stop, BandwidthLimiter, StopSignal};
 use crate::regulator::HostRegulator;
-use crate::segment_worker::{KeyCache, SegmentOutcome};
+use crate::segment_worker::{KeyCache, RetryCause, SegmentOutcome};
 use crate::segmented::{DownloadProgress, StreamSpec};
 use crate::stream_helpers::{
     collect_completed_paths, drain_ready_delayed, fetch_init_segment_if_present, fetch_with_slot,
@@ -61,6 +62,7 @@ struct StreamLoopState {
     scoped_headers: Option<ScopedHeaders>,
     checkpoint: Option<CheckpointHandle>,
     segments: Vec<MediaSegment>,
+    role: SegmentRole,
     pending: VecDeque<PendingSegment>,
     delayed: BinaryHeap<Reverse<(Instant, u64, PendingSegment)>>,
     in_flight: JoinSet<(PendingSegment, PathBuf, SegmentOutcome)>,
@@ -157,6 +159,11 @@ pub(crate) async fn run_stream(
         scoped_headers: spec.scoped_headers,
         checkpoint: spec.checkpoint,
         segments: spec.manifest.segments,
+        role: if init_file.is_some() {
+            SegmentRole::WithInit
+        } else {
+            SegmentRole::Standalone
+        },
         pending,
         delayed: BinaryHeap::new(),
         in_flight: JoinSet::new(),
@@ -229,9 +236,10 @@ fn spawn_pending_batch(ctx: &StreamRunnerCtx, st: &mut StreamLoopState, max_spaw
         let out_path = st.output_dir.join(format!("seg_{:06}.ts", item.seq_index));
         let c = ctx.clone();
         let kind = st.kind;
+        let role = st.role;
         let scoped = st.scoped_headers.clone();
         st.in_flight.spawn(async move {
-            let outcome = fetch_with_slot(&c, kind, &seg, scoped.as_ref(), &out_path).await;
+            let outcome = fetch_with_slot(&c, kind, &seg, role, scoped.as_ref(), &out_path).await;
             (item, out_path, outcome)
         });
     }
@@ -302,22 +310,24 @@ async fn handle_segment_outcome(
             st.delayed
                 .push(Reverse((Instant::now() + delay, item.seq_index, item)));
         }
-        SegmentOutcome::TransientError {
-            message,
-            is_transport,
-        } => {
-            if is_transport {
+        SegmentOutcome::TransientError { message, cause } => {
+            if cause == RetryCause::Transport {
                 ctx.regulator.on_transport_error(host, st.kind).await;
             }
             st.transport_retries = st.transport_retries.saturating_add(1);
+            let exhausted =
+                item.attempt >= MAX_SEGMENT_RETRIES || cause.integrity_exhausted(item.attempt);
             item.attempt = item.attempt.saturating_add(1);
-            if item.attempt > MAX_SEGMENT_RETRIES {
+            if exhausted {
                 if let Some(ref ckpt) = st.checkpoint {
                     let _ = ckpt.store.mark_segment_failed(
                         &ckpt.stream_id,
                         item.seq_index,
                         item.attempt,
                     );
+                }
+                if cause == RetryCause::Integrity {
+                    return Err(EngineError::IncompleteMedia);
                 }
                 return Err(EngineError::StreamAborted(format!(
                     "segment {} failed after {MAX_SEGMENT_RETRIES} retries: {message}",

@@ -68,7 +68,10 @@ fn migrates_v1_database_sequentially_to_v2_without_losing_existing_jobs() {
     }
 
     let store = Store::open(&db).expect("open migrated store");
-    assert_eq!(store.schema_version().expect("version"), 6);
+    assert_eq!(
+        store.schema_version().expect("version"),
+        vela_store::schema::CURRENT_SCHEMA_VERSION
+    );
     let legacy = store.get_job("legacy-1").expect("legacy job preserved");
     assert_eq!(legacy.title, "Legacy Job");
 
@@ -95,7 +98,10 @@ fn migrates_v1_database_sequentially_to_v2_without_losing_existing_jobs() {
 #[test]
 fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
     let store = Store::open_in_memory().expect("in-memory");
-    assert_eq!(store.schema_version().expect("version"), 6);
+    assert_eq!(
+        store.schema_version().expect("version"),
+        vela_store::schema::CURRENT_SCHEMA_VERSION
+    );
 
     store
         .enqueue_bridge_item(&NewBridgeInboxItem {

@@ -59,7 +59,7 @@
       <div class="title-row">
         <InlineTitle
           title={job.title}
-          editable={!active}
+          editable={!active && !job.delivery_pending}
           onCommit={(nextTitle) => onRename(job.id, nextTitle)}
         />
         <span class="state-chip {job.state}">{stateLabel(job.state)}</span>
@@ -106,14 +106,29 @@
     </div>
 
     <div class="actions">
-      {#if downloading}
+      {#if job.delivery_pending && job.state === 'failed'}
+        <button type="button" class="btn ghost small" onclick={() => onShowFolder(job.output_dir)}>
+          Klasörü Aç
+        </button>
+        {#if job.delivery_review}
+          <button
+            type="button"
+            class="icon-btn"
+            title="Yalnızca kaydı kaldır"
+            aria-label="Yalnızca kaydı kaldır"
+            onclick={() => onDelete(job.id)}
+          >
+            ✕
+          </button>
+        {/if}
+      {:else if downloading}
         <button type="button" class="btn ghost small" onclick={() => onPause(job.id)}>
           Duraklat
         </button>
         <button type="button" class="btn ghost small" onclick={() => onCancel(job.id)}>
           İptal
         </button>
-      {:else if active}
+      {:else if active && !job.delivery_pending}
         <button type="button" class="btn ghost small" onclick={() => onCancel(job.id)}>
           İptal
         </button>
@@ -158,6 +173,10 @@
 
   {#if job.state === 'failed' && job.error_message && !expanded}
     <p class="err-inline">{job.error_message}</p>
+  {/if}
+
+  {#if job.state === 'completed' && job.delivery_warning}
+    <p class="delivery-note">{job.delivery_warning}</p>
   {/if}
 
   {#if expanded}
@@ -324,6 +343,12 @@
     align-items: center;
     gap: 6px;
     flex-shrink: 0;
+  }
+
+  .delivery-note {
+    margin: 8px 0 0;
+    font-size: 12px;
+    color: var(--state-warning);
   }
 
   .err-inline {

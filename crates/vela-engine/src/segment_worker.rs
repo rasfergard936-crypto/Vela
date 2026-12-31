@@ -8,7 +8,7 @@ use tokio::sync::{watch, Mutex};
 use tokio::time::sleep;
 use vela_core::manifest::{ByteRange, SegmentKey};
 use vela_core::segment_probe::{
-    is_unexpected_error_content_type, looks_like_text_error_body, strip_fake_mpegts_prefix,
+    is_unexpected_error_content_type, validated_segment, SegmentIssue, SegmentRole,
 };
 use vela_core::url::{SafeHttpUrl, ScopedHeaders};
 
@@ -134,6 +134,20 @@ impl KeyCache {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryCause {
+    Transport,
+    Server,
+    Integrity,
+}
+
+impl RetryCause {
+    // Invalid payloads get at most one retry within the existing per-segment budget.
+    pub(crate) fn integrity_exhausted(self, previous_attempts: u32) -> bool {
+        self == Self::Integrity && previous_attempts > 0
+    }
+}
+
 #[derive(Debug)]
 pub enum SegmentOutcome {
     Completed {
@@ -146,7 +160,7 @@ pub enum SegmentOutcome {
     },
     TransientError {
         message: String,
-        is_transport: bool,
+        cause: RetryCause,
     },
     FatalError(EngineError),
 }
@@ -166,6 +180,17 @@ pub struct SegmentRequest<'a> {
 }
 
 pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
+    fetch_for_role(req, SegmentRole::Standalone).await
+}
+
+fn invalid_response() -> SegmentOutcome {
+    SegmentOutcome::TransientError {
+        message: EngineError::IncompleteMedia.to_string(),
+        cause: RetryCause::Integrity,
+    }
+}
+
+pub(crate) async fn fetch_for_role(req: SegmentRequest<'_>, role: SegmentRole) -> SegmentOutcome {
     if let Err(err) = check_stop(req.stop_rx) {
         return SegmentOutcome::FatalError(err);
     }
@@ -184,7 +209,7 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
         Err(EngineError::Http(e)) => {
             return SegmentOutcome::TransientError {
                 message: e.to_string(),
-                is_transport: true,
+                cause: RetryCause::Transport,
             };
         }
         Err(other) => return SegmentOutcome::FatalError(other),
@@ -202,7 +227,7 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
     if status.is_server_error() {
         return SegmentOutcome::TransientError {
             message: format!("HTTP {}", status.as_u16()),
-            is_transport: false,
+            cause: RetryCause::Server,
         };
     }
     if !status.is_success() {
@@ -223,10 +248,15 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok());
     if is_unexpected_error_content_type(content_type) {
-        return SegmentOutcome::TransientError {
-            message: format!("unexpected error Content-Type in HTTP {code} segment response"),
-            is_transport: false,
-        };
+        return invalid_response();
+    }
+    let expects_ts = content_type
+        .and_then(|mime| mime.split(';').next())
+        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("video/mp2t"));
+    if let Some(br) = req.byte_range {
+        if !crate::direct_range::matches_requested_range(&resp, br.offset, br.length, None) {
+            return invalid_response();
+        }
     }
 
     let http2 = resp.version() == reqwest::Version::HTTP_2;
@@ -259,29 +289,14 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
             Err(e) => {
                 return SegmentOutcome::TransientError {
                     message: format!("stream read interrupted: {e}"),
-                    is_transport: true,
+                    cause: RetryCause::Transport,
                 };
             }
         }
     }
 
-    if let Some(expected) = expected_len {
-        if body.len() as u64 != expected {
-            return SegmentOutcome::TransientError {
-                message: format!(
-                    "truncated body: expected {expected} bytes, got {}",
-                    body.len()
-                ),
-                is_transport: true,
-            };
-        }
-    }
-
-    if body.is_empty() {
-        return SegmentOutcome::TransientError {
-            message: "empty 0-byte segment response".to_string(),
-            is_transport: true,
-        };
+    if body.is_empty() || expected_len.is_some_and(|n| n != body.len() as u64) {
+        return invalid_response();
     }
 
     let payload = if let Some(seg_key) = req.key {
@@ -313,7 +328,7 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
             Err(KeyFetchFailure::Transient(e)) => {
                 return SegmentOutcome::TransientError {
                     message: format!("AES key fetch failed: {e}"),
-                    is_transport: true,
+                    cause: RetryCause::Transport,
                 };
             }
         };
@@ -325,14 +340,13 @@ pub async fn fetch_single_segment(req: SegmentRequest<'_>) -> SegmentOutcome {
         body
     };
 
-    if payload.is_empty() || looks_like_text_error_body(&payload) {
-        return SegmentOutcome::TransientError {
-            message: "unexpected HTML/JSON error page in segment payload".to_string(),
-            is_transport: false,
-        };
-    }
-
-    let clean_payload = strip_fake_mpegts_prefix(&payload);
+    let clean_payload = match validated_segment(&payload, role, expects_ts) {
+        Ok(data) => data,
+        Err(SegmentIssue::Invalid) => return invalid_response(),
+        Err(SegmentIssue::MissingInitialization) => {
+            return SegmentOutcome::FatalError(EngineError::IncompleteMedia)
+        }
+    };
     let bytes_written = clean_payload.len() as u64;
     if let Err(e) = write_atomic(req.output_path, clean_payload).await {
         return SegmentOutcome::FatalError(EngineError::Io(e));

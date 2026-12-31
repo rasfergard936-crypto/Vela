@@ -158,6 +158,8 @@ fn map_core_error_response(err: &CoreError) -> BridgeResponse {
     let code = match err {
         CoreError::ManifestSecurityViolation(_) => "sensitive_domain",
         CoreError::DrmProtected(_) => "drm_protected",
+        CoreError::UnfinishedStream => "unfinished_stream",
+        CoreError::MultipleDashPeriods => "multiple_dash_periods",
         CoreError::InvalidUrl(_) | CoreError::UnsafeScheme(_) | CoreError::MissingHost => {
             "invalid_url"
         }

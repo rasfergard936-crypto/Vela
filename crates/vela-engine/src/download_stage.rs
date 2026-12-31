@@ -86,6 +86,7 @@ pub(crate) async fn run_download_stage(
                     total_bytes_est: snap.total_bytes_est,
                     output_path: None,
                     error_message: None,
+                    delivery_warning: None,
                 })
                 .await;
 
@@ -113,6 +114,10 @@ pub(crate) async fn run_download_stage(
     });
 
     let result = dispatch_plan(ctx, work_dir, &progress_tx).await;
+    let result = match result {
+        Ok(media) => crate::input_check::validate(ctx, media).await,
+        Err(e) => Err(e),
+    };
     let last_snap = progress_tx.borrow().clone();
     drop(progress_tx);
     let _ = monitor.await;

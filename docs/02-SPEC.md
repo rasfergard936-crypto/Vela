@@ -15,6 +15,8 @@
   - Platform sayfasıysa (YouTube, Vimeo, X, Instagram, TikTok vb.) harici `yt-dlp.exe --dump-single-json` ile meta veri, kaliteler, ses dilleri ve akış URL'leri çıkarılır.
 - DRM tespit edildiğinde indirme kuyruğa alınmaz, kullanıcıya net neden gösterilir.
 
+- Vela’nın kendi motoru yalnızca tamamlandığı doğrulanan HLS medya listelerini ve tek dönemli statik DASH sunumlarını indirir. Seçilen ses ve video listelerinin ikisi de parçalar alınmadan önce denetlenir. Desteklenmeyen bir yayında kullanıcıya nedeni gösterilir.
+
 ### Kriter 2 — Hız Düşmeyen, Ses Takılmayan Aktarım Çekirdeği
 - Video ve ses akışları **eşzamanlı ve bağımsız pacing** ile indirilir (uzun videoda ses token'ı bayatlamaz).
 - **Ölçülebilir Başarı Testi (Faz 0 ve Faz 2 Kapısı):**
@@ -24,14 +26,16 @@
     3. **Monotonik ilerleme**: Raporlanan yüzde `0.0% → 100.0%` arasında **asla geri zıplamaz**.
 
 ### Kriter 3 — Çökme ve Duraklatma Dayanıklılığı (Segment Checkpoint)
+- Yeni parçaların aktarım uzunluğu ve tanınan medya yapısı yazımdan önce denetlenir. Eksik medya başarı sayılmaz. Doğrudan veya hazır MP4 girdisinde kesin kesinti ve doğrulanamayan açık uçlu medya verisi teslimi durdurur.
 - Her segment diske yazıldıktan ve `Content-Length` (biliniyorsa) doğrulandıktan sonra SQLite'ta `done` işaretlenir.
 - Duraklatıp devam ettirildiğinde veya uygulama kapatılıp yeniden açıldığında **tamamlanmış segmentlerin %0'ı tekrar indirilir**; yalnızca eksik kalan segmentlerden devam edilir.
 - Head-of-Line blocking yoktur: Bir segment 429/timeout yerse yalnızca o segment geri çekilme kuyruğuna alınır, diğer segmentler inmeye devam eder.
 
 ### Kriter 4 — Tek Geçişli Birleştirme ve Hızlı Doğrulama
-- Tüm akışlar indiğinde `ffmpeg.exe` ile **tek geçişte** final dosyaya birleştirilir (`-c copy` veya `ses` profilinde ses dönüşümü).
+- Tüm akışlar indiğinde `ffmpeg.exe` ile **tek geçişte** işe özel geçici dosyaya birleştirilir (`-c copy` veya `ses` profilinde ses dönüşümü).
 - Final doğrulama (`ffprobe.exe`) tüm video paketlerini taramak yerine akış varlığı ve konteyner süresini kontrol eder (**< 1 saniye**).
-- Segment düzeyinde eksik yoksa kullanıcıya "Tamamlandı" olarak sunulur ve geçici segment klasörü temizlenir.
+- Doğrulanan dosya mevcut hedefin üzerine yazmadan teslim edilir. Ad doluysa sayaç eklenir. Harici altyazıların adında teslim edilen video adı kullanılır. Altyazı farklı bir ad aldıysa veya kaydedilemediyse kullanıcıya bildirilir.
+- Yalnızca gerçek dosya yolu ve son durum birlikte kaydedildikten sonra %100 ve başarı bildirimi gönderilir. Temizlik bu kaydı izler. Kesinti sonrası aynı teslim ikinci bir indirme başlatmadan sonuçlandırılır. Dosyanın aidiyeti doğrulanamazsa kullanıcıdan klasörü incelemesi istenir.
 
 ### Kriter 5 — Format Profilleri
 - `MP4 (Evrensel)`: H.264 (`avc1`) + AAC (`mp4a`) öncelikli seçim — tüm cihazlarda/oynatıcılarda sorunsuz açılır.

@@ -154,6 +154,16 @@ pub async fn resume_download(
     if !state.tools.status().all_ready() {
         return Err("Önce gerekli araçları (yt-dlp / FFmpeg) kurun.".to_string());
     }
+    if state
+        .store
+        .get_job(&job_id)
+        .map_err(|e| e.to_string())?
+        .delivery_pending
+    {
+        return Err(
+            "Bu dosyanın teslimi henüz doğrulanamadı. İndirme klasörünü kontrol edin.".into(),
+        );
+    }
     tracing::info!(job_id = %job_id, "resume requested");
     let settings = load_app_settings(&state.store, &state.default_output_dir);
     spawn_resumed_job(
@@ -180,7 +190,10 @@ pub async fn cancel_download(
 
     if let Ok(job) = state.store.get_job(&job_id) {
         if let Ok(cancelled) = transition(job.state, JobEvent::CancelRequested) {
-            let _ = state.store.update_job_state(&job_id, &cancelled, 0, 0, 0.0);
+            state
+                .store
+                .update_job_state(&job_id, &cancelled, 0, 0, 0.0)
+                .map_err(|e| e.to_string())?;
             let work_dir = PathBuf::from(&job.output_dir).join(format!(".vela_tmp_{job_id}"));
             let _ = tokio::fs::remove_dir_all(&work_dir).await;
             let _ = state.store.delete_checkpoint_for_job(&job_id);
@@ -208,6 +221,7 @@ pub async fn cancel_download(
                     total_bytes_est: None,
                     output_path: None,
                     error_message: None,
+                    delivery_warning: None,
                 },
             );
         }
@@ -231,10 +245,14 @@ pub fn delete_persisted_job(
     }
     let job = store.get_job(job_id).map_err(|e| e.to_string())?;
     let work_dir = PathBuf::from(&job.output_dir).join(format!(".vela_tmp_{job_id}"));
-    if work_dir.exists() {
+    if job.delivery_pending && !matches!(job.state, vela_core::state::JobState::Failed { .. }) {
+        return Err("Teslim kaydını kontrol etmek için Vela’yı yeniden açın.".into());
+    }
+    store.delete_job(job_id).map_err(|e| e.to_string())?;
+    if !job.delivery_pending && work_dir.exists() {
         let _ = std::fs::remove_dir_all(&work_dir);
     }
-    store.delete_job(job_id).map_err(|e| e.to_string())
+    Ok(())
 }
 
 #[tauri::command]
@@ -294,11 +312,21 @@ pub async fn list_recent_jobs(state: State<'_, AppState>) -> Result<Vec<JobSumma
         .store
         .list_stream_summaries_for_jobs(&ids)
         .unwrap_or_default();
+    let active = state.active_controls.lock().await;
     Ok(records
         .into_iter()
         .map(|r| {
             let s = summaries.get(&r.id).copied().unwrap_or_default();
-            JobSummaryDto::from_record_with_streams(r, s)
+            let pending = r.delivery_pending
+                && !active.contains_key(&r.id)
+                && matches!(r.state, vela_core::state::JobState::Verifying);
+            let mut summary = JobSummaryDto::from_record_with_streams(r, s);
+            if pending {
+                summary.state = "failed".into();
+                summary.error_message =
+                    Some(vela_engine::error::EngineError::DeliveryPending.to_string());
+            }
+            summary
         })
         .collect())
 }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
-use vela_core::error::ErrorCode;
+use vela_core::error::{CoreError, ErrorCode};
 use vela_core::media_select::{ResolvedMedia, SelectedStreamPlan};
 use vela_core::state::{transition, JobEvent, JobState};
 use vela_core::types::{EngineKind, FormatProfile, TransferOptions};
@@ -17,7 +17,6 @@ use vela_tools::win_job::ProcessJob;
 use crate::error::EngineError;
 use crate::hls_downloader::DownloadProgress;
 use crate::http_client::HttpClientConfig;
-use crate::output_path::allocate_unique_output_path;
 use crate::rate_control::{BandwidthLimiter, StopSignal};
 use crate::recovery::ResumedJobPlan;
 use crate::regulator::HostRegulator;
@@ -45,6 +44,8 @@ pub struct JobProgressEvent {
     pub total_bytes_est: Option<u64>,
     pub output_path: Option<String>,
     pub error_message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery_warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -164,8 +165,6 @@ pub(crate) async fn persist_and_emit(
     ctx: &PipelineContext,
     state: &JobState,
     progress: ProgressSnapshotValues,
-    output_path: Option<String>,
-    error_message: Option<String>,
     event_tx: &mpsc::Sender<JobProgressEvent>,
 ) {
     tracing::info!(
@@ -186,6 +185,20 @@ pub(crate) async fn persist_and_emit(
     ) {
         tracing::warn!(job_id = %ctx.job_id, state = %state.label(), error = %err, "failed to persist job state");
     }
+    emit_progress(ctx, state, progress, None, event_tx).await;
+}
+
+pub(crate) async fn emit_progress(
+    ctx: &PipelineContext,
+    state: &JobState,
+    progress: ProgressSnapshotValues,
+    delivery_warning: Option<String>,
+    event_tx: &mpsc::Sender<JobProgressEvent>,
+) {
+    let output_path = match state {
+        JobState::Completed { output_path, .. } => Some(output_path.to_string_lossy().into_owned()),
+        _ => None,
+    };
     let _ = event_tx
         .send(JobProgressEvent {
             job_id: ctx.job_id.clone(),
@@ -212,7 +225,11 @@ pub(crate) async fn persist_and_emit(
             downloaded_bytes: progress.downloaded_bytes,
             total_bytes_est: progress.total_bytes_est,
             output_path,
-            error_message,
+            error_message: match state {
+                JobState::Failed { user_message, .. } => Some(user_message.clone()),
+                _ => None,
+            },
+            delivery_warning,
         })
         .await;
 }
@@ -237,7 +254,7 @@ pub(crate) async fn fail_job(
         code,
         user_message: message.clone(),
     });
-    persist_and_emit(ctx, &failed, progress, None, Some(message), event_tx).await;
+    persist_and_emit(ctx, &failed, progress, event_tx).await;
 }
 
 pub struct PipelineContext {
@@ -282,11 +299,18 @@ pub(crate) fn map_engine_error(err: &EngineError) -> ErrorCode {
     match err {
         EngineError::Cancelled => ErrorCode::Cancelled,
         EngineError::RateLimitExhausted { .. } => ErrorCode::RateLimitExhausted,
-        EngineError::ContentLengthMismatch { .. } => ErrorCode::IntegrityMismatch,
+        EngineError::IncompleteMedia | EngineError::ContentLengthMismatch { .. } => {
+            ErrorCode::IntegrityMismatch
+        }
         EngineError::Decryption(_) => ErrorCode::DecryptionFailed,
         EngineError::InsufficientDiskSpace { .. } => ErrorCode::InsufficientDiskSpace,
-        EngineError::Core(vela_core::error::CoreError::InvalidPath(_)) => ErrorCode::InvalidPath,
-        EngineError::Core(vela_core::error::CoreError::DrmProtected(_)) => ErrorCode::DrmProtected,
+        EngineError::Core(CoreError::InvalidPath(_)) => ErrorCode::InvalidPath,
+        EngineError::Core(CoreError::DrmProtected(_)) => ErrorCode::DrmProtected,
+        EngineError::Core(
+            CoreError::UnfinishedStream
+            | CoreError::MultipleDashPeriods
+            | CoreError::ManifestParseError(_),
+        ) => ErrorCode::ManifestInvalid,
         EngineError::Io(_) | EngineError::Store(_) => ErrorCode::IoFailed,
         EngineError::Tool(tool_err) => map_tool_error(tool_err),
         _ => ErrorCode::NetworkFailed,
@@ -308,11 +332,7 @@ pub(crate) fn build_mux_request(
     fetched: FetchedMedia,
     subtitles: Vec<MuxSubtitleInput>,
 ) -> (u64, bool, MuxRequest) {
-    let output_path = allocate_unique_output_path(
-        &ctx.output_dir,
-        &ctx.media.sanitized_title,
-        ctx.media.container.extension(),
-    );
+    let output_path = work_dir.join(format!("muxed.{}", ctx.media.container.extension()));
     let audio_metadata = ctx.media.audio_meta.as_ref().map(|am| MuxTrackMetadata {
         language_iso639_2: am.language_iso639_2.clone(),
         title: am.label.clone(),

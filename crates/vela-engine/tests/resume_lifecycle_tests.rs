@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use tokio::sync::{mpsc, watch};
@@ -25,29 +25,6 @@ use vela_store::Store;
 use vela_tools::error::ToolError;
 use vela_tools::paths::ToolPaths;
 use vela_tools::win_job::ProcessJob;
-
-struct TempDirGuard(PathBuf);
-
-impl TempDirGuard {
-    fn new(label: &str) -> std::io::Result<Self> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("vela_resume_{label}_{nanos}"));
-        std::fs::create_dir_all(&dir)?;
-        Ok(Self(dir))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDirGuard {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
 
 fn fallback_media() -> ResolvedMedia {
     ResolvedMedia {
@@ -92,7 +69,7 @@ fn stub_tools(dir: &Path) -> ToolPaths {
 }
 
 async fn run_fallback_with_initial_signal(signal: StopSignal) -> (JobState, Vec<JobProgressEvent>) {
-    let temp = TempDirGuard::new("fallback_signal").expect("temp");
+    let temp = tempfile::tempdir().expect("temp");
     let out_dir = temp.path().join("out");
     std::fs::create_dir_all(&out_dir).expect("out");
     let store = Arc::new(Store::open_in_memory().expect("store"));
@@ -175,7 +152,7 @@ async fn ytdlp_fallback_cancel_keeps_job_cancelled() {
 
 #[tokio::test]
 async fn resume_resolution_failure_persists_failed_state_and_emits_events() {
-    let temp = TempDirGuard::new("resolve_fail").expect("temp");
+    let temp = tempfile::tempdir().expect("temp");
     let out_dir = temp.path().join("out");
     std::fs::create_dir_all(&out_dir).expect("out");
     let store = Arc::new(Store::open_in_memory().expect("store"));
@@ -249,7 +226,7 @@ async fn resume_resolution_failure_persists_failed_state_and_emits_events() {
 
 #[tokio::test]
 async fn resume_rejects_and_clears_orphan_segmented_checkpoint_without_segments() {
-    let temp = TempDirGuard::new("orphan").expect("temp");
+    let temp = tempfile::tempdir().expect("temp");
     let store = Arc::new(Store::open_in_memory().expect("store"));
     let job_id = "orphan-hls".to_string();
     store
