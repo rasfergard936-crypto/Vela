@@ -97,6 +97,9 @@ fn resolved_media_dto_exposes_qualities_audio_and_subtitles() {
         catalog,
         selection,
         media,
+        bridge_inbox_id: None,
+        bridge_claim_token: None,
+        requires_recapture_before_checkpoint: false,
     };
     let dto = ResolvedMediaDto::from_entry("tok1".to_string(), &entry, r"C:\Dl".to_string());
     assert_eq!(dto.available_qualities.len(), 1);

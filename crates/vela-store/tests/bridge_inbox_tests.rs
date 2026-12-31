@@ -88,6 +88,8 @@ fn migrates_v1_database_sequentially_to_v2_without_losing_existing_jobs() {
             is_drm: false,
             drm_reason: None,
             action: BridgeAction::Preview,
+            request_id: None,
+            payload_hash: None,
         })
         .expect("insert into migrated bridge_inbox");
     assert_eq!(store.list_pending_bridge_items().expect("list").len(), 1);
@@ -116,6 +118,8 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
             is_drm: false,
             drm_reason: None,
             action: BridgeAction::Preview,
+            request_id: None,
+            payload_hash: None,
         })
         .expect("enqueue b-1");
 
@@ -132,6 +136,8 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
             is_drm: false,
             drm_reason: None,
             action: BridgeAction::Download,
+            request_id: None,
+            payload_hash: None,
         })
         .expect("enqueue b-2");
 
@@ -148,6 +154,8 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
             is_drm: true,
             drm_reason: Some("Widevine".to_string()),
             action: BridgeAction::Download,
+            request_id: None,
+            payload_hash: None,
         })
         .expect("enqueue b-3");
 
@@ -192,6 +200,8 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
                 is_drm: false,
                 drm_reason: None,
                 action: BridgeAction::Download,
+                request_id: None,
+                payload_hash: None,
             })
             .expect("enqueue s-1");
         let got = fstore.consume_pending_bridge_items().expect("consume s-1");
@@ -223,6 +233,8 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
             is_drm: false,
             drm_reason: None,
             action: BridgeAction::Preview,
+            request_id: None,
+            payload_hash: None,
         })
         .expect("reseed");
     store.consume_pending_bridge_items().expect("reconsume");
@@ -239,6 +251,8 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
             is_drm: false,
             drm_reason: None,
             action: BridgeAction::Preview,
+            request_id: None,
+            payload_hash: None,
         })
         .expect("reseed2");
     store.consume_pending_bridge_items().expect("reconsume2");
@@ -255,6 +269,8 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
             is_drm: false,
             drm_reason: None,
             action: BridgeAction::Preview,
+            request_id: None,
+            payload_hash: None,
         })
         .expect("reseed3");
     store.consume_pending_bridge_items().expect("reconsume3");
@@ -283,6 +299,8 @@ fn bridge_inbox_enqueue_fifo_atomic_consume_and_purge() {
             is_drm: false,
             drm_reason: None,
             action: BridgeAction::Preview,
+            request_id: None,
+            payload_hash: None,
         })
         .expect("enqueue b-4");
 
@@ -323,6 +341,8 @@ fn concurrent_wal_enqueue_and_consume_do_not_fail_with_sqlite_busy() {
                 is_drm: false,
                 drm_reason: None,
                 action: BridgeAction::Preview,
+                request_id: None,
+                payload_hash: None,
             })
             .expect("enqueue under contention");
         }

@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use reqwest::Client;
 use tokio::sync::watch;
+use vela_core::bridge::redact_sensitive_log_text;
 use vela_core::manifest::{parse_hls_manifest, ValidatedManifest};
 use vela_core::media_select::scoped_headers_from_pairs;
 use vela_core::path::sanitize_lang_tag;
@@ -343,7 +344,8 @@ pub(crate) async fn prepare_subtitles_for_pipeline(
         Ok(items) => items,
         Err(err @ (EngineError::Paused | EngineError::Cancelled)) => return Err(err),
         Err(err) => {
-            tracing::warn!(job_id = %ctx.job_id, error = %err, "subtitle fetch failed; continuing without subtitles");
+            let safe_err = redact_sensitive_log_text(&err.to_string());
+            tracing::warn!(job_id = %ctx.job_id, error = %safe_err, "subtitle fetch failed; continuing without subtitles");
             return Ok((Vec::new(), Vec::new()));
         }
     };

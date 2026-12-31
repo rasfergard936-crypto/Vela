@@ -159,6 +159,7 @@ fn handler_processes_ping_analyze_enqueue_drm_and_privacy_over_stdio_loop() {
             eme_encrypted: false,
             action: BridgeAction::Download,
             subtitles: vec![],
+            request_id: None,
         },
         BridgeRequest::EnqueueMedia {
             source_url: "https://cdn.example.com/protected.mpd".to_string(),
@@ -170,6 +171,7 @@ fn handler_processes_ping_analyze_enqueue_drm_and_privacy_over_stdio_loop() {
             eme_encrypted: true,
             action: BridgeAction::Download,
             subtitles: vec![],
+            request_id: None,
         },
         BridgeRequest::EnqueueMedia {
             source_url: "https://accounts.google.com/video.mp4".to_string(),
@@ -181,6 +183,7 @@ fn handler_processes_ping_analyze_enqueue_drm_and_privacy_over_stdio_loop() {
             eme_encrypted: false,
             action: BridgeAction::Preview,
             subtitles: vec![],
+            request_id: None,
         },
     ];
 
@@ -376,6 +379,7 @@ fn enqueue_persists_validated_subtitles_and_filters_unsafe_or_segment_entries() 
                 is_forced: false,
             },
         ],
+        request_id: None,
     };
 
     let resp = handler.handle(req);
@@ -542,6 +546,7 @@ fn unsupported_presentations_do_not_create_an_inbox_item_or_wake_the_app() {
                 eme_encrypted: false,
                 action,
                 subtitles: vec![],
+                request_id: None,
             });
             assert!(
                 matches!(&response,BridgeResponse::Error {code: c, message} if c==code && !message.is_empty()),

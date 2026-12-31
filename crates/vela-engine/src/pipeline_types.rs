@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
+use vela_core::bridge::redact_sensitive_log_text;
 use vela_core::error::{CoreError, ErrorCode};
 use vela_core::media_select::{ResolvedMedia, SelectedStreamPlan};
 use vela_core::state::{transition, JobEvent, JobState};
@@ -242,7 +243,8 @@ pub(crate) async fn fail_job(
     progress: ProgressSnapshotValues,
     event_tx: &mpsc::Sender<JobProgressEvent>,
 ) {
-    tracing::error!(job_id = %ctx.job_id, code = %code.as_str(), error = %message, "job failed");
+    let safe_message = redact_sensitive_log_text(&message);
+    tracing::error!(job_id = %ctx.job_id, code = %code.as_str(), error = %safe_message, "job failed");
     let failed = transition(
         current,
         JobEvent::Fail {

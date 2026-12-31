@@ -1,6 +1,6 @@
 'use strict';
 
-importScripts('privacy.js', 'filters.js', 'tab_items.js', 'subtitles.js', 'tab_state.js');
+importScripts('privacy.js', 'filters.js', 'tab_items.js', 'subtitles.js', 'request_id.js', 'tab_state.js');
 
 const HOST = 'com.vela.bridge';
 const NON_SECRET_HDR_RE = /^(referer|origin|user-agent)$/i;
@@ -304,6 +304,9 @@ function sendNative(msg) {
   });
 }
 
+// Replay any unconfirmed enqueue requests saved before a service worker restart, preserving request_id.
+ready.then(() => velaReplayPendingEnqueues(sendNative, chrome.storage.session)).catch(() => {});
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || typeof msg !== 'object') return;
   if (msg.type === 'vela_request_page_hook' && sender.tab?.id >= 0) {
@@ -475,14 +478,18 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         });
       }
       const manifestBody = msg.hasInlineManifest === false ? null : (raw?.manifest_body || null);
+      const requestId = typeof msg.requestId === 'string' && msg.requestId.trim()
+        ? msg.requestId.trim()
+        : velaGenerateRequestId();
       const bounded = buildBoundedEnqueueMessage({
         op: 'enqueue_media', source_url: msg.url, base_url: raw?.base_url || msg.baseUrl || null,
         page_url: msg.pageUrl || null, title: msg.title || null, headers: raw?.headers || [],
         manifest_body: manifestBody,
         eme_encrypted: Boolean(raw?.eme_encrypted || msg.emeDetected), action: msg.action || 'preview',
-        subtitles
+        subtitles,
+        request_id: requestId
       });
-      sendResponse(await sendNative(bounded));
+      sendResponse(await velaSendEnqueueWithIdempotency(bounded, sendNative, chrome.storage.session));
     })();
     return true;
   }

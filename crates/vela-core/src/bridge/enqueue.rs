@@ -1,5 +1,5 @@
 use crate::bridge::privacy::is_sensitive_url;
-use crate::bridge::protocol::{sanitize_bridge_headers, BridgeAction};
+use crate::bridge::protocol::{sanitize_bridge_headers, validate_request_id, BridgeAction};
 use crate::bridge::subtitles::{
     validate_bridge_subtitles, BridgeSubtitleInput, ValidatedBridgeSubtitle,
 };
@@ -11,6 +11,20 @@ use crate::url::SafeHttpUrl;
 pub enum ManifestFormat {
     Hls,
     Dash,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct BridgeEnqueueInput<'a> {
+    pub source_url: &'a str,
+    pub base_url: Option<&'a str>,
+    pub page_url: Option<&'a str>,
+    pub title: Option<&'a str>,
+    pub headers: &'a [(String, String)],
+    pub manifest_body: Option<&'a str>,
+    pub eme_encrypted: bool,
+    pub action: BridgeAction,
+    pub subtitles: &'a [BridgeSubtitleInput],
+    pub request_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +39,31 @@ pub struct ValidatedBridgeEnqueue {
     pub drm_reason: Option<String>,
     pub action: BridgeAction,
     pub subtitles: Vec<ValidatedBridgeSubtitle>,
+    pub request_id: Option<String>,
+}
+
+/// Deterministic canonical representation of an enqueue payload for request-id conflict detection.
+pub fn canonical_enqueue_payload(v: &ValidatedBridgeEnqueue) -> String {
+    let mut parts = Vec::with_capacity(8 + v.subtitles.len());
+    parts.push(format!("src={}", v.source_url.as_str()));
+    parts.push(format!(
+        "base={}",
+        v.base_url.as_ref().map_or("", SafeHttpUrl::as_str)
+    ));
+    parts.push(format!(
+        "page={}",
+        v.page_url.as_ref().map_or("", SafeHttpUrl::as_str)
+    ));
+    parts.push(format!("title={}", v.title));
+    parts.push(format!("action={}", v.action.as_str()));
+    parts.push(format!("drm={}", u8::from(v.is_drm)));
+    parts.push(format!("body={}", v.manifest_body.as_deref().unwrap_or("")));
+    let mut sub_urls: Vec<&str> = v.subtitles.iter().map(|s| s.url.as_str()).collect();
+    sub_urls.sort_unstable();
+    for u in sub_urls {
+        parts.push(format!("sub={u}"));
+    }
+    parts.join("\n")
 }
 
 pub fn sniff_manifest_format(body: &str) -> Option<ManifestFormat> {
@@ -80,6 +119,36 @@ pub fn validate_enqueue_request(
     action: BridgeAction,
     subtitles: &[BridgeSubtitleInput],
 ) -> Result<ValidatedBridgeEnqueue, CoreError> {
+    validate_enqueue_input(BridgeEnqueueInput {
+        source_url,
+        base_url,
+        page_url,
+        title,
+        headers,
+        manifest_body,
+        eme_encrypted,
+        action,
+        subtitles,
+        request_id: None,
+    })
+}
+
+pub fn validate_enqueue_input(
+    input: BridgeEnqueueInput<'_>,
+) -> Result<ValidatedBridgeEnqueue, CoreError> {
+    let BridgeEnqueueInput {
+        source_url,
+        base_url,
+        page_url,
+        title,
+        headers,
+        manifest_body,
+        eme_encrypted,
+        action,
+        subtitles,
+        request_id,
+    } = input;
+    let valid_request_id = validate_request_id(request_id)?;
     if is_sensitive_url(source_url)
         || base_url.is_some_and(is_sensitive_url)
         || page_url.is_some_and(is_sensitive_url)
@@ -149,6 +218,7 @@ pub fn validate_enqueue_request(
         drm_reason,
         action,
         subtitles: validate_bridge_subtitles(subtitles),
+        request_id: valid_request_id,
     })
 }
 

@@ -184,6 +184,9 @@ fn inline_rename_sanitizes_resolved_media_and_renames_persisted_jobs_and_files()
             subtitle_delivery: vela_core::tracks::SubtitleDeliveryMode::Embed,
         },
         media: sample_media,
+        bridge_inbox_id: None,
+        bridge_claim_token: None,
+        requires_recapture_before_checkpoint: false,
     };
 
     assert!(apply_resolved_rename(&mut entry, "   ").is_err());

@@ -40,6 +40,16 @@ fn recover_primary_instance(store: &Store) {
             tracing::warn!(error = %err, "failed to recover interrupted jobs on startup");
         }
     }
+    match store.release_all_pending_bridge_claims() {
+        Ok(released) if released > 0 => {
+            tracing::info!(released, "released stale pending bridge claims on startup");
+        }
+        Ok(_) => {}
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to release pending bridge claims on startup");
+        }
+    }
+    let _ = bridge::run_bridge_housekeeping(store, bridge::now_unix_ms());
 }
 
 pub fn run() {
@@ -91,6 +101,7 @@ pub fn run() {
         .setup(|app| {
             recover_primary_instance(&app.state::<AppState>().store);
             app.manage(StartupComplete);
+            bridge::spawn_bridge_housekeeping_task(app.handle().clone());
             if let Err(err) = setup_tray(app.handle()) {
                 tracing::warn!(error = %err, "tray setup failed");
             }
@@ -170,19 +181,6 @@ fn build_app_state(vela_data_dir: &Path, log_dir: &Path) -> Result<AppState, Str
     let tools = ToolPaths::from_bin_dir(vela_data_dir.join("bin"));
 
     let store = Arc::new(Store::open(&db_path).map_err(|e| e.to_string())?);
-    let cutoff_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
-        .saturating_sub(86_400_000);
-    if let Ok(purged) = store.purge_old_consumed_bridge_items(cutoff_ms) {
-        if purged > 0 {
-            tracing::info!(
-                purged_bridge_items = purged,
-                "purged old consumed bridge items"
-            );
-        }
-    }
-
     let process_job = Arc::new(ProcessJob::new().map_err(|e| e.to_string())?);
     let default_output_dir = default_downloads_dir();
     let _ = std::fs::create_dir_all(&default_output_dir);

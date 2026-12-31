@@ -10,7 +10,10 @@ pub mod schema;
 pub mod settings;
 pub mod streams;
 
-pub use bridge_inbox::{BridgeInboxRecord, BridgeInboxStatus, NewBridgeInboxItem};
+pub use bridge_inbox::{
+    BridgeInboxRecord, BridgeInboxResultKind, BridgeInboxStatus, BridgeJobCommit,
+    BridgeJobCommitOutcome, IdempotentEnqueueOutcome, NewBridgeInboxItem,
+};
 pub use delivery::PendingDelivery;
 pub use error::StoreError;
 pub use jobs::Store;

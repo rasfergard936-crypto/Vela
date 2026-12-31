@@ -3,6 +3,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use tokio::process::Command;
+use vela_core::bridge::{redact_sensitive_log_text, redact_url_for_log};
 use vela_core::media_select::{select_media_plan_for_profile, RawMediaInfo, ResolvedMedia};
 use vela_core::types::FormatProfile;
 use vela_core::url::SafeHttpUrl;
@@ -189,14 +190,15 @@ pub async fn resolve_raw_info(
     }
 
     let runtimes = detect_js_runtimes();
+    let safe_url = redact_url_for_log(url.as_str());
     if runtimes.is_empty() {
-        tracing::warn!(url = %url, "no JS runtime (deno/node/bun/quickjs) detected for yt-dlp");
+        tracing::warn!(url = %safe_url, "no JS runtime (deno/node/bun/quickjs) detected for yt-dlp");
     } else {
         let summary: Vec<String> = runtimes
             .iter()
             .map(DetectedJsRuntime::to_ytdlp_arg)
             .collect();
-        tracing::info!(url = %url, runtimes = ?summary, "passing JS runtimes to yt-dlp");
+        tracing::info!(url = %safe_url, runtimes = ?summary, "passing JS runtimes to yt-dlp");
     }
 
     let args = build_resolve_args(url, &runtimes);
@@ -281,18 +283,20 @@ pub async fn resolve_url_for_profile(
 }
 
 pub(crate) fn log_ytdlp_stderr(url: &SafeHttpUrl, stderr: &str) {
+    let safe_url = redact_url_for_log(url.as_str());
     for raw_line in stderr.lines() {
         let line = raw_line.trim();
         if line.is_empty() {
             continue;
         }
+        let safe_line = redact_sensitive_log_text(line);
         let lower = line.to_ascii_lowercase();
         if lower.starts_with("error:") {
-            tracing::error!(url = %url, line = %line, "yt-dlp error");
+            tracing::error!(url = %safe_url, line = %safe_line, "yt-dlp error");
         } else if lower.starts_with("warning:") {
-            tracing::warn!(url = %url, line = %line, "yt-dlp warning");
+            tracing::warn!(url = %safe_url, line = %safe_line, "yt-dlp warning");
         } else {
-            tracing::debug!(url = %url, line = %line, "yt-dlp stderr");
+            tracing::debug!(url = %safe_url, line = %safe_line, "yt-dlp stderr");
         }
     }
 }

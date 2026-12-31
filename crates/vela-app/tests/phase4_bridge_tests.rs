@@ -121,6 +121,12 @@ fn builds_clear_drm_warning_from_bridge_inbox_record() {
         status: BridgeInboxStatus::Consumed,
         created_at: 100,
         consumed_at: Some(200),
+        request_id: None,
+        payload_hash: None,
+        claim_token: None,
+        claim_expires_at: None,
+        result_kind: None,
+        job_id: None,
     };
 
     let warn = build_drm_warning(&rec, None);
@@ -148,6 +154,12 @@ fn build_bridge_resolve_input_parses_validated_subtitles_json() {
         status: BridgeInboxStatus::Consumed,
         created_at: 100,
         consumed_at: Some(200),
+        request_id: None,
+        payload_hash: None,
+        claim_token: None,
+        claim_expires_at: None,
+        result_kind: None,
+        job_id: None,
     };
 
     let input = build_bridge_resolve_input(&rec);

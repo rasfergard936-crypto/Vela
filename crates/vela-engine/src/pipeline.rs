@@ -1,4 +1,5 @@
 use tokio::sync::mpsc;
+use vela_core::bridge::redact_sensitive_log_text;
 use vela_core::error::ErrorCode;
 use vela_core::progress::MonotonicProgressTracker;
 use vela_core::state::{transition, JobEvent, JobState};
@@ -96,10 +97,11 @@ pub async fn execute_job_pipeline(
         if !is_url_expired_error(err) {
             break;
         }
+        let safe_err = redact_sensitive_log_text(&err.to_string());
         tracing::info!(
             job_id = %ctx.job_id,
             attempt = attempt + 1,
-            error = %err,
+            error = %safe_err,
             "attempting URL refresh on expired download"
         );
         match refresh_resumed_plan_urls(&ctx, &work_dir).await {
@@ -111,7 +113,8 @@ pub async fn execute_job_pipeline(
             }
             Ok(None) => break,
             Err(refresh_err) => {
-                tracing::warn!(job_id = %ctx.job_id, error = %refresh_err, "URL refresh failed; checkpoint preserved");
+                let safe_refresh = redact_sensitive_log_text(&refresh_err.to_string());
+                tracing::warn!(job_id = %ctx.job_id, error = %safe_refresh, "URL refresh failed; checkpoint preserved");
                 break;
             }
         }

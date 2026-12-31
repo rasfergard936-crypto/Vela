@@ -7,6 +7,7 @@ let lastExtensionId = '';
 let refreshTimer = null;
 let refreshInFlight = false;
 let refreshQueued = false;
+const requestTracker = velaCreateActionRequestTracker();
 
 function showFeedback(text, kind) {
   const box = $('feedback-box');
@@ -16,7 +17,15 @@ function showFeedback(text, kind) {
 
 async function enqueue(tabId, payload, btn) {
   btn.disabled = true;
-  const res = await chrome.runtime.sendMessage({ type: 'popup_enqueue', tabId, ...payload });
+  const actionKey = `${tabId ?? ''}:${payload.action || 'preview'}:${payload.url || ''}`;
+  const requestId = requestTracker.nextRequestId(actionKey);
+  const res = await chrome.runtime.sendMessage({
+    type: 'popup_enqueue',
+    tabId,
+    requestId,
+    ...payload
+  });
+  requestTracker.recordResult(actionKey, requestId, res);
   btn.disabled = false;
   if (!res || res.op === 'error') {
     showFeedback(res?.message || 'Vela köprüsü ile iletişim kurulamadı.', 'err');

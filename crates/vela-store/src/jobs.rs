@@ -13,7 +13,8 @@ use crate::schema::configure_and_migrate;
 const JOB_SELECT: &str = "SELECT id, source_url, title, thumbnail_url, output_dir, output_path,
     format_profile, quality_target, engine_kind, state, total_bytes_est, downloaded_bytes,
     progress_pct, duration_sec, error_code, error_message, created_at, updated_at, selection_json,
-    delivery_warning, EXISTS(SELECT 1 FROM pending_deliveries d WHERE d.job_id=jobs.id) FROM jobs";
+    delivery_warning, EXISTS(SELECT 1 FROM pending_deliveries d WHERE d.job_id=jobs.id),
+    bridge_inbox_id FROM jobs";
 
 pub struct Store {
     pub(crate) conn: Mutex<Connection>,
@@ -74,28 +75,7 @@ impl Store {
     ) -> Result<(), StoreError> {
         let now = now_unix_ms();
         let conn = self.lock_conn()?;
-        conn.execute(
-            "INSERT INTO jobs (
-                id, source_url, title, thumbnail_url, output_dir, output_path,
-                format_profile, quality_target, engine_kind, state,
-                total_bytes_est, downloaded_bytes, progress_pct, duration_sec,
-                error_code, error_message, created_at, updated_at, selection_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, 'queued', 0, 0, 0.0, ?9, NULL, NULL, ?10, ?10, ?11)",
-            params![
-                job.id,
-                job.source_url,
-                job.title,
-                job.thumbnail_url,
-                job.output_dir,
-                job.format_profile.as_str(),
-                job.quality_target,
-                job.engine_kind.as_str(),
-                job.duration_sec,
-                now,
-                selection_json,
-            ],
-        )?;
-        Ok(())
+        insert_job_row(&conn, job, selection_json, None, now)
     }
 
     pub fn update_job_state(
@@ -232,6 +212,38 @@ impl Store {
     }
 }
 
+pub(crate) fn insert_job_row(
+    conn: &Connection,
+    job: &NewJobRecord,
+    selection_json: Option<&str>,
+    bridge_inbox_id: Option<&str>,
+    now: i64,
+) -> Result<(), StoreError> {
+    conn.execute(
+        "INSERT INTO jobs (
+            id, source_url, title, thumbnail_url, output_dir, output_path,
+            format_profile, quality_target, engine_kind, state,
+            total_bytes_est, downloaded_bytes, progress_pct, duration_sec,
+            error_code, error_message, created_at, updated_at, selection_json, bridge_inbox_id
+         ) VALUES (?1, ?2, ?3, ?4, ?5, NULL, ?6, ?7, ?8, 'queued', 0, 0, 0.0, ?9, NULL, NULL, ?10, ?10, ?11, ?12)",
+        params![
+            job.id,
+            job.source_url,
+            job.title,
+            job.thumbnail_url,
+            job.output_dir,
+            job.format_profile.as_str(),
+            job.quality_target,
+            job.engine_kind.as_str(),
+            job.duration_sec,
+            now,
+            selection_json,
+            bridge_inbox_id,
+        ],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn write_state(
     tx: &rusqlite::Transaction<'_>,
     job_id: &str,
@@ -354,6 +366,7 @@ fn row_to_job_record(row: &Row<'_>) -> rusqlite::Result<JobRecord> {
         selection_json: row.get(18)?,
         delivery_warning: row.get(19)?,
         delivery_pending: row.get(20)?,
+        bridge_inbox_id: row.get(21)?,
     })
 }
 

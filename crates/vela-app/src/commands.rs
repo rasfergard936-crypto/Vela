@@ -11,9 +11,11 @@ use vela_engine::catalog_resolver::resolve_media_catalog;
 use vela_engine::http_client::HttpClientConfig;
 use vela_engine::pipeline::JobProgressEvent;
 use vela_engine::rate_control::StopSignal;
+use vela_store::{BridgeInboxResultKind, BridgeInboxStatus};
 use vela_tools::paths::open_in_explorer;
 
-use crate::job_runner::{create_and_spawn_job, spawn_resumed_job};
+use crate::bridge::{now_unix_ms, BRIDGE_RESOLVE_LEASE_MS};
+use crate::job_runner::{create_and_spawn_job, spawn_resumed_job, BRIDGE_CLAIM_EXPIRED_MSG};
 use crate::rename::{apply_resolved_rename, rename_persisted_job};
 use crate::settings::{
     load_app_settings, media_preferences_from_settings, transfer_options_from_settings,
@@ -50,6 +52,9 @@ pub async fn resolve_url(
         catalog: bundle.catalog,
         selection: bundle.selection,
         media: bundle.media,
+        bridge_inbox_id: None,
+        bridge_claim_token: None,
+        requires_recapture_before_checkpoint: false,
     };
     let dto = ResolvedMediaDto::from_entry(token.clone(), &entry, settings.download_dir);
 
@@ -105,13 +110,33 @@ pub async fn rename_resolved_media(
     ))
 }
 
+pub async fn dismiss_resolved_media(state: &AppState, token: &str) -> Result<(), String> {
+    let removed = state.resolved_cache.lock().await.remove(token);
+    if let Some(entry) = removed {
+        if let (Some(inbox_id), Some(claim_token)) = (
+            entry.bridge_inbox_id.as_deref(),
+            entry.bridge_claim_token.as_deref(),
+        ) {
+            state
+                .store
+                .complete_bridge_item_without_job(
+                    inbox_id,
+                    Some(claim_token),
+                    now_unix_ms(),
+                    BridgeInboxResultKind::PreviewDismissed,
+                )
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn remove_resolved_media(
     state: State<'_, AppState>,
     token: String,
 ) -> Result<(), String> {
-    state.resolved_cache.lock().await.remove(&token);
-    Ok(())
+    dismiss_resolved_media(&state, &token).await
 }
 
 #[tauri::command]
@@ -127,10 +152,45 @@ pub async fn start_download(
         .remove(&token)
         .ok_or_else(|| "Çözümlenen bağlantı süresi doldu; lütfen tekrar çözümleyin.".to_string())?;
 
+    if let (Some(inbox_id), Some(claim_token)) = (
+        entry.bridge_inbox_id.as_deref(),
+        entry.bridge_claim_token.as_deref(),
+    ) {
+        let renewed = state
+            .store
+            .renew_bridge_claim(
+                inbox_id,
+                claim_token,
+                BRIDGE_RESOLVE_LEASE_MS,
+                now_unix_ms(),
+            )
+            .map_err(|e| e.to_string())?;
+        if !renewed {
+            return Err(BRIDGE_CLAIM_EXPIRED_MSG.to_string());
+        }
+    }
+
     match create_and_spawn_job(app, &state, entry.clone()).await {
         Ok((job_id, _)) => Ok(job_id),
         Err(err) => {
-            state.resolved_cache.lock().await.insert(token, entry);
+            let still_owned = match (
+                entry.bridge_inbox_id.as_deref(),
+                entry.bridge_claim_token.as_deref(),
+            ) {
+                (Some(inbox_id), Some(claim_token)) => state
+                    .store
+                    .get_bridge_item(inbox_id)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|rec| {
+                        rec.status == BridgeInboxStatus::Pending
+                            && rec.claim_token.as_deref() == Some(claim_token)
+                    }),
+                _ => true,
+            };
+            if still_owned {
+                state.resolved_cache.lock().await.insert(token, entry);
+            }
             Err(err)
         }
     }

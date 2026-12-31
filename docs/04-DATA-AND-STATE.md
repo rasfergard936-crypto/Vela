@@ -4,7 +4,7 @@
 
 ---
 
-## 1. SQLite Şeması (`vela.db`, WAL Modu, v8)
+## 1. SQLite Şeması (`vela.db`, WAL Modu, v9)
 
 ```sql
 PRAGMA busy_timeout = 5000;
@@ -35,7 +35,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     created_at      INTEGER NOT NULL,
     updated_at      INTEGER NOT NULL,
     delivery_warning TEXT,         -- v7
-    selection_json  TEXT           -- v5: kalıcı MediaSelection / altyazı / ses metadata / konteyner JSON
+    selection_json  TEXT,          -- v5: kalıcı MediaSelection / altyazı / ses metadata / konteyner JSON
+    bridge_inbox_id TEXT           -- v9: köprüden oluşturulan işler için benzersiz (elle eklenenlerde NULL)
 );
 
 CREATE TABLE pending_deliveries (
@@ -112,14 +113,24 @@ CREATE TABLE IF NOT EXISTS bridge_inbox (
     status          TEXT NOT NULL CHECK (status IN ('pending', 'consumed')),
     created_at      INTEGER NOT NULL,
     consumed_at     INTEGER,
-    subtitles_json  TEXT NOT NULL DEFAULT '[]' -- v6: doğrulanmış sidecar altyazı metaverisi
+    subtitles_json  TEXT NOT NULL DEFAULT '[]', -- v6: doğrulanmış sidecar altyazı metaverisi
+    request_id      TEXT,          -- v9: eklenti eylem kimliği (kısmi UNIQUE indeks)
+    payload_hash    TEXT,          -- v9: kanonik istek içeriğinin SHA-256 özeti
+    claim_token     TEXT,          -- v9: aktif sahip belirteci
+    claim_expires_at INTEGER,      -- v9: sahiplik kira bitiş zamanı (unix ms)
+    result_kind     TEXT,          -- v9: started | preview_dismissed | drm_blocked | permanent_error | expired
+    job_id          TEXT           -- v9: oluşturulan iş kimliği (24 saat tekrar koruma için)
 );
 
 CREATE INDEX IF NOT EXISTS idx_bridge_inbox_status_created
     ON bridge_inbox(status, created_at ASC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_bridge_inbox_request_id
+    ON bridge_inbox(request_id) WHERE request_id IS NOT NULL; -- v9
+CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_bridge_inbox_id
+    ON jobs(bridge_inbox_id) WHERE bridge_inbox_id IS NOT NULL; -- v9
 ```
 
-### 1.1. Migration Özeti (`v1 → v8`, `CURRENT_SCHEMA_VERSION = 8`)
+### 1.1. Migration Özeti (`v1 → v9`, `CURRENT_SCHEMA_VERSION = 9`)
 - **v1:** Temel `jobs`, `job_streams`, `segments`, `settings`, `host_limits` tabloları ve ilk indeksler.
 - **v2:** Tarayıcı köprüsü kuyruğu için `bridge_inbox` tablosu ve `idx_bridge_inbox_status_created` indeksi eklendi.
 - **v3:** `job_streams.stream_url` sütunu `base_url` olarak yeniden adlandırıldı; `request_origin` sütunu eklenip boş satırlarda `base_url` ile dolduruldu.
@@ -130,6 +141,7 @@ CREATE INDEX IF NOT EXISTS idx_bridge_inbox_status_created
 - **v7** · `pending_deliveries` satırı başarılı doğrulamayı temsil eder. Kimlik ve özet sadece açık teslim boyunca tutulur. Son SQLite işlemi, beklenen adayla eşleşen satırı kaldırır, işin gerçek yolunu, boyutunu, `completed` durumunu ve `jobs.delivery_warning` alanını yazar. Hata bu işlemi bütünüyle geri alır.
 - Aidiyet belirsiz olduğunda `Verifying → Failed` ile teslim kaydı incelemeye bırakılır. Tekrar başlatma ve otomatik temizlik engellenir. Kullanıcı bu kaydı geçmişten kaldırırsa diskteki dosyalar korunur.
 - **v8:** `segments` tablosuna `sha256_hex TEXT`, `duration_secs REAL` ve `discontinuity INTEGER NOT NULL DEFAULT 0` eklendi. Eski v6/v7 `done` satırları `sha256_hex = NULL` alır ve devamda mevcut yerel medya doğrulamasıyla sınanır.
+- **v9:** `bridge_inbox` tablosuna `request_id`, `payload_hash`, `claim_token`, `claim_expires_at`, `result_kind`, `job_id` sütunları ve `idx_bridge_inbox_request_id` kısmi benzersiz indeksi eklendi; `jobs` tablosuna `bridge_inbox_id` sütunu ve `idx_jobs_bridge_inbox_id` kısmi benzersiz indeksi eklendi. Tüketimde `headers_json` ve `manifest_body` temizlenir.
 
 ---
 

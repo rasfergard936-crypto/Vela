@@ -38,6 +38,7 @@ pub struct JobRecord {
     pub created_at: i64,
     pub updated_at: i64,
     pub selection_json: Option<String>,
+    pub bridge_inbox_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

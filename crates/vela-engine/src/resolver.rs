@@ -1,5 +1,6 @@
 use std::time::Instant;
 
+use vela_core::bridge::{redact_sensitive_log_text, redact_url_for_log};
 use vela_core::media_select::{ResolvedMedia, SelectedStreamPlan};
 use vela_core::path::SanitizedFilename;
 use vela_core::types::{EngineKind, FormatProfile, OutputContainer};
@@ -44,9 +45,10 @@ pub async fn resolve_media_url_with_profile(
         .unwrap_or("")
         .to_ascii_lowercase();
     let route = classify_resolve_route(&lower_path);
+    let safe_url = redact_url_for_log(url.as_str());
     let started = Instant::now();
     tracing::info!(
-        url = %url,
+        url = %safe_url,
         route,
         profile = %format_profile.as_str(),
         "resolving media URL"
@@ -62,7 +64,7 @@ pub async fn resolve_media_url_with_profile(
     let elapsed_ms = started.elapsed().as_millis();
     match &res {
         Ok(media) => tracing::info!(
-            url = %url,
+            url = %safe_url,
             route,
             engine = %media.engine_kind.as_str(),
             profile = %format_profile.as_str(),
@@ -70,14 +72,17 @@ pub async fn resolve_media_url_with_profile(
             title = %media.title,
             "URL resolved"
         ),
-        Err(err) => tracing::warn!(
-            url = %url,
-            route,
-            profile = %format_profile.as_str(),
-            elapsed_ms,
-            error = %err,
-            "URL resolve failed"
-        ),
+        Err(err) => {
+            let safe_err = redact_sensitive_log_text(&err.to_string());
+            tracing::warn!(
+                url = %safe_url,
+                route,
+                profile = %format_profile.as_str(),
+                elapsed_ms,
+                error = %safe_err,
+                "URL resolve failed"
+            );
+        }
     }
     res
 }

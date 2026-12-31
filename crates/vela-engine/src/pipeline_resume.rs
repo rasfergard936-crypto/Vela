@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use tokio::sync::{mpsc, watch};
+use vela_core::bridge::redact_sensitive_log_text;
 use vela_core::media_select::{PersistedJobSelection, ResolvedMedia, SelectedStreamPlan};
 use vela_core::path::SanitizedFilename;
 use vela_core::state::{transition, JobEvent, JobState};
@@ -23,6 +24,8 @@ use crate::rate_control::{BandwidthLimiter, StopSignal};
 use crate::recovery::{load_resume_plan, ResumedJobPlan};
 use crate::regulator::HostRegulator;
 use crate::resolver::resolve_media_url_with_profile;
+
+const RECAPTURE_REQUIRED_MESSAGE: &str = "Bu indirme için geçici oturum veya yakalanan akış bilgisi artık erişilebilir değil. Lütfen videoyu tarayıcıdan yeniden gönderin.";
 
 #[allow(clippy::too_many_arguments)]
 pub async fn resume_job_pipeline(
@@ -148,14 +151,35 @@ pub async fn resume_job_pipeline_with_runtime(
                 },
             }
         } else {
-            resolve_job_media_from_selection(
+            let persisted = parse_persisted_selection(&job);
+            if persisted
+                .as_ref()
+                .is_some_and(|p| p.requires_recapture_before_checkpoint)
+            {
+                return Err(EngineError::StreamAborted(
+                    RECAPTURE_REQUIRED_MESSAGE.to_string(),
+                ));
+            }
+            match resolve_job_media_from_selection(
                 &job,
                 &source_url,
                 &tools,
                 &process_job,
                 http_config.clone(),
             )
-            .await?
+            .await
+            {
+                Ok(m) => m,
+                Err(EngineError::HttpStatus {
+                    status: 401 | 403 | 410,
+                    ..
+                }) => {
+                    return Err(EngineError::StreamAborted(
+                        RECAPTURE_REQUIRED_MESSAGE.to_string(),
+                    ));
+                }
+                Err(err) => return Err(err),
+            }
         };
         Ok((media, resume_plan))
     }
@@ -277,10 +301,11 @@ async fn persist_resume_failure(
 ) {
     let code = map_engine_error(&err);
     let message = err.to_string();
+    let safe_message = redact_sensitive_log_text(&message);
     tracing::error!(
         job_id = %job.id,
         code = %code.as_str(),
-        error = %message,
+        error = %safe_message,
         "resumed job failed before download pipeline started"
     );
     let failed = transition(

@@ -255,6 +255,7 @@ async fn checkpointed_resume_preserves_subtitles_audio_meta_and_mkv_container() 
         }],
         subtitle_delivery: SubtitleDeliveryMode::Both,
         container: Some(OutputContainer::Mkv),
+        requires_recapture_before_checkpoint: false,
     };
     let sel_json = serde_json::to_string(&persisted).unwrap();
 
@@ -541,6 +542,7 @@ v720.m3u8
         subtitles: Vec::new(),
         subtitle_delivery: SubtitleDeliveryMode::Both,
         container: Some(OutputContainer::Mp4),
+        requires_recapture_before_checkpoint: false,
     };
     let sel_json = serde_json::to_string(&persisted).unwrap();
 

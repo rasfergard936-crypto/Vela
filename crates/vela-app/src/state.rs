@@ -173,6 +173,9 @@ pub struct ResolvedEntry {
     pub catalog: ResolvedCatalog,
     pub selection: MediaSelection,
     pub media: ResolvedMedia,
+    pub bridge_inbox_id: Option<String>,
+    pub bridge_claim_token: Option<String>,
+    pub requires_recapture_before_checkpoint: bool,
 }
 
 pub const MAX_CONCURRENT_JOBS: usize = 3;

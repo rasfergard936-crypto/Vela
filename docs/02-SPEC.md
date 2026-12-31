@@ -47,6 +47,11 @@
 - İlk çalıştırmada `%LOCALAPPDATA%\Vela\bin\` altında `yt-dlp.exe`, `ffmpeg.exe`, `ffprobe.exe` yoksa kullanıcıya ilerleme gösterilerek resmi kaynaklardan katı TLS + **SHA-256** doğrulamasıyla kurulur.
 - `yt-dlp.exe` güncellemesi arayüzden tek tıkla (`yt-dlp.exe -U`) yapılır.
 
+### Kriter 7 — Kayıpsız, Tekrarsız Tarayıcı Kuyruğu ve Gizlilik
+- Eklenti her bilinçli gönderme eylemi için benzersiz bir `request_id` üretir; yanıt kaybı veya yeniden iletimde aynı kimliği korur. Köprü aynı kimlik ve içerik için aynı sonucu döndürür, farklı içerikle kimlik tekrarını reddeder.
+- Uygulama gelen kutusundan kayıtları kısa SQLite işlemiyle kiralı (`claim_token`, `claim_expires_at`) olarak alır; ağ çözümlemesi işlem dışında yapılır, uzun çözümlemelerde kira yenilenir. İş oluşturma ve gelen kutusunu kapatma tek atomik işlemde gerçekleşir; `jobs.bridge_inbox_id` benzersizdir.
+- Önizleme kayıtları kullanıcı açıkça "İndir" veya "Kaldır" diyene kadar kalıcı kalır ve yeniden açılışta bir kez gösterilir; geçici yetki başlıkları ve gömülü manifestler tüketimde/süre aşımında temizlenir, günlüklerde URL sorgusu veya gizli bilgi bırakılmaz.
+
 ---
 
 ## 3. Kapsam Dışı Sınırlar (NON-GOALS)

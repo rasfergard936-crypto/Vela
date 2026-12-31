@@ -88,6 +88,8 @@ fn bridge_inbox_roundtrips_subtitles_json_through_list_and_consume() {
             is_drm: false,
             drm_reason: None,
             action: BridgeAction::Preview,
+            request_id: None,
+            payload_hash: None,
         })
         .expect("enqueue with subtitles");
     drop(store);

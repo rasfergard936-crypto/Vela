@@ -14,6 +14,7 @@ const MIGRATIONS: &[&str] = &[
     V6_MIGRATION_SQL,
     V7_MIGRATION_SQL,
     V8_MIGRATION_SQL,
+    V9_MIGRATION_SQL,
 ];
 pub const CURRENT_SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 const LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -188,6 +189,36 @@ ALTER TABLE segments ADD COLUMN duration_secs REAL;
 ALTER TABLE segments ADD COLUMN discontinuity INTEGER NOT NULL DEFAULT 0;
 "#;
 
+const V9_MIGRATION_SQL: &str = r#"
+CREATE TABLE IF NOT EXISTS bridge_inbox (
+    id              TEXT PRIMARY KEY,
+    source_url      TEXT NOT NULL,
+    base_url        TEXT,
+    page_url        TEXT,
+    title           TEXT NOT NULL,
+    headers_json    TEXT NOT NULL DEFAULT '[]',
+    manifest_body   TEXT,
+    is_drm          INTEGER NOT NULL DEFAULT 0 CHECK (is_drm IN (0, 1)),
+    drm_reason      TEXT,
+    action          TEXT NOT NULL CHECK (action IN ('preview', 'download')),
+    status          TEXT NOT NULL CHECK (status IN ('pending', 'consumed')),
+    created_at      INTEGER NOT NULL,
+    consumed_at     INTEGER,
+    subtitles_json  TEXT NOT NULL DEFAULT '[]'
+);
+ALTER TABLE bridge_inbox ADD COLUMN request_id TEXT;
+ALTER TABLE bridge_inbox ADD COLUMN payload_hash TEXT;
+ALTER TABLE bridge_inbox ADD COLUMN claim_token TEXT;
+ALTER TABLE bridge_inbox ADD COLUMN claim_expires_at INTEGER;
+ALTER TABLE bridge_inbox ADD COLUMN result_kind TEXT;
+ALTER TABLE bridge_inbox ADD COLUMN job_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_bridge_inbox_request_id
+    ON bridge_inbox(request_id) WHERE request_id IS NOT NULL;
+ALTER TABLE jobs ADD COLUMN bridge_inbox_id TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_jobs_bridge_inbox_id
+    ON jobs(bridge_inbox_id) WHERE bridge_inbox_id IS NOT NULL;
+"#;
+
 pub fn configure_and_migrate(conn: &mut Connection) -> Result<(), StoreError> {
     configure_with_migrations(conn, MIGRATIONS)
 }
@@ -295,7 +326,8 @@ mod tests {
             conn.prepare("SELECT selection_json FROM jobs")?;
             conn.prepare("SELECT base_url, request_origin FROM job_streams")?;
             conn.prepare("SELECT sha256_hex, duration_secs, discontinuity FROM segments")?;
-            conn.prepare("SELECT subtitles_json FROM bridge_inbox")?;
+            conn.prepare("SELECT subtitles_json, request_id, payload_hash, claim_token, claim_expires_at, result_kind, job_id FROM bridge_inbox")?;
+            conn.prepare("SELECT bridge_inbox_id FROM jobs")?;
             if start >= 1 {
                 conn.execute("INSERT INTO next_step VALUES ('job')", [])?;
                 let title: String = conn.query_row(

@@ -1,13 +1,14 @@
 use std::io::{Read, Write};
 use std::sync::Arc;
 
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vela_core::bridge::{
-    analyze_candidates, validate_enqueue_request, BridgeAction, BridgeRequest, BridgeResponse,
-    BridgeSubtitleInput, BRIDGE_PROTOCOL_VERSION, NATIVE_HOST_NAME,
+    analyze_candidates, canonical_enqueue_payload, validate_enqueue_input, BridgeEnqueueInput,
+    BridgeRequest, BridgeResponse, BRIDGE_PROTOCOL_VERSION, NATIVE_HOST_NAME,
 };
 use vela_core::error::CoreError;
-use vela_store::{NewBridgeInboxItem, Store};
+use vela_store::{BridgeInboxStatus, IdempotentEnqueueOutcome, NewBridgeInboxItem, Store};
 
 use crate::error::BridgeError;
 use crate::framing::{read_request, write_response};
@@ -48,44 +49,24 @@ impl<L: AppLauncher> BridgeHandler<L> {
                 eme_encrypted,
                 action,
                 subtitles,
-            } => self.handle_enqueue(
-                &source_url,
-                base_url.as_deref(),
-                page_url.as_deref(),
-                title.as_deref(),
-                &headers,
-                manifest_body.as_deref(),
+                request_id,
+            } => self.handle_enqueue(BridgeEnqueueInput {
+                source_url: &source_url,
+                base_url: base_url.as_deref(),
+                page_url: page_url.as_deref(),
+                title: title.as_deref(),
+                headers: &headers,
+                manifest_body: manifest_body.as_deref(),
                 eme_encrypted,
                 action,
-                &subtitles,
-            ),
+                subtitles: &subtitles,
+                request_id: request_id.as_deref(),
+            }),
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn handle_enqueue(
-        &self,
-        source_url: &str,
-        base_url: Option<&str>,
-        page_url: Option<&str>,
-        title: Option<&str>,
-        headers: &[(String, String)],
-        manifest_body: Option<&str>,
-        eme_encrypted: bool,
-        action: BridgeAction,
-        subtitles: &[BridgeSubtitleInput],
-    ) -> BridgeResponse {
-        let validated = match validate_enqueue_request(
-            source_url,
-            base_url,
-            page_url,
-            title,
-            headers,
-            manifest_body,
-            eme_encrypted,
-            action,
-            subtitles,
-        ) {
+    fn handle_enqueue(&self, input: BridgeEnqueueInput<'_>) -> BridgeResponse {
+        let validated = match validate_enqueue_input(input) {
             Ok(v) => v,
             Err(err) => return map_core_error_response(&err),
         };
@@ -109,6 +90,11 @@ impl<L: AppLauncher> BridgeHandler<L> {
             }
         };
 
+        let payload_hash = format!(
+            "{:x}",
+            Sha256::digest(canonical_enqueue_payload(&validated).as_bytes())
+        );
+
         let inbox_id = Uuid::new_v4().to_string();
         let item = NewBridgeInboxItem {
             id: inbox_id.clone(),
@@ -122,22 +108,44 @@ impl<L: AppLauncher> BridgeHandler<L> {
             is_drm: validated.is_drm,
             drm_reason: validated.drm_reason.clone(),
             action: validated.action,
+            request_id: validated.request_id,
+            payload_hash: Some(payload_hash),
         };
 
-        if let Err(err) = self.store.enqueue_bridge_item(&item) {
-            return BridgeResponse::Error {
+        match self.store.enqueue_bridge_item_idempotent(&item) {
+            Ok(IdempotentEnqueueOutcome::Inserted) => {
+                let vela_launched = self.launcher.wakeup_or_launch().is_ok();
+                BridgeResponse::Enqueued {
+                    inbox_id,
+                    action: validated.action,
+                    is_drm: validated.is_drm,
+                    drm_reason: validated.drm_reason,
+                    vela_launched,
+                }
+            }
+            Ok(IdempotentEnqueueOutcome::Existing(rec)) => {
+                let vela_launched = if rec.status == BridgeInboxStatus::Pending {
+                    self.launcher.wakeup_or_launch().is_ok()
+                } else {
+                    true
+                };
+                BridgeResponse::Enqueued {
+                    inbox_id: rec.id,
+                    action: rec.action,
+                    is_drm: rec.is_drm,
+                    drm_reason: rec.drm_reason,
+                    vela_launched,
+                }
+            }
+            Ok(IdempotentEnqueueOutcome::Conflict) => BridgeResponse::Error {
+                code: "request_id_conflict".to_string(),
+                message: "Aynı istek kimliği farklı bir medya içeriğiyle tekrar kullanılamaz."
+                    .to_string(),
+            },
+            Err(err) => BridgeResponse::Error {
                 code: "store_error".to_string(),
                 message: err.to_string(),
-            };
-        }
-
-        let vela_launched = self.launcher.wakeup_or_launch().is_ok();
-        BridgeResponse::Enqueued {
-            inbox_id,
-            action: validated.action,
-            is_drm: validated.is_drm,
-            drm_reason: validated.drm_reason,
-            vela_launched,
+            },
         }
     }
 }

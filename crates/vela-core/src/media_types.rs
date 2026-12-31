@@ -24,6 +24,8 @@ pub struct PersistedJobSelection {
     pub subtitle_delivery: SubtitleDeliveryMode,
     #[serde(default)]
     pub container: Option<OutputContainer>,
+    #[serde(default)]
+    pub requires_recapture_before_checkpoint: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

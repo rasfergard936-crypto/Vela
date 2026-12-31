@@ -153,6 +153,8 @@ pub enum BridgeRequest {
         action: BridgeAction,
         #[serde(default)]
         subtitles: Vec<BridgeSubtitleInput>,
+        #[serde(default)]
+        request_id: Option<String>,
     },
 }
 
@@ -178,6 +180,22 @@ pub enum BridgeResponse {
         code: String,
         message: String,
     },
+}
+
+pub fn validate_request_id(raw: Option<&str>) -> Result<Option<String>, CoreError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if trimmed.len() > 128
+        || !trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+    {
+        return Err(CoreError::InvalidStateData(
+            "geçersiz request_id biçimi".to_string(),
+        ));
+    }
+    Ok(Some(trimmed.to_string()))
 }
 
 pub fn sanitize_bridge_headers(raw: &[(String, String)]) -> Vec<(String, String)> {

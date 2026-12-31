@@ -86,7 +86,11 @@
 
   function applyBridgeBatch(batch: BridgeConsumeBatchDto) {
     if (batch.ready_items.length > 0) {
-      readyItems = [...batch.ready_items, ...readyItems];
+      const existingTokens = new Set(readyItems.map((i) => i.token));
+      const fresh = batch.ready_items.filter((i) => !existingTokens.has(i.token));
+      if (fresh.length > 0) {
+        readyItems = [...fresh, ...readyItems];
+      }
     }
     if (batch.started_jobs.length > 0) {
       const nextMap = { ...liveMap };

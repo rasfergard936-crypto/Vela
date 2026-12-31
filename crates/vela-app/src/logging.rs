@@ -145,7 +145,15 @@ pub struct RotatingGuard<'a> {
 
 impl Write for RotatingGuard<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.guard.write_all_and_flush(buf)?;
+        match std::str::from_utf8(buf) {
+            Ok(text) => {
+                let redacted = vela_core::bridge::redact_sensitive_log_text(text);
+                self.guard.write_all_and_flush(redacted.as_bytes())?;
+            }
+            Err(_) => {
+                self.guard.write_all_and_flush(buf)?;
+            }
+        }
         Ok(buf.len())
     }
 

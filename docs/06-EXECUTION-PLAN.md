@@ -225,3 +225,9 @@ Mevcut makinede yapılan gerçek ortam kontrolü:
 - Akış parçaları, başlangıç dosyaları ve HTTP Range blokları için yazım anında SHA-256 özeti üretilir; uzunluk, özet ve `done` birlikte kaydedilir (`v8`).
 - Parça süreleri, süreksizlik bayrakları, başlangıç parçası özeti ve listenin bitiş bilgisi devamda eksiksiz yeniden kurulur.
 - `checkpoint` ve `recovery` ortak doğrulamayı kullanır: sağlam 5 parça tekrar indirilmez; aynı boyda sıfırlanan, kısaltılan, silinen veya değiştirilen yalnızca ilgili parça/başlangıç dosyası tekrar alınır; eski v6/v7 özetsiz kayıtlar önce medya doğrulamasıyla sınanır.
+
+## Güvenilir indirme · Dilim 4 (4A/4B/4C) — Eklentiden işe kadar güvenilir kuyruk
+
+- **4A:** Eklenti her gönderme eyleminde `request_id` üretir ve yanıt kaybında/yeniden başlatmada aynı kimliği korur; köprü aynı kimlik ve içerikte aynı sonucu döndürür, farklı içerikte reddeder; eski istemciler uyumlu kalır.
+- **4B:** Gelen kutusu kiralı (`claim_token`, `claim_expires_at`) alınır; ağ çözümlemesi SQLite dışında çalışır ve uzun çözümlemeler kirayı yeniler; iş oluşturma ve gelen kutusunu kapatma tek işlemde yapılır (`v9`, `jobs.bridge_inbox_id` benzersiz); ilk parça öncesi geçici bağlam kaybolduysa sonsuz deneme yerine yeniden yakalama uyarısı verilir.
+- **4C:** Önizleme aynı kayıt kimliğiyle kalıcı tutulur, açılışta bir kez gösterilir ve kullanıcı kararı olmadan indirmeye dönüşmez; geçici sırlar ve gömülü manifestler tüketimde/süre aşımında temizlenir; açık uygulamada periyodik temizlik çalışır ve günlüklerde URL sorgusu veya gizli başlık bırakılmaz.
