@@ -2,7 +2,7 @@ import type { UnlistenFn } from '@tauri-apps/api/event';
 import { consumeBridgeInbox, onBridgeBatch } from './ipc';
 import type { BridgeConsumeBatchDto } from './types';
 
-export function hasBridgeBatchItems(batch: BridgeConsumeBatchDto): boolean {
+function hasBridgeBatchItems(batch: BridgeConsumeBatchDto): boolean {
   return (
     batch.ready_items.length > 0 ||
     batch.started_jobs.length > 0 ||

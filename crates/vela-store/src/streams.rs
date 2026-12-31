@@ -203,22 +203,6 @@ impl Store {
         .map_err(StoreError::from)
     }
 
-    pub fn update_stream_headers_json(
-        &self,
-        stream_id: &str,
-        headers_json: &str,
-    ) -> Result<(), StoreError> {
-        let conn = self.lock_conn()?;
-        let updated = conn.execute(
-            "UPDATE job_streams SET headers_json = ?2 WHERE id = ?1",
-            params![stream_id, headers_json],
-        )?;
-        if updated == 0 {
-            return Err(StoreError::NotFound(format!("stream {stream_id}")));
-        }
-        Ok(())
-    }
-
     pub fn update_stream_source(
         &self,
         stream_id: &str,

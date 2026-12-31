@@ -15,7 +15,7 @@ use crate::desktop::apply_window_theme;
 use crate::settings::{
     load_app_settings, save_app_settings, transfer_options_from_settings, AppSettingsDto,
 };
-use crate::state::{AppState, ToolInstallProgressDto, ToolStatusDto, TransferSettingsDto};
+use crate::state::{AppState, ToolInstallProgressDto, ToolStatusDto};
 
 #[tauri::command]
 pub async fn get_tool_status(state: State<'_, AppState>) -> Result<ToolStatusDto, String> {
@@ -99,38 +99,6 @@ pub async fn update_app_settings(
         .set_limit(transfer_options_from_settings(&saved).max_bandwidth_bps());
     apply_window_theme(&app, saved.theme);
     Ok(saved)
-}
-
-#[tauri::command]
-pub async fn get_transfer_settings(
-    state: State<'_, AppState>,
-) -> Result<TransferSettingsDto, String> {
-    let app_settings = load_app_settings(&state.store, &state.default_output_dir);
-    Ok(TransferSettingsDto {
-        speed_profile: app_settings.speed_profile,
-        max_bandwidth_mbps: app_settings.max_bandwidth_mbps,
-    })
-}
-
-#[tauri::command]
-pub async fn update_transfer_settings(
-    state: State<'_, AppState>,
-    settings: TransferSettingsDto,
-) -> Result<TransferSettingsDto, String> {
-    let mut current = load_app_settings(&state.store, &state.default_output_dir);
-    current.speed_profile = settings.speed_profile;
-    current.max_bandwidth_mbps = settings.max_bandwidth_mbps.filter(|&v| v > 0);
-    let saved = save_app_settings(&state.store, &current, &state.default_output_dir)?;
-    state
-        .regulator
-        .update_config(RegulatorConfig::for_profile(saved.speed_profile));
-    state
-        .bandwidth_limiter
-        .set_limit(transfer_options_from_settings(&saved).max_bandwidth_bps());
-    Ok(TransferSettingsDto {
-        speed_profile: saved.speed_profile,
-        max_bandwidth_mbps: saved.max_bandwidth_mbps,
-    })
 }
 
 #[tauri::command]

@@ -10,7 +10,7 @@ use vela_core::media_select::ResolvedMedia;
 use vela_core::tracks::{
     AudioTrackOption, MediaSelection, SubtitleTrackOption, VideoQualityOption,
 };
-use vela_core::types::{EngineKind, FormatProfile, SpeedProfile};
+use vela_core::types::{EngineKind, FormatProfile};
 use vela_engine::rate_control::{BandwidthLimiter, RegulatorConfig, StopSignal};
 use vela_engine::regulator::HostRegulator;
 use vela_store::models::JobRecord;
@@ -45,12 +45,6 @@ pub struct ToolInstallProgressDto {
     pub step: String,
     pub percent: f64,
     pub done: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct TransferSettingsDto {
-    pub speed_profile: SpeedProfile,
-    pub max_bandwidth_mbps: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

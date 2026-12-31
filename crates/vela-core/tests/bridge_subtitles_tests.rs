@@ -1,7 +1,7 @@
 use vela_core::bridge::{
-    is_hls_subtitle_segment_url, validate_bridge_subtitles, validate_enqueue_request,
-    validate_single_bridge_subtitle, BridgeAction, BridgeRequest, BridgeSubtitleInput,
-    MAX_BRIDGE_SUBTITLES, MAX_SUBTITLE_LABEL_CHARS, MAX_SUBTITLE_URL_BYTES,
+    is_hls_subtitle_segment_url, validate_bridge_subtitles, validate_enqueue_input,
+    validate_single_bridge_subtitle, BridgeAction, BridgeEnqueueInput, BridgeRequest,
+    BridgeSubtitleInput, MAX_BRIDGE_SUBTITLES, MAX_SUBTITLE_LABEL_CHARS, MAX_SUBTITLE_URL_BYTES,
 };
 use vela_core::error::CoreError;
 use vela_core::manifest::{parse_hls_manifest, ValidatedManifest};
@@ -237,17 +237,18 @@ fn enqueue_media_json_is_backward_compatible_and_filters_invalid_subtitles() {
             action,
             ..
         } => {
-            let validated = validate_enqueue_request(
-                &source_url,
-                None,
-                None,
-                Some("Test"),
-                &[],
-                None,
-                false,
+            let validated = validate_enqueue_input(BridgeEnqueueInput {
+                source_url: &source_url,
+                base_url: None,
+                page_url: None,
+                title: Some("Test"),
+                headers: &[],
+                manifest_body: None,
+                eme_encrypted: false,
                 action,
-                &subtitles,
-            )
+                subtitles: &subtitles,
+                request_id: None,
+            })
             .unwrap();
             assert_eq!(validated.subtitles.len(), 1);
             assert_eq!(

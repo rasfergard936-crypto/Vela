@@ -107,32 +107,6 @@ pub fn detect_raw_manifest_drm(body: &str) -> Option<String> {
     None
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn validate_enqueue_request(
-    source_url: &str,
-    base_url: Option<&str>,
-    page_url: Option<&str>,
-    title: Option<&str>,
-    headers: &[(String, String)],
-    manifest_body: Option<&str>,
-    eme_encrypted: bool,
-    action: BridgeAction,
-    subtitles: &[BridgeSubtitleInput],
-) -> Result<ValidatedBridgeEnqueue, CoreError> {
-    validate_enqueue_input(BridgeEnqueueInput {
-        source_url,
-        base_url,
-        page_url,
-        title,
-        headers,
-        manifest_body,
-        eme_encrypted,
-        action,
-        subtitles,
-        request_id: None,
-    })
-}
-
 pub fn validate_enqueue_input(
     input: BridgeEnqueueInput<'_>,
 ) -> Result<ValidatedBridgeEnqueue, CoreError> {

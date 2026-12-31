@@ -132,8 +132,6 @@ pub fn run() {
             commands_settings::update_ytdlp,
             commands_settings::get_app_settings,
             commands_settings::update_app_settings,
-            commands_settings::get_transfer_settings,
-            commands_settings::update_transfer_settings,
             commands_settings::pick_download_dir,
             commands_settings::open_logs_folder,
             commands_bridge::get_bridge_status,

@@ -9,8 +9,7 @@ pub mod subtitles;
 pub use analysis::analyze_candidates;
 pub use enqueue::{
     canonical_enqueue_payload, detect_raw_manifest_drm, sniff_manifest_format,
-    validate_enqueue_input, validate_enqueue_request, BridgeEnqueueInput, ManifestFormat,
-    ValidatedBridgeEnqueue,
+    validate_enqueue_input, BridgeEnqueueInput, ManifestFormat, ValidatedBridgeEnqueue,
 };
 pub use privacy::{
     is_sensitive_host, is_sensitive_url, redact_sensitive_log_text, redact_url_for_log,

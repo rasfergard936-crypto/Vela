@@ -67,11 +67,6 @@ export interface AppSettingsDto {
   subtitle_delivery: SubtitleDeliveryMode;
 }
 
-export interface TransferSettingsDto {
-  speed_profile: SpeedProfile;
-  max_bandwidth_mbps: number | null;
-}
-
 export interface ToolStatusDto {
   bin_dir: string;
   yt_dlp_ready: boolean;

@@ -1,7 +1,7 @@
 use vela_core::bridge::{
     analyze_candidates, build_bridge_scoped_headers, is_sensitive_host, is_sensitive_url,
-    sanitize_bridge_headers, validate_enqueue_request, BridgeAction, BridgeCandidateInput,
-    CandidateKind, ChromeExtensionId,
+    sanitize_bridge_headers, validate_enqueue_input, BridgeAction, BridgeCandidateInput,
+    BridgeEnqueueInput, CandidateKind, ChromeExtensionId,
 };
 use vela_core::error::CoreError;
 use vela_core::url::SafeHttpUrl;
@@ -303,33 +303,35 @@ fn detects_all_drm_variants_and_rejects_xxe_in_inline_manifests() {
     assert_eq!(eme_only.len(), 1);
     assert!(eme_only[0].is_drm);
 
-    let xxe_enqueue = validate_enqueue_request(
-        "https://cdn.example.com/data.txt",
-        base.as_deref(),
-        Some("https://video.example.com/"),
-        Some("XXE Test"),
-        &[],
-        Some("#EXTM3U\n<!DOCTYPE evil>\n#EXTINF:4.0,\nseg.ts\n"),
-        false,
-        BridgeAction::Download,
-        &[],
-    );
+    let xxe_enqueue = validate_enqueue_input(BridgeEnqueueInput {
+        source_url: "https://cdn.example.com/data.txt",
+        base_url: base.as_deref(),
+        page_url: Some("https://video.example.com/"),
+        title: Some("XXE Test"),
+        headers: &[],
+        manifest_body: Some("#EXTM3U\n<!DOCTYPE evil>\n#EXTINF:4.0,\nseg.ts\n"),
+        eme_encrypted: false,
+        action: BridgeAction::Download,
+        subtitles: &[],
+        request_id: None,
+    });
     assert!(matches!(
         xxe_enqueue,
         Err(CoreError::ManifestSecurityViolation(_))
     ));
 
-    let file_scheme_enqueue = validate_enqueue_request(
-        "https://cdn.example.com/data.txt",
-        base.as_deref(),
-        Some("https://video.example.com/"),
-        Some("File Scheme Test"),
-        &[],
-        Some("#EXTM3U\n#EXTINF:4.0,\nfile:///C:/secret.ts\n"),
-        false,
-        BridgeAction::Download,
-        &[],
-    );
+    let file_scheme_enqueue = validate_enqueue_input(BridgeEnqueueInput {
+        source_url: "https://cdn.example.com/data.txt",
+        base_url: base.as_deref(),
+        page_url: Some("https://video.example.com/"),
+        title: Some("File Scheme Test"),
+        headers: &[],
+        manifest_body: Some("#EXTM3U\n#EXTINF:4.0,\nfile:///C:/secret.ts\n"),
+        eme_encrypted: false,
+        action: BridgeAction::Download,
+        subtitles: &[],
+        request_id: None,
+    });
     assert!(matches!(
         file_scheme_enqueue,
         Err(CoreError::ManifestSecurityViolation(_))

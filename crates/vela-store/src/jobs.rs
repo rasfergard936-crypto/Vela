@@ -104,25 +104,6 @@ impl Store {
         Ok(())
     }
 
-    pub fn update_job_metadata(
-        &self,
-        job_id: &str,
-        title: &str,
-        duration_sec: Option<f64>,
-        engine_kind: EngineKind,
-    ) -> Result<(), StoreError> {
-        let now = now_unix_ms();
-        let conn = self.lock_conn()?;
-        let affected = conn.execute(
-            "UPDATE jobs SET title = ?2, duration_sec = ?3, engine_kind = ?4, updated_at = ?5 WHERE id = ?1",
-            params![job_id, title, duration_sec, engine_kind.as_str(), now],
-        )?;
-        if affected == 0 {
-            return Err(StoreError::NotFound(format!("job {job_id}")));
-        }
-        Ok(())
-    }
-
     pub fn get_job(&self, job_id: &str) -> Result<JobRecord, StoreError> {
         let conn = self.lock_conn()?;
         let row = conn

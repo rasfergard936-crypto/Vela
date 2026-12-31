@@ -11,7 +11,6 @@ import type {
   ResolvedMediaDto,
   ToolInstallProgressDto,
   ToolStatusDto,
-  TransferSettingsDto,
   YtdlpUpdateProgressDto,
   YtdlpUpdateResultDto
 } from './types';
@@ -42,16 +41,6 @@ export function pickDownloadDir(): Promise<string | null> {
 
 export function openLogsFolder(): Promise<void> {
   return invoke<void>('open_logs_folder');
-}
-
-export function getTransferSettings(): Promise<TransferSettingsDto> {
-  return invoke<TransferSettingsDto>('get_transfer_settings');
-}
-
-export function updateTransferSettings(
-  settings: TransferSettingsDto
-): Promise<TransferSettingsDto> {
-  return invoke<TransferSettingsDto>('update_transfer_settings', { settings });
 }
 
 export function resolveUrl(

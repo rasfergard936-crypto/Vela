@@ -4728,7 +4728,6 @@ dependencies = [
  "tauri-plugin-dialog",
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
- "thiserror 2.0.21",
  "tokio",
  "tracing",
  "tracing-subscriber",
